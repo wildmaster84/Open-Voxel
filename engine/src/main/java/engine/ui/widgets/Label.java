@@ -1,11 +1,12 @@
 package engine.ui.widgets;
 
 import engine.ui.GLUIRenderer;
+import engine.ui.Theme;
 
 /** Text label with alignment. */
 public class Label extends Widget {
     private String text;
-    private float r = 1f, g = 1f, b = 1f, a = 1f;
+    private float r = Theme.TEXT[0], g = Theme.TEXT[1], b = Theme.TEXT[2], a = Theme.TEXT[3];
     private boolean center;
 
     public Label(float x, float y, String text) {

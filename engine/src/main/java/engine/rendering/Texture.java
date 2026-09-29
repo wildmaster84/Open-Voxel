@@ -115,6 +115,9 @@ public class Texture {
     	GL30.glBindTexture(GL30.GL_TEXTURE_2D, id);
     }
 
+    public int getWidth() { return width; }
+    public int getHeight() { return height; }
+
     public void cleanup() {
     	if (id != 0) GL30.glDeleteTextures(id);
     	id = 0;

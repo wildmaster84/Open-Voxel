@@ -1,5 +1,6 @@
 package game;
 
+import engine.ui.Theme;
 import engine.ui.UIManager;
 import engine.ui.widgets.Button;
 import engine.ui.widgets.Label;
@@ -25,16 +26,16 @@ public class ErrorScreen extends Screen {
         float panelX = (w - PANEL_WIDTH) / 2;
         float panelY = (h - PANEL_HEIGHT) / 2;
 
-        add(new Panel(0, 0, w, h, 0.0f, 0.0f, 0.0f, 0.5f));
-        Panel panel = add(new Panel(panelX, panelY, PANEL_WIDTH, PANEL_HEIGHT, 0.15f, 0.12f, 0.12f, 0.95f));
-        panel.withBorder(2.0f, 0.75f, 0.3f, 0.3f, 1.0f);
+        add(new Panel(0, 0, w, h, Theme.OVERLAY[0], Theme.OVERLAY[1], Theme.OVERLAY[2], Theme.OVERLAY[3]));
+        Panel panel = add(new Panel(panelX, panelY, PANEL_WIDTH, PANEL_HEIGHT, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], 0.95f));
+        panel.withBorder(2.0f, Theme.RED[0], Theme.RED[1], Theme.RED[2], Theme.RED[3]);
 
-        add(new Label(panelX, panelY + 28, title).center(PANEL_WIDTH));
+        add(new Label(panelX, panelY + 28, title).center(PANEL_WIDTH).color(Theme.RED[0], Theme.RED[1], Theme.RED[2], Theme.RED[3]));
 
         // Wrap the message to the panel width (~55 chars at default scale).
         float ty = panelY + 70;
         for (String line : wrap(message, 55)) {
-            add(new Label(panelX + 20, ty, line).color(0.85f, 0.85f, 0.85f, 1.0f));
+            add(new Label(panelX + 20, ty, line).color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]));
             ty += 18;
         }
 

@@ -136,6 +136,67 @@ public class GLUIRenderer {
         drawPanel(x, y, width, height, r, g, b, a);
     }
 
+    /** Arbitrary quad (used for isometric cube faces). Vertices in order. */
+    public static void drawQuad(float x1, float y1, float x2, float y2,
+                                float x3, float y3, float x4, float y4,
+                                float r, float g, float b, float a) {
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glColor4f(r, g, b, a);
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glVertex2f(x1, y1);
+        GL11.glVertex2f(x2, y2);
+        GL11.glVertex2f(x3, y3);
+        GL11.glVertex2f(x4, y4);
+        GL11.glEnd();
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+    }
+
+    /** Vertical gradient fill (top color -> bottom color). */
+    public static void drawGradientV(float x, float y, float width, float height,
+                                     float tr, float tg, float tb, float ta,
+                                     float br, float bg, float bb, float ba) {
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glColor4f(tr, tg, tb, ta);
+        GL11.glVertex2f(x, y);
+        GL11.glVertex2f(x + width, y);
+        GL11.glColor4f(br, bg, bb, ba);
+        GL11.glVertex2f(x + width, y + height);
+        GL11.glVertex2f(x, y + height);
+        GL11.glEnd();
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+    }
+
+    /** Horizontal gradient fill (left color -> right color). */
+    public static void drawGradientH(float x, float y, float width, float height,
+                                     float lr, float lg, float lb, float la,
+                                     float rr, float rg, float rb, float ra) {
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glColor4f(lr, lg, lb, la);
+        GL11.glVertex2f(x, y);
+        GL11.glVertex2f(x, y + height);
+        GL11.glColor4f(rr, rg, rb, ra);
+        GL11.glVertex2f(x + width, y + height);
+        GL11.glVertex2f(x + width, y);
+        GL11.glEnd();
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+    }
+
+    /** Single line segment with alpha (used by network-style backdrops). */
+    public static void drawLine(float x1, float y1, float x2, float y2,
+                                float width, float r, float g, float b, float a) {
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glColor4f(r, g, b, a);
+        GL11.glLineWidth(width);
+        GL11.glBegin(GL11.GL_LINES);
+        GL11.glVertex2f(x1, y1);
+        GL11.glVertex2f(x2, y2);
+        GL11.glEnd();
+        GL11.glLineWidth(1.0f);
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+    }
+
     public static void drawBorder(float x, float y, float width, float height,
                                     float lineWidth, float r, float g, float b, float a) {
         GL11.glDisable(GL11.GL_TEXTURE_2D);

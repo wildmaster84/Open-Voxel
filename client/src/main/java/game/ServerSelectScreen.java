@@ -1,8 +1,10 @@
 package game;
 
+import engine.ui.Theme;
 import engine.ui.UIManager;
 import engine.ui.widgets.Button;
 import engine.ui.widgets.Label;
+import engine.ui.widgets.NetworkBackdrop;
 import engine.ui.widgets.Screen;
 import engine.ui.widgets.TextField;
 import org.lwjgl.glfw.GLFW;
@@ -33,7 +35,11 @@ public class ServerSelectScreen extends Screen {
     @Override
     protected void build(float w, float h) {
         float cx = w / 2f;
-        add(new Label(cx - 140, 40, "Multiplayer"));
+        // Backdrop first so rows/buttons keep click priority.
+        add(new NetworkBackdrop(0, 0, w, h));
+
+        add(new Label(cx - 140, 40, "Multiplayer")
+                .color(Theme.GREEN[0], Theme.GREEN[1], Theme.GREEN[2], Theme.GREEN[3]));
 
         // ---- server rows (Minecraft-style: name, address, players, ping) ----
         float rowY = 90;
@@ -51,7 +57,7 @@ public class ServerSelectScreen extends Screen {
             UIManager.get().closeAllGUIs();
             UIManager.get().openGUI(new AddServerScreen(windowWidth, windowHeight));
         });
-        addBtn.bg(0.30f, 0.30f, 0.30f, 1f).hover(0.45f, 0.45f, 0.45f, 1f);
+        // Themed by Button defaults (Neon Voxel Dark).
         add(addBtn);
 
         add(new Button(cx - 204, btnY, 90, 36, "Delete", b -> {
@@ -140,33 +146,33 @@ public class ServerSelectScreen extends Screen {
             
             // Background: selected = bright highlight, hover = subtle, else dark.
             if (selected) {
-                engine.ui.GLUIRenderer.drawPanel(x, y, width, height, 0.35f, 0.45f, 0.35f, 0.9f);
+                engine.ui.GLUIRenderer.drawPanel(x, y, width, height, Theme.SELECTED[0], Theme.SELECTED[1], Theme.SELECTED[2], 0.95f);
             } else if (hovered) {
-                engine.ui.GLUIRenderer.drawPanel(x, y, width, height, 0.28f, 0.28f, 0.28f, 0.9f);
+                engine.ui.GLUIRenderer.drawPanel(x, y, width, height, Theme.HOVER[0], Theme.HOVER[1], Theme.HOVER[2], 0.95f);
             } else {
-                engine.ui.GLUIRenderer.drawPanel(x, y, width, height, 0.18f, 0.18f, 0.18f, 0.9f);
+                engine.ui.GLUIRenderer.drawPanel(x, y, width, height, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], 0.9f);
             }
-            engine.ui.GLUIRenderer.drawBorder(x, y, width, height, 1.5f, 0.4f, 0.4f, 0.4f, 1f);
+            engine.ui.GLUIRenderer.drawBorder(x, y, width, height, 1.5f, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
 
             // Name + address, vertically centered in the row.
             float fh = engine.ui.GLUIRenderer.getFontHeight();
             float textTop = y + (height - fh * 2f - 2f) / 2f;
             float baseline = textTop + fh * 0.75f;
-            engine.ui.GLUIRenderer.drawText(entry.name, x + 10, baseline, 1f, 1f, 1f, 1f);
-            engine.ui.GLUIRenderer.drawText(entry.address, x + 10, baseline + fh + 2f, 0.6f, 0.6f, 0.6f, 1f);
+            engine.ui.GLUIRenderer.drawText(entry.name, x + 10, baseline, Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
+            engine.ui.GLUIRenderer.drawText(entry.address, x + 10, baseline + fh + 2f, Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
 
             // Right side: players + ping bars
             String players;
             float pr, pg, pb;
             if (ping.state == ServerPinger.STATE_OK) {
                 players = ping.online + "/" + ping.max;
-                pr = 0.6f; pg = 0.6f; pb = 0.6f;
+                pr = Theme.GREEN[0]; pg = Theme.GREEN[1]; pb = Theme.GREEN[2];
             } else if (ping.state == ServerPinger.STATE_PENDING) {
                 players = "...";
-                pr = 0.5f; pg = 0.5f; pb = 0.5f;
+                pr = Theme.TEXT_DIM[0]; pg = Theme.TEXT_DIM[1]; pb = Theme.TEXT_DIM[2];
             } else {
                 players = ""; // unreachable shows red bars only
-                pr = 0.8f; pg = 0.25f; pb = 0.25f;
+                pr = Theme.RED[0]; pg = Theme.RED[1]; pb = Theme.RED[2];
             }
             float pw = engine.ui.GLUIRenderer.getTextWidth(players);
             engine.ui.GLUIRenderer.drawText(players, x + width - 60 - pw, baseline + fh + 2f, pr, pg, pb, 1f);

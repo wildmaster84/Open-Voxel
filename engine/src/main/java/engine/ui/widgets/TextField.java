@@ -1,6 +1,7 @@
 package engine.ui.widgets;
 
 import engine.ui.GLUIRenderer;
+import engine.ui.Theme;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.function.Consumer;
@@ -61,11 +62,11 @@ public class TextField extends Widget {
 
     @Override
     protected void renderWidget() {
-        GLUIRenderer.drawPanel(x, y, width, height, 0.12f, 0.12f, 0.14f, 1.0f);
+        GLUIRenderer.drawPanel(x, y, width, height, Theme.SUNKEN[0], Theme.SUNKEN[1], Theme.SUNKEN[2], Theme.SUNKEN[3]);
         if (focused) {
-            GLUIRenderer.drawBorder(x, y, width, height, 2.0f, 0.55f, 0.85f, 0.45f, 1.0f);
+            GLUIRenderer.drawBorder(x, y, width, height, 2.0f, Theme.BLUE[0], Theme.BLUE[1], Theme.BLUE[2], Theme.BLUE[3]);
         } else {
-            GLUIRenderer.drawBorder(x, y, width, height, 2.0f, 0.45f, 0.45f, 0.45f, 1.0f);
+            GLUIRenderer.drawBorder(x, y, width, height, 2.0f, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
         }
 
         float fontH = GLUIRenderer.getFontHeight();
@@ -73,10 +74,10 @@ public class TextField extends Widget {
         float pad = 8f;
 
         if (text.isEmpty() && !focused) {
-            GLUIRenderer.drawText(placeholder, x + pad, textY, 0.55f, 0.55f, 0.55f, 1.0f);
+            GLUIRenderer.drawText(placeholder, x + pad, textY, Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
             return;
         }
-        GLUIRenderer.drawText(text, x + pad, textY, 1f, 1f, 1f, 1f);
+        GLUIRenderer.drawText(text, x + pad, textY, Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
 
         // Blinking caret at end of text while focused.
         if (focused && (System.currentTimeMillis() / 500) % 2 == 0) {

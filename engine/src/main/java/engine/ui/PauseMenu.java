@@ -1,5 +1,6 @@
 package engine.ui;
 
+
 import engine.VoxelEngine;
 import engine.rendering.Camera;
 import engine.ui.widgets.Button;
@@ -28,10 +29,10 @@ public class PauseMenu extends Screen {
         float panelY = (h - PANEL_HEIGHT) / 2;
 
         // Dim background
-        add(new Panel(0, 0, w, h, 0.0f, 0.0f, 0.0f, 0.5f));
+        add(new Panel(0, 0, w, h, Theme.OVERLAY[0], Theme.OVERLAY[1], Theme.OVERLAY[2], Theme.OVERLAY[3]));
 
-        Panel panel = add(new Panel(panelX, panelY, PANEL_WIDTH, PANEL_HEIGHT, 0.2f, 0.2f, 0.2f, 0.9f));
-        panel.withBorder(2.0f, 0.6f, 0.6f, 0.6f, 1.0f);
+        Panel panel = add(new Panel(panelX, panelY, PANEL_WIDTH, PANEL_HEIGHT, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], 0.95f));
+        panel.withBorder(2.0f, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
 
         add(new Label(panelX, panelY + 30, "Paused").center(PANEL_WIDTH));
 
@@ -53,6 +54,6 @@ public class PauseMenu extends Screen {
 
         add(new Label(panelX, panelY + PANEL_HEIGHT - 40, "Press ESC to resume")
                 .center(PANEL_WIDTH)
-                .color(0.7f, 0.7f, 0.7f, 1.0f));
+                .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]));
     }
 }

@@ -1,8 +1,10 @@
 package game;
 
 import engine.ui.UIManager;
+import engine.ui.Theme;
 import engine.ui.widgets.Button;
 import engine.ui.widgets.Label;
+import engine.ui.widgets.NetworkBackdrop;
 import engine.ui.widgets.Screen;
 import engine.ui.widgets.TextField;
 import org.lwjgl.glfw.GLFW;
@@ -19,7 +21,9 @@ public class AddServerScreen extends Screen {
     @Override
     protected void build(float w, float h) {
         float cx = w / 2f;
-        add(new Label(cx - 120, 60, "Add Server"));
+        add(new NetworkBackdrop(0, 0, w, h));
+        add(new Label(cx - 120, 60, "Add Server")
+                .color(Theme.GREEN[0], Theme.GREEN[1], Theme.GREEN[2], Theme.GREEN[3]));
 
         TextField nameField = add(new TextField(cx - 200, 140, 400, 34, "Server name"));
         TextField ipField   = add(new TextField(cx - 200, 190, 280, 34, "IP address"));

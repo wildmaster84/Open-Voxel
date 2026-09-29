@@ -19,7 +19,11 @@ import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWErrorCallback;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
+
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
 
 public class VoxelEngine {
 	private static VoxelEngine engine;
@@ -82,13 +86,40 @@ public class VoxelEngine {
 		if (window == MemoryUtil.NULL) {
 			throw new RuntimeException("Failed to create GLFW window");
 		}
+		setWindowIcon();
 		GLFW.glfwMakeContextCurrent(window);
 		GL.createCapabilities();
 		GLFW.glfwSwapInterval(this.vsync);
 
 	}
 
-	/** Window + UI only — no world. The game opens its menu screens now. */
+	/** Sets the window/taskbar icon from textures/icon.png (classpath or disk). */
+	private void setWindowIcon() {
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			IntBuffer w = stack.mallocInt(1);
+			IntBuffer h = stack.mallocInt(1);
+			IntBuffer ch = stack.mallocInt(1);
+			org.lwjgl.stb.STBImage.stbi_set_flip_vertically_on_load(false);
+			ByteBuffer pixels = null;
+			try (java.io.InputStream in = VoxelEngine.class.getClassLoader().getResourceAsStream("textures/icon.png")) {
+				if (in != null) {
+					byte[] data = in.readAllBytes();
+					ByteBuffer buf = MemoryUtil.memAlloc(data.length);
+					buf.put(data).flip();
+					pixels = org.lwjgl.stb.STBImage.stbi_load_from_memory(buf, w, h, ch, 4);
+					MemoryUtil.memFree(buf);
+				}
+			}
+			if (pixels == null) return; // icon optional; keep default
+			// NB: stack-allocated — do NOT close/free this buffer (heap corruption).
+			org.lwjgl.glfw.GLFWImage.Buffer icons = org.lwjgl.glfw.GLFWImage.malloc(1, stack);
+			icons.width(w.get(0)).height(h.get(0)).pixels(pixels);
+			GLFW.glfwSetWindowIcon(window, icons);
+			org.lwjgl.stb.STBImage.stbi_image_free(pixels);
+		} catch (Exception ignored) {}
+	}
+
+	/** Window + UI only â€” no world. The game opens its menu screens now. */
 	private void initBase() {
 		eventManager = new GameEventManager();
 		UIManager.get().setWindow(window);
@@ -98,12 +129,12 @@ public class VoxelEngine {
 	/**
 	 * Menu-mode input routing. In-game input lives in InputHandler (created in
 	 * enterWorld, which POLLS keys/buttons rather than registering callbacks,
-	 * so these stay installed) — gate on !worldActive so a press is never
+	 * so these stay installed) â€” gate on !worldActive so a press is never
 	 * handled twice (once here, once by the in-game poll).
 	 */
 	private void installMenuInput() {
 		GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_NORMAL);
-		// Resize handling lives here (process lifetime), not in InputHandler —
+		// Resize handling lives here (process lifetime), not in InputHandler â€”
 		// InputHandler only exists while a world is active, so in menu mode the
 		// viewport never tracked the window and layouts broke on resize.
 		GLFW.glfwSetFramebufferSizeCallback(window, (win, w, h) -> {
@@ -111,7 +142,7 @@ public class VoxelEngine {
 			if (camera != null) camera.setAspect(w, h);
 		});
 		GLFW.glfwSetMouseButtonCallback(window, (win, button, action, mods) -> {
-			// GUI clicks route here in both modes — the in-game poll only
+			// GUI clicks route here in both modes â€” the in-game poll only
 			// handles block clicks when NO GUI is open, so nothing is double-fired.
 			if (action == GLFW.GLFW_PRESS && UIManager.get().hasActiveGUIs()) {
 				double[] cx = new double[1], cy = new double[1];
