@@ -30,8 +30,19 @@ public final class LightEngine {
         boolean isEmpty() { return top == 0; }
     }
 
+    /** Light rebuilds mutate SHARED neighbor chunks' light arrays. The mesher
+     *  pool calls this concurrently, so rebuilds are serialized: two adjacent
+     *  chunks meshing at once used to tear each other's packed nibbles. */
+    private static final Object REBUILD_LOCK = new Object();
+
     public void rebuildSkylightForChunk(World world, int cx, int cz, Chunk chunk) {
         if (chunk == null) return;
+        synchronized (REBUILD_LOCK) {
+            doRebuildSkylight(world, cx, cz, chunk);
+        }
+    }
+
+    private void doRebuildSkylight(World world, int cx, int cz, Chunk chunk) {
 
         byte[] data = WORKING.get();
         java.util.Arrays.fill(data, (byte) 0);
@@ -64,12 +75,12 @@ public final class LightEngine {
             int here = data[idx(x, y, z)] & 0xFF;
             if (here <= 1) continue;
             int nextLevel = here - 1;
-            tryPropagate(world, cx, cz, chunk, x + 1, y, z, nextLevel, data, queue, touchedNeighbors);
-            tryPropagate(world, cx, cz, chunk, x - 1, y, z, nextLevel, data, queue, touchedNeighbors);
-            tryPropagate(world, cx, cz, chunk, x, y + 1, z, nextLevel, data, queue, touchedNeighbors);
-            tryPropagate(world, cx, cz, chunk, x, y - 1, z, nextLevel, data, queue, touchedNeighbors);
-            tryPropagate(world, cx, cz, chunk, x, y, z + 1, nextLevel, data, queue, touchedNeighbors);
-            tryPropagate(world, cx, cz, chunk, x, y, z - 1, nextLevel, data, queue, touchedNeighbors);
+            propagate(world, cx, cz, chunk, x + 1, y, z, nextLevel, data, queue, touchedNeighbors, true);
+            propagate(world, cx, cz, chunk, x - 1, y, z, nextLevel, data, queue, touchedNeighbors, true);
+            propagate(world, cx, cz, chunk, x, y + 1, z, nextLevel, data, queue, touchedNeighbors, true);
+            propagate(world, cx, cz, chunk, x, y - 1, z, nextLevel, data, queue, touchedNeighbors, true);
+            propagate(world, cx, cz, chunk, x, y, z + 1, nextLevel, data, queue, touchedNeighbors, true);
+            propagate(world, cx, cz, chunk, x, y, z - 1, nextLevel, data, queue, touchedNeighbors, true);
         }
 
         chunk.publishSkylight(data);
@@ -108,6 +119,82 @@ public final class LightEngine {
         }
 
         // Inbound: neighbors' border block-light.
+        seedFromNeighbors(world, cx, cz, chunk, data, queue, false);
+
+        // Flood fill.
+        java.util.Set<Long> touched = new java.util.HashSet<>(4);
+        while (head < queue.top) {
+            int cell = queue.data[head++];
+            int x = cell & 15, z = (cell >> 4) & 15, y = cell >> 8;
+            int here = data[idx(x, y, z)] & 0xFF;
+            if (here <= 1) continue;
+            int nextLevel = here - 1;
+            propagate(world, cx, cz, chunk, x + 1, y, z, nextLevel, data, queue, touched, false);
+            propagate(world, cx, cz, chunk, x - 1, y, z, nextLevel, data, queue, touched, false);
+            propagate(world, cx, cz, chunk, x, y + 1, z, nextLevel, data, queue, touched, false);
+            propagate(world, cx, cz, chunk, x, y - 1, z, nextLevel, data, queue, touched, false);
+            propagate(world, cx, cz, chunk, x, y, z + 1, nextLevel, data, queue, touched, false);
+            propagate(world, cx, cz, chunk, x, y, z - 1, nextLevel, data, queue, touched, false);
+        }
+
+        chunk.publishBlockLight(data);
+
+        // Outbound: bump neighbors we wrote into; their rebuilds converge.
+        for (long k : touched) {
+            Chunk nb = world.getChunkIfLoaded((int) (k >> 32), (int) (k & 0xffffffffL));
+            if (nb != null) nb.bumpSkylightVersion();
+        }
+    }
+
+    /** One flood-fill step for either light field (sky when {@code sky},
+     *  block light otherwise). Replaces the copy-paste twins
+     *  tryPropagate/propagateBlockLight, which had drifted. */
+    private void propagate(World world, int cx, int cz, Chunk chunk, int lx, int y, int lz,
+                           int newLevel, byte[] data, IntStack stack, java.util.Set<Long> touched,
+                           boolean sky) {
+        if (y < 0 || y >= Chunk.HEIGHT) return;
+        if (lx < 0 || lx >= Chunk.SIZE || lz < 0 || lz >= Chunk.SIZE) {
+            int ncx = cx + (lx < 0 ? -1 : (lx >= Chunk.SIZE ? 1 : 0));
+            int ncz = cz + (lz < 0 ? -1 : (lz >= Chunk.SIZE ? 1 : 0));
+            Chunk nb = world.getChunkIfLoaded(ncx, ncz);
+            if (nb == null) return;
+            int nlx = lx & 15;
+            int nlz = lz & 15;
+            BlockType t = BlockType.fromId(BlockState.typeId(nb.getState(nlx, y, nlz)));
+            int opacity = t.lightOpacity();
+            if (opacity >= MAX_LIGHT) return;
+            int level = newLevel - 1 - opacity;
+            if (level <= 0) return;
+            int old = sky ? (nb.getSkyLight(nlx, y, nlz) & 0xFF)
+                          : (nb.getBlockLight(nlx, y, nlz) & 0xFF);
+            if (level > old) {
+                if (sky) nb.setSkyLight(nlx, y, nlz, level);
+                else nb.setBlockLight(nlx, y, nlz, level);
+                touched.add(engine.world.ChunkKey.key(ncx, ncz));
+            }
+            return;
+        }
+        BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
+        int opacity = t.lightOpacity();
+        if (opacity >= MAX_LIGHT) return;
+        newLevel -= opacity;
+        if (newLevel <= 0) return;
+        int index = idx(lx, y, lz);
+        int old = data[index] & 0xFF;
+        if (newLevel <= old) return;
+        data[index] = (byte) newLevel;
+        stack.push(pack(lx, y, lz));
+    }
+
+    /** Seeds border cells from loaded neighbors' published light (sky or
+     *  block). Replaces the near-identical twin loops, which had a
+     *  threshold drift (<=0 vs <=1) with no behavioral difference. */
+    private void seedFromNeighbors(World world, int cx, int cz, Chunk chunk, byte[] data, IntStack queue) {
+        seedFromNeighbors(world, cx, cz, chunk, data, queue, true);
+    }
+
+    private void seedFromNeighbors(World world, int cx, int cz, Chunk chunk, byte[] data, IntStack queue,
+                                   boolean sky) {
         int[][] NB = {{0,-1},{0,1},{-1,0},{1,0}};
         for (int i = 0; i < 4; i++) {
             Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
@@ -122,8 +209,9 @@ public final class LightEngine {
                         lz = j; lx = (NB[i][0] < 0) ? 0 : Chunk.SIZE - 1;
                         nlz = j; nlx = (NB[i][0] < 0) ? Chunk.SIZE - 1 : 0;
                     }
-                    int nLevel = nb.getBlockLight(nlx, y, nlz) & 0xFF;
-                    if (nLevel <= 0) continue;
+                    int nLevel = sky ? (nb.getSkyLight(nlx, y, nlz) & 0xFF)
+                                     : (nb.getBlockLight(nlx, y, nlz) & 0xFF);
+                    if (nLevel <= 1) continue;
                     BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
                     int opacity = t.lightOpacity();
                     if (opacity >= MAX_LIGHT) continue;
@@ -137,130 +225,6 @@ public final class LightEngine {
                 }
             }
         }
-
-        // Flood fill.
-        java.util.Set<Long> touched = new java.util.HashSet<>(4);
-        while (head < queue.top) {
-            int cell = queue.data[head++];
-            int x = cell & 15, z = (cell >> 4) & 15, y = cell >> 8;
-            int here = data[idx(x, y, z)] & 0xFF;
-            if (here <= 1) continue;
-            int nextLevel = here - 1;
-            propagateBlockLight(world, cx, cz, chunk, x + 1, y, z, nextLevel, data, queue, touched);
-            propagateBlockLight(world, cx, cz, chunk, x - 1, y, z, nextLevel, data, queue, touched);
-            propagateBlockLight(world, cx, cz, chunk, x, y + 1, z, nextLevel, data, queue, touched);
-            propagateBlockLight(world, cx, cz, chunk, x, y - 1, z, nextLevel, data, queue, touched);
-            propagateBlockLight(world, cx, cz, chunk, x, y, z + 1, nextLevel, data, queue, touched);
-            propagateBlockLight(world, cx, cz, chunk, x, y, z - 1, nextLevel, data, queue, touched);
-        }
-
-        chunk.publishBlockLight(data);
-
-        // Outbound: bump neighbors we wrote into; their rebuilds converge.
-        for (long k : touched) {
-            Chunk nb = world.getChunkIfLoaded((int) (k >> 32), (int) (k & 0xffffffffL));
-            if (nb != null) nb.bumpSkylightVersion();
-        }
-    }
-
-    private void propagateBlockLight(World world, int cx, int cz, Chunk chunk, int lx, int y, int lz,
-                                     int newLevel, byte[] data, IntStack stack, java.util.Set<Long> touched) {
-        if (y < 0 || y >= Chunk.HEIGHT) return;
-        if (lx < 0 || lx >= Chunk.SIZE || lz < 0 || lz >= Chunk.SIZE) {
-            int ncx = cx + (lx < 0 ? -1 : (lx >= Chunk.SIZE ? 1 : 0));
-            int ncz = cz + (lz < 0 ? -1 : (lz >= Chunk.SIZE ? 1 : 0));
-            Chunk nb = world.getChunkIfLoaded(ncx, ncz);
-            if (nb == null) return;
-        int nlx = lx & 15;
-        int nlz = lz & 15;
-            BlockType t = BlockType.fromId(BlockState.typeId(nb.getState(nlx, y, nlz)));
-            int opacity = t.lightOpacity();
-            if (opacity >= MAX_LIGHT) return;
-            int level = newLevel - 1 - opacity;
-            if (level <= 0) return;
-            if (level > (nb.getBlockLight(nlx, y, nlz) & 0xFF)) {
-                nb.setBlockLight(nlx, y, nlz, level);
-                touched.add(((long) ncx << 32) | (ncz & 0xffffffffL));
-            }
-            return;
-        }
-        BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
-        int opacity = t.lightOpacity();
-        if (opacity >= MAX_LIGHT) return;
-        newLevel -= opacity;
-        if (newLevel <= 0) return;
-        int index = idx(lx, y, lz);
-        int old = data[index] & 0xFF;
-        if (newLevel <= old) return;
-        data[index] = (byte) newLevel;
-        stack.push(pack(lx, y, lz));
-    }
-
-    /** Seeds border cells from loaded neighbors' published skylight. */
-    private void seedFromNeighbors(World world, int cx, int cz, Chunk chunk, byte[] data, IntStack queue) {
-        int[][] NB = {{0,-1},{0,1},{-1,0},{1,0}};
-        for (int i = 0; i < 4; i++) {
-            Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
-            if (nb == null) continue;
-            for (int y = 0; y < Chunk.HEIGHT; y++) {
-                for (int j = 0; j < Chunk.SIZE; j++) {
-                    int lx, lz, nlx, nlz;
-                    if (NB[i][1] != 0) {
-                        lx = j; lz = (NB[i][1] < 0) ? 0 : Chunk.SIZE - 1;
-                        nlx = j; nlz = (NB[i][1] < 0) ? Chunk.SIZE - 1 : 0;
-                    } else {
-                        lz = j; lx = (NB[i][0] < 0) ? 0 : Chunk.SIZE - 1;
-                        nlz = j; nlx = (NB[i][0] < 0) ? Chunk.SIZE - 1 : 0;
-                    }
-                    int nLevel = nb.getSkyLight(nlx, y, nlz) & 0xFF;
-                    if (nLevel <= 1) continue;
-                    BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
-                    int opacity = t.lightOpacity();
-                    if (opacity >= MAX_LIGHT) continue;
-                    int level = nLevel - 1 - opacity;
- if (level <= 0) continue;
-                    int index = idx(lx, y, lz);
-                    if (level > (data[index] & 0xFF)) {
-                        data[index] = (byte) level;
-                        queue.push(pack(lx, y, lz));
-                    }
-                }
-            }
-        }
-    }
-
-    private void tryPropagate(World world, int cx, int cz, Chunk chunk, int lx, int y, int lz,
-                              int newLevel, byte[] data, IntStack stack, java.util.Set<Long> touched) {
-        if (y < 0 || y >= Chunk.HEIGHT) return;
-        if (lx < 0 || lx >= Chunk.SIZE || lz < 0 || lz >= Chunk.SIZE) {
-            // Outbound: spread into a loaded neighbor chunk (increase-only).
-            int ncx = cx + (lx < 0 ? -1 : (lx >= Chunk.SIZE ? 1 : 0));
-            int ncz = cz + (lz < 0 ? -1 : (lz >= Chunk.SIZE ? 1 : 0));
-            Chunk nb = world.getChunkIfLoaded(ncx, ncz);
-            if (nb == null) return;
-        int nlx = lx & 15;
-        int nlz = lz & 15;
-            BlockType t = BlockType.fromId(BlockState.typeId(nb.getState(nlx, y, nlz)));
-            int opacity = t.lightOpacity();
-            if (opacity >= MAX_LIGHT) return;
-            int level = newLevel - 1 - opacity;
-            if (level <= 0) return;
-            if (level > (nb.getSkyLight(nlx, y, nlz) & 0xFF)) {
-                nb.setSkyLight(nlx, y, nlz, level);
-                touched.add(((long) ncx << 32) | (ncz & 0xffffffffL));
-            }
-            return;
-        }
-        BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
-        int opacity = t.lightOpacity();
-        if (opacity >= MAX_LIGHT) return;
-        newLevel -= opacity;
-        if (newLevel <= 0) return;
-        int index = idx(lx, y, lz);
-        int old = data[index] & 0xFF;
-        if (newLevel <= old) return;
-        data[index] = (byte) newLevel;
-        stack.push(pack(lx, y, lz));
     }
 
     public int getSkyLight(World world, int gx, int gy, int gz) {

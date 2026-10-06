@@ -62,6 +62,20 @@ public class GLUIRenderer {
     }
     
     private static ByteBuffer createDefaultFontData() {
+        // Bundled font ships in the jar - works on every OS, no system font needed.
+        try (java.io.InputStream is = GLUIRenderer.class.getResourceAsStream("/fonts/DejaVuSans.ttf")) {
+            if (is != null) {
+                byte[] fontData = is.readAllBytes();
+                if (fontData.length > 0) {
+                    ByteBuffer buffer = MemoryUtil.memAlloc(fontData.length);
+                    buffer.put(fontData);
+                    buffer.flip();
+                    return buffer;
+                }
+            }
+        } catch (Exception e) {}
+
+        // Fallbacks for older jars / unusual environments.
         String[] systemFontPaths = {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/System/Library/Fonts/Helvetica.ttc",
@@ -73,9 +87,10 @@ public class GLUIRenderer {
             try {
                 java.io.File fontFile = new java.io.File(path);
                 if (fontFile.exists()) {
-                    java.io.FileInputStream fis = new java.io.FileInputStream(fontFile);
-                    byte[] fontData = fis.readAllBytes();
-                    fis.close();
+                    byte[] fontData;
+                    try (java.io.FileInputStream fis = new java.io.FileInputStream(fontFile)) {
+                        fontData = fis.readAllBytes();
+                    }
                     
                     if (fontData.length > 0) {
                         ByteBuffer buffer = MemoryUtil.memAlloc(fontData.length);
@@ -363,7 +378,30 @@ public class GLUIRenderer {
         GL11.glEnd();
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
     }
-    
+
+    /** Textured arbitrary quad (4 corners, per-corner UV, flat shade).
+     *  Used by the isometric block-icon renderer — drawTexture only does
+     *  axis-aligned rectangles. Corners in winding order c0..c3. */
+    public static void drawTexturedQuad(Texture tex,
+            float x1, float y1, float x2, float y2,
+            float x3, float y3, float x4, float y4,
+            float u1, float v1, float u2, float v2,
+            float u3, float v3, float u4, float v4,
+            float shade) {
+        if (tex == null) return;
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        tex.bind();
+        GL11.glColor4f(shade, shade, shade, 1f);
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glTexCoord2f(u1, v1); GL11.glVertex2f(x1, y1);
+        GL11.glTexCoord2f(u2, v2); GL11.glVertex2f(x2, y2);
+        GL11.glTexCoord2f(u3, v3); GL11.glVertex2f(x3, y3);
+        GL11.glTexCoord2f(u4, v4); GL11.glVertex2f(x4, y4);
+        GL11.glEnd();
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+    }
+
     public static void cleanup() {
         if (fontTextureId != -1) {
             GL11.glDeleteTextures(fontTextureId);

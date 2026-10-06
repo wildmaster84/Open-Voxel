@@ -1,0 +1,4 @@
+{
+  "parent": "models/blocks/cross.json",
+  "textures": { "0": "textures/blocks/tall_grass_top.png" }
+}

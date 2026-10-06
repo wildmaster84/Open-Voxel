@@ -4,7 +4,6 @@ import engine.ui.GLUIRenderer;
 import engine.ui.Theme;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.function.Consumer;
 
 /**
  * Single-line text input. Focused by clicking (Screen manages focus).
@@ -15,7 +14,6 @@ public class TextField extends Widget {
     private final String placeholder;
     private int maxLength = 64;
     private boolean focused = false;
-    private Consumer<TextField> onSubmit;
 
     public TextField(float x, float y, float width, float height, String placeholder) {
         super(x, y, width, height);
@@ -24,10 +22,8 @@ public class TextField extends Widget {
 
     public String getText() { return text; }
     public void setText(String t) { text = t == null ? "" : t; }
-    public boolean isFocused() { return focused; }
     public void setFocused(boolean f) { focused = f; }
     public TextField maxLength(int n) { maxLength = n; return this; }
-    public TextField onSubmit(Consumer<TextField> cb) { onSubmit = cb; return this; }
 
     /** Unicode char from GLFW char callback (routed by Screen). */
     public void charTyped(int codepoint) {
@@ -45,7 +41,6 @@ public class TextField extends Widget {
             return true;
         }
         if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
-            if (onSubmit != null) onSubmit.accept(this);
             return true;
         }
         if (key == GLFW.GLFW_KEY_ESCAPE) {
@@ -72,16 +67,32 @@ public class TextField extends Widget {
         float fontH = GLUIRenderer.getFontHeight();
         float textY = y + (height - fontH) / 2 + fontH * 0.75f;
         float pad = 8f;
+        float innerW = width - pad * 2f - 4f; // room for the caret
 
         if (text.isEmpty() && !focused) {
             GLUIRenderer.drawText(placeholder, x + pad, textY, Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
             return;
         }
-        GLUIRenderer.drawText(text, x + pad, textY, Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
+
+        // Tail-scroll: once the text is wider than the field, show the END of
+        // it (the caret) — drop leading characters until the rest fits.
+        String shown = text;
+        int from = 0;
+        if (GLUIRenderer.getTextWidth(shown) > innerW) {
+            from = shown.length();
+            while (from > 0
+                    && GLUIRenderer.getTextWidth(shown.substring(from - 1)) <= innerW) {
+                from--;
+            }
+            // from is now the first index whose tail still fits; if the loop
+            // never advanced (single huge glyph), show at least the last char.
+            if (from > 0) from--; // one extra char of headroom so the cut isn't tight
+        }
+        GLUIRenderer.drawText(shown.substring(from), x + pad, textY, Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
 
         // Blinking caret at end of text while focused.
         if (focused && (System.currentTimeMillis() / 500) % 2 == 0) {
-            float caretX = x + pad + GLUIRenderer.getTextWidth(text) + 2f;
+            float caretX = x + pad + GLUIRenderer.getTextWidth(shown.substring(from)) + 2f;
             GLUIRenderer.drawRect(caretX, y + 6f, 2f, height - 12f, 1f, 1f, 1f, 1f);
         }
     }

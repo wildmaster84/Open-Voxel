@@ -14,6 +14,6 @@ public class ChunkIndexEntry {
     }
 
     public long key() {
-        return (((long) cx) << 32) | (cz & 0xffffffffL);
+        return engine.world.ChunkKey.key(cx, cz);
     }
 }

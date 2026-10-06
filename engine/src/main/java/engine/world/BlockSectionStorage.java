@@ -2,16 +2,18 @@ package engine.world;
 
 import java.util.*;
 
+import engine.world.block.BlockState;
+
 final class BlockSectionStorage {
     static final int SX = 16, SY = 16, SZ = 16, COUNT = SX * SY * SZ;
     private static final int MIN_BITS = 4;
-    private static final int DIRECT_BITS = 32;
+    private static final int DIRECT_BITS = 64;
 
     private int bitsPerBlock;
     private boolean direct;
     private long[] data;
-    private final Map<Integer,Integer> palette = new HashMap<>();
-    private final ArrayList<Integer> inverse = new ArrayList<>();
+    private final Map<Long,Integer> palette = new HashMap<>();
+    private final ArrayList<Long> inverse = new ArrayList<>();
 
     private int entriesPerLong;
     private long valueMask;
@@ -24,8 +26,8 @@ final class BlockSectionStorage {
         int longsNeeded = (int)Math.ceil((double)COUNT / entriesPerLong);
         this.data = new long[longsNeeded];
 
-        palette.put(0, 0);
-        inverse.add(0);
+        palette.put(0L, 0);
+        inverse.add(0L);
     }
     
     BlockSectionStorage(boolean skipInit) {
@@ -46,17 +48,17 @@ final class BlockSectionStorage {
         }
     }
 
-    int getId(int x, int y, int z) {
+    long getId(int x, int y, int z) {
         checkLocal(x, y, z);
-        int index = readIndex(idx(x, y, z));
-        return direct ? index : inverse.get(index);
+        long index = readIndex(idx(x, y, z));
+        return direct ? index : inverse.get((int) index);
     }
 
-    void setId(int x, int y, int z, int id) {
+    void setId(int x, int y, int z, long id) {
         checkLocal(x, y, z);
-        if (id < 0) throw new IllegalArgumentException("Negative block ID: " + id);
+        if (id < 0) throw new IllegalArgumentException("Negative block state: " + id);
 
-        int index;
+        long index;
         if (!direct) {
             Integer got = palette.get(id);
             if (got == null) {
@@ -75,8 +77,8 @@ final class BlockSectionStorage {
             }
             index = got;
         } else {
-            if ((id & ~((1 << DIRECT_BITS) - 1)) != 0) {
-                throw new IllegalArgumentException("ID too large for direct mode: " + id);
+            if ((id & ~((1L << DIRECT_BITS) - 1L)) != 0) {
+                throw new IllegalArgumentException("State too large for direct mode: " + id);
             }
             index = id;
         }
@@ -84,29 +86,7 @@ final class BlockSectionStorage {
         writeIndex(idx(x, y, z), index);
     }
 
-    void fill(int id) {
-        if (!direct) {
-            Integer got = palette.get(id);
-            if (got == null) {
-                palette.clear();
-                inverse.clear();
-                palette.put(id, 0);
-                inverse.add(id);
-            } else if (got != 0) {
-                int id0 = inverse.get(0);
-                inverse.set(0, id);
-                inverse.set(got, id0);
-                palette.put(id, 0);
-                palette.put(id0, got);
-            }
-            Arrays.fill(data, 0L);
-        } else {
-            int entry = id;
-            for (int i = 0; i < COUNT; i++) writeIndex(i, entry);
-        }
-    }
-    
-    void fillColumn(int x, int z, int y0, int y1, int id) {
+    void fillColumn(int x, int z, int y0, int y1, long id) {
         if (y0 < 0) y0 = 0;
         if (y1 >= SY) y1 = SY - 1;
         if (y0 > y1) return;
@@ -120,8 +100,8 @@ final class BlockSectionStorage {
         }
     }
     
-    void setIdUncheckedIndex(int linearIndex, int id) {
-        int paletteIndex;
+    void setIdUncheckedIndex(int linearIndex, long id) {
+        long paletteIndex;
 
         if (!direct) {
             Integer got = palette.get(id);
@@ -135,7 +115,7 @@ final class BlockSectionStorage {
                     if (needBits > 24) {
                         switchToDirect();
                         // after switch, direct mode uses raw IDs
-                        paletteIndex = id;
+            paletteIndex = id;
                         writeIndex(linearIndex, paletteIndex);
                         return;
                     } else {
@@ -144,7 +124,7 @@ final class BlockSectionStorage {
                 }
                 paletteIndex = next;
             } else {
-                paletteIndex = got;
+            paletteIndex = got;
             }
         } else {
             paletteIndex = id;
@@ -175,7 +155,7 @@ final class BlockSectionStorage {
             int oldWord = i / oldEntriesPerLong;
             int oldOffset = (i % oldEntriesPerLong) * oldBits;
             long v = (oldData[oldWord] >>> oldOffset) & ((oldBits == 64) ? ~0L : ((1L << oldBits) - 1L));
-            writeIndex(i, (int)v);
+            writeIndex(i, v);
         }
     }
 
@@ -198,7 +178,7 @@ final class BlockSectionStorage {
             int w = i / snapEntriesPerLong;
             int o = (i % snapEntriesPerLong) * snapBits;
             long paletteIndex = (snap[w] >>> o) & snapMask;
-            int realId = inverse.get((int)paletteIndex);
+            long realId = inverse.get((int)paletteIndex);
             writeIndex(i, realId);
         }
 
@@ -206,14 +186,14 @@ final class BlockSectionStorage {
         inverse.clear();
     }
 
-    private int readIndex(int i) {
+    private long readIndex(int i) {
         int word = i / entriesPerLong;
         int offset = (i % entriesPerLong) * bitsPerBlock;
-        long v = (data[word] >>> offset) & valueMask;
-        return (int) v;
+
+        return (data[word] >>> offset) & valueMask;
     }
 
-    private void writeIndex(int i, int value) {
+    private void writeIndex(int i, long value) {
         int word = i / entriesPerLong;
         int offset = (i % entriesPerLong) * bitsPerBlock;
         long mask = ~(valueMask << offset);
@@ -250,7 +230,7 @@ final class BlockSectionStorage {
 
 
     byte[] serialize() {
-        byte version = 1;
+        byte version = 3; // v3: 64-bit block states (BlockState)
 
         int palSize = inverse.size();
         int len = data.length;
@@ -260,7 +240,7 @@ final class BlockSectionStorage {
                 1 + // direct
                 1 + // bitsPerBlock
                 2 + // palette size
-                palSize * 4 +
+                palSize * 8 +
                 4 + // data length
                 len * 8;
 
@@ -275,9 +255,9 @@ final class BlockSectionStorage {
         pos += 2;
 
         for (int i = 0; i < palSize; i++) {
-            int id = inverse.get(i);
-            writeIntLE(out, pos, id);
-            pos += 4;
+            long id = inverse.get(i);
+            writeLongLE(out, pos, id);
+            pos += 8;
         }
 
         writeIntLE(out, pos, len);
@@ -317,8 +297,9 @@ final class BlockSectionStorage {
         int pos = 0;
 
         byte version = arr[pos++];
-        if (version != 1)
+        if (version < 1 || version > 3)
             throw new IllegalArgumentException("Unsupported BlockSectionStorage version: " + version);
+        final boolean migrate = (version <= 2); // v1: overloaded bits; v2: 32-bit states
 
         boolean direct = arr[pos++] != 0;
         int bits = arr[pos++] & 0xFF;
@@ -336,14 +317,26 @@ final class BlockSectionStorage {
         s.inverse.ensureCapacity(palSize);
 
         for (int i = 0; i < palSize; i++) {
-            int id = readIntLE(arr, pos);
-            pos += 4;
+            long id = (version == 3) ? readLongLE(arr, pos) : (readIntLE(arr, pos) & 0xFFFFFFFFL);
+            pos += (version == 3) ? 8 : 4;
+            if (migrate) id = (version == 1) ? BlockState.migrateV1((int) id) : BlockState.fromV2((int) id);
             s.palette.put(id, i);
             s.inverse.add(id);
         }
 
         int dataLen = readIntLE(arr, pos);
         pos += 4;
+
+        // A corrupt save must fail as a clean exception, not a multi-GB
+        // allocation: dataLen is bounded by the packing math, the palette
+        // by 1 << bits.
+        int maxLongs = (int) Math.ceil((double) COUNT / Math.max(1, 64 / Math.max(1, bits)));
+        if (palSize < 0 || palSize > (1 << Math.min(bits, 16))
+                || dataLen < 0 || dataLen > maxLongs
+                || pos + 8L * dataLen > arr.length) {
+            throw new IllegalArgumentException("Corrupt section data: palSize=" + palSize
+                    + " bits=" + bits + " dataLen=" + dataLen + " (max " + maxLongs + ")");
+        }
 
         s.data = new long[dataLen];
 

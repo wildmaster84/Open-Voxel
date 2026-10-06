@@ -1,12 +1,20 @@
 package engine;
 
+import engine.ui.ChatHud;
+
 import engine.rendering.Renderer;
+import engine.ui.StatusHud;
 import engine.ui.UIManager;
+import engine.ui.DebugOverlay;
 import engine.world.AbstractBlock;
 import engine.world.Chunk;
 import engine.world.World;
 import engine.world.block.BlockState;
+import engine.world.block.BlockShape;
 import engine.world.block.BlockType;
+import engine.world.block.LiquidProperties;
+import engine.world.block.BlockPlacement;
+import engine.world.block.BlockPlacement.PlacementContext;
 import engine.events.GameEventManager;
 import engine.events.player.ClickEvent;
 import engine.input.InputHandler;
@@ -34,6 +42,7 @@ public class VoxelEngine {
 	private Renderer renderer;
 	private World world;
 	private Camera camera;
+	private engine.entity.PlayerEntity localPlayer;
 	private InputHandler input;
 	private PhysicsEngine physics;
 	private static LightEngine lightEngine;
@@ -48,16 +57,43 @@ public class VoxelEngine {
 	}
 	private BlockEditSink blockEditSink;
 	private Runnable worldTickHook; // per game tick, world-active only (net position updates)
-	private Runnable exitToMenuHandler; // game-provided "back to main menu" action
+    private Runnable exitToMenuHandler; // game-provided "back to main menu" action
+	private Runnable frameHook; // per frame, render thread, always (menu included)
 
 	public void setBlockEditSink(BlockEditSink sink) { this.blockEditSink = sink; }
 	public void setWorldTickHook(Runnable hook) { this.worldTickHook = hook; }
 	public void setExitToMenuHandler(Runnable handler) { this.exitToMenuHandler = handler; }
 	public Runnable getExitToMenuHandler() { return exitToMenuHandler; }
+
+	/** Chat send hook — the client installs this to route submissions to the
+	 *  server (or the integrated singleplayer loopback). Null in pure
+	 *  singleplayer-less engine use; chat then just echoes locally. */
+	private java.util.function.Consumer<String> chatSendHook;
+
+	public void setChatSendHook(java.util.function.Consumer<String> hook) { this.chatSendHook = hook; }
+
+	/** Called by ChatScreen on submit. */
+	public void sendChat(String message) {
+		if (chatSendHook != null) {
+			chatSendHook.accept(message);
+		} else {
+			ChatHud.addLine("<You> " + message);
+		}
+	}
+
+    /** Runs once when the frame loop exits (window X, stop()), BEFORE the GL
+     *  context is destroyed in cleanup(). The game uses it to disconnect /
+     *  save the singleplayer world Ã¢â‚¬â€ quit paths that skip exitToMenuHandler
+     *  (window close) would otherwise lose unsaved chunks. */
+    private Runnable shutdownHook;
+    public void setShutdownHook(Runnable hook) { this.shutdownHook = hook; }
+	public void setFrameHook(Runnable hook) { this.frameHook = hook; }
 	private boolean running = true;
 	int vsync = 0;
 	int renderDistance = 4;
 	private String version = "dev";
+	/** Run once after init, before the first frame Ã¢â‚¬â€ window and GL are up. */
+	private Runnable firstFrameHook;
 	private GameEventManager eventManager;
 
 	public VoxelEngine(int vsync, int renderDistance) {
@@ -68,11 +104,16 @@ public class VoxelEngine {
 
 	/** Shown in the window title. Callers (game client) set their own version. */
 	public void setVersion(String v) { this.version = v; }
+	public String getVersion() { return version; }
+	/** Menu screens need the window to exist; this runs after initBase,
+	 *  on the render thread, replacing the old spin-and-poll thread. */
+	public void setFirstFrameHook(Runnable hook) { this.firstFrameHook = hook; }
 
 	public void start() {
 		initGLFW();
 		initBase();
 		registerEvents();
+		if (firstFrameHook != null) firstFrameHook.run();
 		loop();
 		cleanup();
 	}
@@ -111,7 +152,7 @@ public class VoxelEngine {
 				}
 			}
 			if (pixels == null) return; // icon optional; keep default
-			// NB: stack-allocated — do NOT close/free this buffer (heap corruption).
+			// NB: stack-allocated Ã¢â‚¬â€ do NOT close/free this buffer (heap corruption).
 			org.lwjgl.glfw.GLFWImage.Buffer icons = org.lwjgl.glfw.GLFWImage.malloc(1, stack);
 			icons.width(w.get(0)).height(h.get(0)).pixels(pixels);
 			GLFW.glfwSetWindowIcon(window, icons);
@@ -119,7 +160,7 @@ public class VoxelEngine {
 		} catch (Exception ignored) {}
 	}
 
-	/** Window + UI only â€” no world. The game opens its menu screens now. */
+	/** Window + UI only ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â no world. The game opens its menu screens now. */
 	private void initBase() {
 		eventManager = new GameEventManager();
 		UIManager.get().setWindow(window);
@@ -129,12 +170,12 @@ public class VoxelEngine {
 	/**
 	 * Menu-mode input routing. In-game input lives in InputHandler (created in
 	 * enterWorld, which POLLS keys/buttons rather than registering callbacks,
-	 * so these stay installed) â€” gate on !worldActive so a press is never
+	 * so these stay installed) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â gate on !worldActive so a press is never
 	 * handled twice (once here, once by the in-game poll).
 	 */
 	private void installMenuInput() {
 		GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_NORMAL);
-		// Resize handling lives here (process lifetime), not in InputHandler â€”
+		// Resize handling lives here (process lifetime), not in InputHandler ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â
 		// InputHandler only exists while a world is active, so in menu mode the
 		// viewport never tracked the window and layouts broke on resize.
 		GLFW.glfwSetFramebufferSizeCallback(window, (win, w, h) -> {
@@ -142,7 +183,7 @@ public class VoxelEngine {
 			if (camera != null) camera.setAspect(w, h);
 		});
 		GLFW.glfwSetMouseButtonCallback(window, (win, button, action, mods) -> {
-			// GUI clicks route here in both modes â€” the in-game poll only
+			// GUI clicks route here in both modes ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the in-game poll only
 			// handles block clicks when NO GUI is open, so nothing is double-fired.
 			if (action == GLFW.GLFW_PRESS && UIManager.get().hasActiveGUIs()) {
 				double[] cx = new double[1], cy = new double[1];
@@ -173,6 +214,13 @@ public class VoxelEngine {
 	public void enterWorld(World w) {
 		exitWorld(); // no-op if already in menu mode
 		world = w;
+		localPlayer = new engine.entity.PlayerEntity();
+		world.addEntity(localPlayer);
+		// Reset per-world health state; spawn point is set by the caller
+		// (singleplayer: server welcome; menus: default origin).
+		damageAccum = 0f;
+		sinceDamage = 999f;
+		spawnPoint.set(0, 80, 0);
 		lightEngine = new LightEngine();
 		camera = new Camera(WIDTH, HEIGHT, 95, this.renderDistance, world);
 		physics = new PhysicsEngine(world, camera);
@@ -191,16 +239,22 @@ public class VoxelEngine {
 		installMenuInput();
 		renderer.cleanup();
 		renderer = null;
+		lightEngine = null; // don't leak a stale engine into the next world
 		input = null;
 		physics = null;
 		camera = null;
+		if (world != null && localPlayer != null) world.removeEntity(localPlayer.entityId);
+		localPlayer = null;
 		world = null;
 	}
 
 	public boolean isWorldActive() { return worldActive; }
 	public World getWorld() { return world; }
+	/** The local player as an entity (position synced from the camera each frame). */
+	public engine.entity.PlayerEntity getLocalPlayer() { return localPlayer; }
 	public Camera getCamera() { return camera; }
 	public Renderer getRenderer() { return renderer; }
+	public engine.physics.PhysicsEngine getPhysics() { return physics; }
 	public void stop() { running = false; }
 
 	private void loop() {
@@ -220,28 +274,37 @@ public class VoxelEngine {
 	    int frames = 0;
 	    double lastFpsTime = lastTime;
 
-	    while (!GLFW.glfwWindowShouldClose(window) && running) {
-	    	if (worldActive) {
-	    		renderer.render(input);
-	    	} else {
-	    		// Menu mode: flat backdrop, screens draw on top.
-	    		GL11.glClearColor(0.11f, 0.11f, 0.13f, 1.0f);
-	    		GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
-	    	}
-	        UIManager.get().render();
+    while (!GLFW.glfwWindowShouldClose(window) && running) {
+    	long tRender0 = System.nanoTime();
+    	if (worldActive) {
+    		renderer.render(input);
+    	} else {
+    		// Menu mode: flat backdrop, screens draw on top.
+    		GL11.glClearColor(0.11f, 0.11f, 0.13f, 1.0f);
+    		GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+    	}
+        long tRender1 = System.nanoTime();
+        StatusHud.render(this);
+        ChatHud.render(this);
+        UIManager.get().render();
+        DebugOverlay.render(this);
+    	long tUi = System.nanoTime();
 	        
 	        double now = GLFW.glfwGetTime();
 	        float frameTime = (float) (now - lastTime);
 	        lastTime = now;
 
-	        if (frameTime > 0.25f) frameTime = 0.25f;
+        if (frameTime > 0.25f) frameTime = 0.25f;
+        ChatHud.tick(frameTime);
 
 	        gameAccum  += frameTime;
 	        worldAccum += frameTime;
 	        renderAccum += frameTime;
 
-	        frames++;
-	        if (now - lastFpsTime >= 1.0) {
+        frames++;
+        if (frameHook != null) frameHook.run();
+        DebugOverlay.onFrame(frameTime);
+        if (now - lastFpsTime >= 1.0) {
 	        	if (worldActive) {
 		            Vector3f pos = camera.getPosition();
 		            String title = String.format(
@@ -263,33 +326,119 @@ public class VoxelEngine {
 
 	        int gameTicks = 0;
 	        while (gameAccum >= GAME_DT && gameTicks < MAX_GAME_TICKS_PER_FRAME) {
-        	if (worldActive) {
-	            input.applyMovement(GAME_DT);
-	            physics.tick(GAME_DT, input.isJumpPressed(), input.isCrouchPressed());
+        if (worldActive) {
+            // Dead players are fully frozen: no WASD, no jump/gravity drift.
+            boolean dead = localPlayer != null && localPlayer.dead;
+            if (!dead) {
+                input.applyMovement(GAME_DT);
+                physics.tick(GAME_DT, input.isJumpPressed(), input.isCrouchPressed());
+            }
+            tickHealth(GAME_DT);
 	            renderer.tick(GAME_DT);
 	            if (worldTickHook != null) worldTickHook.run();
-        	}
+	        }
 	            UIManager.get().tick((long)(GAME_DT * 1000));
 
-	            gameAccum -= GAME_DT;
-	            gameTicks++;
-	        }
+            gameAccum -= GAME_DT;
+            gameTicks++;
+        }
 
-	        int worldTicks = 0;
-	        while (worldAccum >= WORLD_DT && worldTicks < MAX_WORLD_TICKS_PER_FRAME) {
-	        	if (worldActive) world.tick(camera, WORLD_DT); // can be slow, but capped
-	            worldAccum -= WORLD_DT;
+        int worldTicks = 0;
+        while (worldAccum >= WORLD_DT && worldTicks < MAX_WORLD_TICKS_PER_FRAME) {
+		if (worldActive) world.tick(camera); // can be slow, but capped
+		if (worldActive) {
+			// Local player entity mirrors the camera (camera drives physics);
+			// all entities get their world tick here.
+			localPlayer.position.set(camera.getPosition());
+			localPlayer.yaw = camera.getYaw();
+			localPlayer.pitch = camera.getPitch();
+			world.tickEntities();
+		}
+              worldAccum -= WORLD_DT;
 	            worldTicks++;
 	        }
-	        
-	        //renderer.rebuildLightingInView();
+    	long tTick = System.nanoTime();
+        
 
-	        GLFW.glfwSwapBuffers(window);
-	        GLFW.glfwPollEvents();
+        GLFW.glfwSwapBuffers(window);
+        GLFW.glfwPollEvents();
+    	long tSwap = System.nanoTime();
+    		DebugOverlay.setPhases(
+    			(tRender1 - tRender0) / 1_000_000f,
+    			(tUi - tRender1) / 1_000_000f,
+    			(tTick - tUi) / 1_000_000f,
+    			(tSwap - tTick) / 1_000_000f);
 
 	        
 	    }
+	    // Loop ended (window close or stop()): let the game save/disconnect
+	    // while the GL context is still alive (exitWorld does GL teardown).
+	    if (shutdownHook != null) {
+	        try { shutdownHook.run(); }
+	        catch (Exception e) { System.out.println("[shutdown] hook failed: " + e.getMessage()); }
+	    }
 	}
+
+    // ------------------------------------------------------------------
+    // Health: liquid damage, regen, death + respawn.
+    // ------------------------------------------------------------------
+    /** Damage accumulator (float damage per tick applied to int-ish health). */
+    private float damageAccum;
+    /** Seconds since the last damage Ã¢â‚¬â€ regen kicks in after a grace period. */
+    private float sinceDamage = 999f;
+    /** Respawn point (set on world enter / server welcome). */
+    private final org.joml.Vector3f spawnPoint = new org.joml.Vector3f();
+
+    private void tickHealth(float dt) {
+        if (localPlayer == null || localPlayer.dead) return;
+
+        // Liquid damage: per-liquid damagePerTick at 20 Hz (world-tick
+        // semantics), scaled to the 60 Hz game tick.
+        BlockType liquid = physics.getSubmergedLiquid();
+        if (liquid != null) {
+            float dmg = LiquidProperties.of(liquid.getId()).damagePerTick;
+            if (dmg > 0f) {
+                damageAccum += dmg * (dt / 0.05f); // per world tick (0.05 s)
+                sinceDamage = 0f;
+                int whole = (int) damageAccum;
+                if (whole > 0) {
+                    damageAccum -= whole;
+                    localPlayer.health = Math.max(0f, localPlayer.health - whole);
+                }
+            }
+        }
+
+        if (localPlayer.health <= 0f) {
+            localPlayer.dead = true;
+            return;
+        }
+
+        // Regen: 1 HP every 2.5 s after 5 s without damage.
+        sinceDamage += dt;
+        if (sinceDamage > 5f) {
+            damageAccum += dt / 2.5f;
+            int whole = (int) damageAccum;
+            if (whole > 0) {
+                damageAccum -= whole;
+                localPlayer.health = Math.min(localPlayer.maxHealth, localPlayer.health + whole);
+            }
+        }
+    }
+
+    /** Respawns the local player at the spawn point (R key on the death screen). */
+    public void respawnLocalPlayer() {
+        if (localPlayer == null) return;
+        localPlayer.health = localPlayer.maxHealth;
+        localPlayer.dead = false;
+        damageAccum = 0f;
+        sinceDamage = 999f;
+        camera.setPosition(spawnPoint);
+    }
+
+    /** Records the respawn point (server welcome / world enter). */
+    public void setSpawnPoint(float x, float y, float z) {
+        spawnPoint.set(x, y, z);
+    }
 
 	public void cleanup() {
 		if (renderer != null) renderer.cleanup();
@@ -302,108 +451,122 @@ public class VoxelEngine {
 		return eventManager;
 	}
 
+	/** World rule: y=0 is the unbreakable floor layer. */
+private static final int MIN_BREAKABLE_Y = 1;
+
 	public void registerEvents() {
 		eventManager.register(ClickEvent.class, e -> {
 			if (!worldActive) return;
-		    final int x = e.worldX, y = e.worldY, z = e.worldZ;
-		    if (y < 0 || y >= Chunk.HEIGHT) return;
+			if (localPlayer != null && localPlayer.dead) return; // no interaction on the death screen
+			final int x = e.worldX, y = e.worldY, z = e.worldZ;
+			if (y < 0 || y >= Chunk.HEIGHT) return;
 
+			switch (e.type) {
+				case LEFT: {
+					if (y >= MIN_BREAKABLE_Y) {
+						final long broken = getStateAt(x, y, z);
+						applyEdit(x, y, z, new AbstractBlock(BlockType.AIR));
+						final BlockType bt = BlockType.fromId(BlockState.typeId(broken));
+						// Multi-cell structures clean up their other halves
+						// (doors remove the opposite half).
+						bt.onBroken(editSink(), x, y, z, broken);
+					}
+					return;
+				}
+				case MIDDLE: {
+					camera.pickBlock();
+					return;
+				}
+				case RIGHT: {
+				final Hit h = camera.getInputHandler().pickBlockFromCamera();
+				final long clickedState = h != null ? getStateAt(h.x, h.y, h.z)
+						: BlockState.make(BlockType.AIR.getId());
+				// Right-click interaction first (doors toggle, any hand).
+				if (h != null) {
+					final BlockType clickedType = BlockType.fromId(BlockState.typeId(clickedState));
+					if (clickedType.onUse(editSink(), h.x, h.y, h.z, clickedState)) return;
+				}
 
-		    final int lx = Math.floorMod(x, Chunk.SIZE);
-		    final int lz = Math.floorMod(z, Chunk.SIZE);
-		    final Chunk chunk = world.getChunk(x, y, z);
-		    if (chunk == null) return;
+					final AbstractBlock inHand = camera.getBlockInHand();
+				final BlockType t = inHand.getType();
+				if (t == null || t == BlockType.AIR) return;
+				if (h == null) return;
 
-	    if (e.type == ClickEvent.ClickType.LEFT) {
-	        if (y >= 1) {
-	            AbstractBlock air = new AbstractBlock(BlockType.AIR);
-	            if (blockEditSink == null || !blockEditSink.applyBlockEdit(x, y, z, air)) {
-	            chunk.setBlock(lx, y, lz, air);
-	            renderer.invalidateBlock(x, y, z);
-	            }
-	        }
-	        return;
-	    }
+				final PlacementContext ctx = new PlacementContext(
+						h.nx, h.ny, h.nz, h.fx, h.fy, h.fz,
+						camera.getFacingReversed().ordinal());
 
-		    if (e.type == ClickEvent.ClickType.MIDDLE) {
-		        camera.pickBlock();
-		        return;
-		    }
+				// Merge into the CLICKED cell first (slab doubling): clicking
+				// a slab's own face targets the adjacent cell (the air above a
+				// bottom slab), so the merge must run against the slab we
+				// actually clicked, not the empty cell beside it.
+				final long clickedMerged = t.placeIntoExisting(editSink(), h.x, h.y, h.z, clickedState, ctx);
+				if (clickedMerged != -1L) {
+					applyEdit(h.x, h.y, h.z, new AbstractBlock(clickedMerged));
+					return;
+				}
 
-		    if (e.type == ClickEvent.ClickType.RIGHT) {
-		        final AbstractBlock inHand = camera.getBlockInHand();
-		        if (inHand == null) return;
-		        final BlockType t = inHand.getType();
-		        if (t == null || t == BlockType.AIR) return;
+				// Placement goes into the cell adjacent to the clicked
+					// face â€” only when that cell accepts it.
+					final int px = h.x + h.nx, py = h.y + h.ny, pz = h.z + h.nz;
+					if (py < 0 || py >= Chunk.HEIGHT) return;
+					final long target = getStateAt(px, py, pz);
+					final BlockType tt = BlockType.fromId(BlockState.typeId(target));
+					// Occupied cell: a merge hook that knows how to combine
+					// with the existing content (slabs doubling) runs FIRST;
+					// otherwise the block may still replace non-solid
+					// content (liquids, plants, torches) per its policy.
+					if (tt != BlockType.AIR) {
+						final long merged = t.placeIntoExisting(editSink(), px, py, pz, target, ctx);
+						if (merged != -1L) {
+							applyEdit(px, py, pz, new AbstractBlock(merged));
+							return;
+						}
+						if (!BlockPlacement.canReplaceInto(t, tt, target)) return;
+					}
+					if (camera.getInputHandler().intersectsPlayer(px, py, pz)) return;
 
-		        final Hit h = camera.getInputHandler().pickBlockFromCamera();
-		        if (h == null) return;
+					if (!t.canPlaceAt(editSink(), px, py, pz)) return;
+					if (!BlockPlacement.footingOk(t, editSink(), px, py, pz)) return;
 
-		        int outState = inHand.getState();
-
-		        if (t == BlockType.SLAB) {
-		            if (h.y >= 0 && h.y < Chunk.HEIGHT) {
-		                final int hcx = Math.floorDiv(h.x, Chunk.SIZE);
-		                final int hcz = Math.floorDiv(h.z, Chunk.SIZE);
-		                final int hlx = Math.floorMod(h.x, Chunk.SIZE);
-		                final int hlz = Math.floorMod(h.z, Chunk.SIZE);
-		                final engine.world.Chunk hChunk = world.getChunk(hcx, hcz);
-		                if (hChunk != null) {
-		                    final int existing = hChunk.getState(hlx, h.y, hlz);
-		                    if (BlockType.fromId(BlockState.typeId(existing)) == BlockType.SLAB) {
-		                        final int kind = BlockState.slabKind(existing);
-		                        final boolean clickedTopFace    = (h.ny == +1);
-		                        final boolean clickedBottomFace = (h.ny == -1);
-		                        
-
-		                        final boolean shouldMerge =
-		                               (clickedTopFace    && kind == BlockState.SLAB_KIND_BOTTOM)
-		                            || (clickedBottomFace && kind == BlockState.SLAB_KIND_TOP);
-
-		                        if (shouldMerge) {
-		                            final int merged = BlockState.asSlab(
-		                                    BlockState.make(BlockType.SLAB.getId()),
-		                                    BlockState.SLAB_KIND_DOUBLE
-		                            );
-	                            inHand.setState(merged);
-	                            if (blockEditSink == null || !blockEditSink.applyBlockEdit(h.x, h.y, h.z, inHand)) {
-	                                hChunk.setBlock(hlx, h.y, hlz, inHand);
-	                                renderer.invalidateBlock(h.x, h.y, h.z);
-	                            }
-	                            return;
-	                        }
-		                    }
-		                }
-		            }
-
-		            final int slabKind =
-		                    (h.ny == +1) ? BlockState.SLAB_KIND_BOTTOM :
-		                    (h.ny == -1) ? BlockState.SLAB_KIND_TOP    :
-		                                   BlockState.SLAB_KIND_BOTTOM;
-
-		            outState = BlockState.asSlab(
-		                    BlockState.make(BlockType.SLAB.getId()),
-		                    slabKind
-		            );
-		        } else if (t == BlockType.STAIR) {
-		            final boolean upside = (camera.getPosition().y + 1.5f) > (y + 0.5f);
-		            outState = BlockState.asStairs(
-		                    BlockState.make(BlockType.STAIR.getId()),
-		                    camera.getFacingReversed().ordinal(),
-		                    !upside
-		            );
-		        } else {
-		        }
-
-	        inHand.setState(outState);
-	        if (blockEditSink == null || !blockEditSink.applyBlockEdit(x, y, z, inHand)) {
-	            chunk.setBlock(lx, y, lz, inHand);
-	            renderer.invalidateBlock(x, y, z);
-	        }
-	    }
-	});
+					final long placed = t.computePlacementState(ctx, BlockState.make(t.getId()));
+					applyEdit(px, py, pz, new AbstractBlock(placed));
+					t.onPlaced(editSink(), px, py, pz, placed);
+					return;
+				}
+			}
+		});
 	}
-	
+
+	/** One edit path: server-authoritative in multiplayer, local in singleplayer. */
+	private void applyEdit(int x, int y, int z, AbstractBlock block) {
+		if (blockEditSink != null && blockEditSink.applyBlockEdit(x, y, z, block)) return;
+		Chunk chunk = world.getChunk(x, y, z);
+		if (chunk == null) return;
+		chunk.setBlock(Math.floorMod(x, Chunk.SIZE), y, Math.floorMod(z, Chunk.SIZE), block);
+		renderer.invalidateBlock(x, y, z);
+	}
+
+	/** Adapter that lets BlockType behavior hooks read/write this world.
+	 *  Single edit path: applyEdit (server-authoritative in multiplayer). */
+	private BlockPlacement.BlockEditSink editSink() {
+		return new BlockPlacement.BlockEditSink() {
+			@Override public long getStateAt(int x, int y, int z) { return VoxelEngine.this.getStateAt(x, y, z); }
+			@Override public void setBlock(int x, int y, int z, long state) {
+				applyEdit(x, y, z, new AbstractBlock(state));
+			}
+		};
+	}
+
+	/** Packed state at a world cell, AIR when out of range/unloaded. */
+	private long getStateAt(int x, int y, int z) {
+		if (y < 0 || y >= Chunk.HEIGHT) return BlockState.make(BlockType.AIR.getId());
+		final Chunk c = world.getChunk(Math.floorDiv(x, Chunk.SIZE), Math.floorDiv(z, Chunk.SIZE));
+		if (c == null) return BlockState.make(BlockType.AIR.getId());
+		return c.getState(Math.floorMod(x, Chunk.SIZE), y, Math.floorMod(z, Chunk.SIZE));
+	}
+
+
 	public static VoxelEngine getEngine() {
 		return engine;
 	}

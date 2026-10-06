@@ -7,7 +7,7 @@
     <parent>
         <groupId>io.openvoxel</groupId>
         <artifactId>openvoxel-parent</artifactId>
-        <version>0.0.7-Debug</version>
+        <version>0.0.8-Alpha</version>
     </parent>
 
     <artifactId>openvoxel-engine</artifactId>
@@ -50,6 +50,26 @@
             <groupId>org.lwjgl</groupId>
             <artifactId>lwjgl-stb</artifactId>
             <classifier>natives-windows</classifier>
+        </dependency>
+        <dependency>
+            <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl</artifactId>
+            <classifier>natives-linux</classifier>
+        </dependency>
+        <dependency>
+            <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl-glfw</artifactId>
+            <classifier>natives-linux</classifier>
+        </dependency>
+        <dependency>
+            <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl-opengl</artifactId>
+            <classifier>natives-linux</classifier>
+        </dependency>
+        <dependency>
+            <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl-stb</artifactId>
+            <classifier>natives-linux</classifier>
         </dependency>
         <dependency>
             <groupId>org.joml</groupId>

@@ -6,6 +6,7 @@ import engine.rendering.FaceRenderer.FaceDirection;
 import engine.world.Chunk;
 import engine.world.World;
 import engine.world.AbstractBlock;
+import engine.world.block.BlockState;
 import engine.world.block.BlockType;
 
 import org.joml.Matrix4f;
@@ -34,8 +35,20 @@ public class Renderer {
 
     private final FloatBuffer matBuffer = MemoryUtil.memAllocFloat(16);
 
+    // Reused per-frame temporaries — render() must not allocate (GC churn
+    // shows up as frame-time spikes on the F3 overlay).
+    private final Matrix4f tmpModel = new Matrix4f();
+    private final Matrix4f tmpProjView = new Matrix4f();
+    private final FrustumIntersection tmpFrustum = new FrustumIntersection();
+    private static final int[][] NB = {{0,-1},{0,1},{-1,0},{1,0}};
+    private static final int[] OPP = {1, 0, 3, 2};
+
     private final Map<Long, ChunkMesh> meshCache = new HashMap<>();
     private final ConcurrentLinkedQueue<PendingMesh> pendingUpdates = new ConcurrentLinkedQueue<>();
+
+    /** Debug-overlay stats (cheap, called at most a few times per second). */
+    public int getMeshCount() { return meshCache.size(); }
+    public int getPendingMeshCount() { return pendingUpdates.size(); }
     /** Block-edit remeshes — separate lane so player edits aren't starved by chunk generation. */
     private final ConcurrentLinkedQueue<PendingMesh> pendingEditUpdates = new ConcurrentLinkedQueue<>();
     private final ConcurrentHashMap<Long, Boolean> meshStates = new ConcurrentHashMap<>();
@@ -54,8 +67,39 @@ public class Renderer {
     private static final int MAX_BUILDS_PER_FRAME = 2;
 
     private final OutlineRenderer outline = new OutlineRenderer();
+    private boolean showChunkBorders = false;
+    private int frameCounter = 0;
+    private float[] hoverVerts = null; // grown on demand, reused every frame
+    private float[] borderVerts = null;
+
+    // Debug player model (F5 third person).
+    private final engine.character.PlayerRenderer playerRenderer = new engine.character.PlayerRenderer();
+
+    /** Third-person player model renderer (own skin/model, later remote players). */
+    public engine.character.PlayerRenderer getPlayerRenderer() { return playerRenderer; }
+
+    /** Optional per-frame callback for extra world-space rendering
+     *  (remote players). Runs after the world, before overlays. */
+    public void setExtraRenderHook(java.util.function.BiConsumer<org.joml.Matrix4f, org.joml.Matrix4f> hook) {
+        this.extraRenderHook = hook;
+    }
+    private java.util.function.BiConsumer<org.joml.Matrix4f, org.joml.Matrix4f> extraRenderHook;
+    private float walkPhase = 0f, walkAmount = 0f, lastWalkPX = 0f, lastWalkPZ = 0f;
+    private boolean walkInit = false;
+    // Head tracks the camera within a margin; the body only catches up when
+    // the margin is exceeded or the player is walking (MC-style yaw split).
+    private static final float HEAD_YAW_MARGIN = 55f;
+    private float playerBodyYaw = 0f, playerHeadYaw = 0f;
+    private boolean bodyYawInit = false;
+
+    private static float wrapDeg(float d) {
+        return ((d % 360f) + 540f) % 360f - 180f;
+    }
+
+    public void toggleChunkBorders() { showChunkBorders = !showChunkBorders; }
 
     private float timeOfDay01 = 0f;
+    private volatile float currentDayFactor = 1f; // updated each frame for external queries
     private static final float DAY_LENGTH_SEC = 4f * 60f;
 
     private static final class PendingMesh {
@@ -247,16 +291,44 @@ public class Renderer {
     public void tick(float dt) {
         timeOfDay01 = (timeOfDay01 + (dt / DAY_LENGTH_SEC)) % 1.0f;
 
+        // Walk cycle for the player model: phase advances with horizontal
+        // speed, amount eases toward 1 while moving and 0 when still.
+        {
+            org.joml.Vector3f pos = camera.getPosition();
+            if (!walkInit) { lastWalkPX = pos.x; lastWalkPZ = pos.z; walkInit = true; }
+            float dx = pos.x - lastWalkPX, dz = pos.z - lastWalkPZ;
+            lastWalkPX = pos.x; lastWalkPZ = pos.z;
+            float speed = (float) Math.sqrt(dx * dx + dz * dz) / Math.max(dt, 1e-4f);
+            walkPhase += speed * dt * 2.2f;
+            float target = Math.min(1f, speed / 4.3f);
+            walkAmount += (target - walkAmount) * Math.min(1f, dt * 10f);
+
+            // Body/head yaw split.
+            float camYaw = -camera.getYaw();
+            if (!bodyYawInit) { playerBodyYaw = camYaw; bodyYawInit = true; }
+            float diff = wrapDeg(camYaw - playerBodyYaw);
+            float follow = Math.min(1f, dt * 8f);
+            if (walkAmount > 0.3f) {
+                // Walking: body turns to face the travel direction.
+                playerBodyYaw += diff * follow;
+            } else if (Math.abs(diff) > HEAD_YAW_MARGIN) {
+                // Standing: body only catches up past the margin.
+                float targetYaw = camYaw - HEAD_YAW_MARGIN * Math.signum(diff);
+                playerBodyYaw += wrapDeg(targetYaw - playerBodyYaw) * follow;
+            }
+            playerHeadYaw = wrapDeg(camYaw - playerBodyYaw);
+        }
+
         // A block may share one AnimatedTexture across all 6 faces — update
         // each unique texture once.
         java.util.Set<Texture> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         for (BlockType type : BlockType.values()) {
-            Texture[] textures = {type.back, type.bottom, type.front, type.left, type.right, type.top};
-            for (Texture tex : textures) {
+            // Faces + model quads; rotated variants share refs (deduped by `seen`).
+            type.forEachTexture(tex -> {
                 if (tex instanceof AnimatedTexture && seen.add(tex)) {
                     ((AnimatedTexture) tex).update(dt);
                 }
-            }
+            });
         }
     }
 
@@ -284,17 +356,19 @@ public class Renderer {
         matBuffer.clear(); view.get(matBuffer);
         GL30.glUniformMatrix4fv(uView, false, matBuffer);
 
-        matBuffer.clear(); new Matrix4f().identity().get(matBuffer);
+        matBuffer.clear(); tmpModel.identity().get(matBuffer);
         GL30.glUniformMatrix4fv(uModel, false, matBuffer);
 
         // Frustum culling: skip chunks entirely outside the view. At high
         // render distances the draw-call count (one per texture batch per
         // chunk) is the frame-time killer, not vertex count.
-        FrustumIntersection frustum = new FrustumIntersection();
-        frustum.set(projection.mul(view, new Matrix4f()));
+        FrustumIntersection frustum = tmpFrustum;
+        frustum.set(projection.mul(view, tmpProjView));
 
         float day = dayAmount(timeOfDay01);
+        currentDayFactor = day;
         if (uDayFactor >= 0) GL30.glUniform1f(uDayFactor, day);
+
 
         GL30.glBindVertexArray(vaoId);
 
@@ -324,11 +398,6 @@ public class Renderer {
             }
             meshCache.put(pm.key, mesh);
             uploads++;
-
-            // Light-version guards, both directions. Converges because the
-            // version only bumps when light data actually changes.
-            int[][] NB = {{0,-1},{0,1},{-1,0},{1,0}};
-            final int[] OPP = {1, 0, 3, 2};
 
             // Forward: if a neighbor's skylight changed after this mesh was
             // built, the border vertices baked stale light — remesh once.
@@ -373,49 +442,98 @@ public class Renderer {
                 meshStates.put(key, Boolean.TRUE); // BUILDING
                 final int fcx = cx, fcz = cz;
                 mesherPool.submit(() -> {
-                    ChunkMesher.Result result = mesher.mesh(fcx, fcz, chunk);
-                    pendingUpdates.add(new PendingMesh(pack(fcx, fcz), fcx, fcz, result));
+                    try {
+                        ChunkMesher.Result result = mesher.mesh(fcx, fcz, chunk);
+                        pendingUpdates.add(new PendingMesh(pack(fcx, fcz), fcx, fcz, result));
+                    } catch (Throwable t) {
+                        // Without this, a meshing exception leaves the chunk
+                        // stuck in BUILDING forever — a permanent hole.
+                        meshStates.remove(pack(fcx, fcz));
+                        System.err.println("[renderer] mesh failed for " + fcx + "," + fcz + ":");
+                        t.printStackTrace();
+                    }
                 });
                 buildsThisFrame++;
             }
 
             if (mesh != null) {
-                if (!frustum.testAab(cx * Chunk.SIZE, 0, cz * Chunk.SIZE,
-                        (cx + 1) * Chunk.SIZE, Chunk.HEIGHT, (cz + 1) * Chunk.SIZE)) {
-                    continue;
-                }
-                mesh.setProgram(shader.getProgramId());
-                mesh.drawOpaque();
+                drawMeshIfVisible(mesh, cx, cz, frustum, ChunkMesh::drawOpaque);
             }
         }
 
-        for (int i = 0; i < offsets.length; i++) {
-            int dx = offsets[i][0], dz = offsets[i][1];
-            int cx = cameraChunkX + dx, cz = cameraChunkZ + dz;
-            ChunkMesh mesh = meshCache.get(pack(cx, cz));
-            if (mesh != null) {
-                if (!frustum.testAab(cx * Chunk.SIZE, 0, cz * Chunk.SIZE,
-                        (cx + 1) * Chunk.SIZE, Chunk.HEIGHT, (cz + 1) * Chunk.SIZE)) {
-                    continue;
-                }
-                mesh.setProgram(shader.getProgramId());
-                mesh.drawTranslucent();
-            }
-        }
+        drawPass(offsets, cameraChunkX, cameraChunkZ, frustum, mesh -> mesh.drawTranslucent());
 
         GL30.glBindVertexArray(0);
         GL30.glUseProgram(0);
 
-        removeMesh(cameraChunkX, cameraChunkZ, renderRadius + 2);
-        if (isCameraUnderwater()) {
-            float strength = 0.45f * underwaterDepthFactor();
-            drawUnderwaterOverlay(strength);
+        // Mesh eviction: full-cache sweep, no need to run every frame.
+        if ((frameCounter++ & 31) == 0) {
+            removeMesh(cameraChunkX, cameraChunkZ, renderRadius + 2);
+        }
+        if (isCameraInLiquid()) {
+            engine.world.block.BlockType liquid = cameraLiquid();
+            engine.world.block.LiquidProperties props =
+                engine.world.block.LiquidProperties.of(liquid.getId());
+            float strength = props.tintStrength * underwaterDepthFactor();
+            drawUnderwaterOverlay(strength, props.tintR, props.tintG, props.tintB);
         }
 
         if (input != null) {
             var h = input.getHoverHit();
             if (h != null) drawHoverOutline(h);
         }
+        // F5: render own body in third person (debug player model).
+        if (camera.isThirdPerson()) {
+            playerRenderer.render(camera.getPosition(), playerBodyYaw, playerHeadYaw, camera.getPitch(),
+                    walkPhase, walkAmount, projection, view);
+        }
+        // Remote players (game client hooks this in on world join).
+        if (extraRenderHook != null) extraRenderHook.accept(projection, view);
+        if (showChunkBorders) drawChunkBorders();
+        if (!camera.isThirdPerson() && !engine.ui.UIManager.get().hasActiveGUIs()) {
+            drawCrosshair();
+        }
+    }
+
+    /** MC-style center crosshair: shows exactly where the block pick ray
+     *  lands. Drawn through the fixed-pipeline 2D path after the world pass
+     *  so it never fights the 3D depth buffer. */
+    private void drawCrosshair() {
+        long window = engine.ui.UIManager.get().getWindow();
+        int[] w = new int[1], h = new int[1];
+        org.lwjgl.glfw.GLFW.glfwGetWindowSize(window, w, h);
+        float cx = w[0] * 0.5f, cy = h[0] * 0.5f;
+        final float arm = 5f, thick = 1.5f;
+
+        engine.ui.GLUIRenderer.setup2DRendering(w[0], h[0]);
+        // MC's crosshair: white with inverted-blend so it stays visible on
+        // any background; plain alpha-white is fine here and matches the UI.
+        engine.ui.GLUIRenderer.drawRect(cx - thick, cy - arm, thick * 2, arm * 2, 1f, 1f, 1f, 0.75f);
+        engine.ui.GLUIRenderer.drawRect(cx - arm, cy - thick, arm * 2, thick * 2, 1f, 1f, 1f, 0.75f);
+        engine.ui.GLUIRenderer.restore3DRendering();
+    }
+
+    /** Draws every cached, frustum-visible chunk mesh through {@code drawer}.
+     *  The opaque and translucent passes were copy-paste twins. */
+    private void drawPass(int[][] offsets, int cameraChunkX, int cameraChunkZ,
+                          org.joml.FrustumIntersection frustum,
+                          java.util.function.Consumer<ChunkMesh> drawer) {
+        for (int i = 0; i < offsets.length; i++) {
+            int cx = cameraChunkX + offsets[i][0], cz = cameraChunkZ + offsets[i][1];
+            ChunkMesh mesh = meshCache.get(pack(cx, cz));
+            if (mesh != null) drawMeshIfVisible(mesh, cx, cz, frustum, drawer);
+        }
+    }
+
+    private void drawMeshIfVisible(ChunkMesh mesh, int cx, int cz,
+                                   org.joml.FrustumIntersection frustum,
+                                   java.util.function.Consumer<ChunkMesh> drawer) {
+        if (!frustum.testAab(cx * Chunk.SIZE, 0, cz * Chunk.SIZE,
+                (cx + 1) * Chunk.SIZE, Chunk.HEIGHT, (cz + 1) * Chunk.SIZE)) {
+            return;
+        }
+        mesh.setProgram(shader.getProgramId());
+        drawer.accept(mesh);
     }
 
     /** @param priority true for player block edits (fast lane), false for generation. */
@@ -472,6 +590,7 @@ public class Renderer {
         // Was never called before — leaked the outline shader/VBO and the
         // UI font texture + glyph buffer across world re-enters.
         outline.dispose();
+        playerRenderer.dispose();
         engine.ui.GLUIRenderer.cleanup();
 
         if (skyShader != null) skyShader.delete();
@@ -484,16 +603,9 @@ public class Renderer {
 
         shader.delete();
 
-        try {
-            for (BlockType block : BlockType.values()) {
-                if (block.back != null) block.back.cleanup();
-                if (block.bottom != null) block.bottom.cleanup();
-                if (block.front != null) block.front.cleanup();
-                if (block.left != null) block.left.cleanup();
-                if (block.right != null) block.right.cleanup();
-                if (block.top != null) block.top.cleanup();
-            }
-        } catch (NullPointerException ignored) {}
+        for (BlockType block : BlockType.values()) {
+            block.forEachTexture(Texture::cleanup);
+        }
 
         clearAllMeshes();
         MemoryUtil.memFree(matBuffer);
@@ -539,30 +651,239 @@ public class Renderer {
         GL30.glDepthMask(true);
     }
 
+    /** MC-style hover outline: wireframe of the block's actual collision boxes. */
     private void drawHoverOutline(InputHandler.Hit h) {
-        float x0 = h.x, x1 = h.x + 1f, y0 = h.y, y1 = h.y + 1f, z0 = h.z, z1 = h.z + 1f;
-
-        AbstractBlock block = world.getBlock(h.x, h.y, h.z);
-        if (block != null && block.isSlab()) {
-            if (block.isSlabTop()) { y0 = h.y + 0.5f; y1 = h.y + 1.0f; }
-            else if (block.isSlabBottom()) { y0 = h.y; y1 = h.y + 0.5f; }
+        long state = world.getState(h.x, h.y, h.z);
+        BlockType type = BlockType.fromId(BlockState.typeId(state));
+        // Stale hit: block was broken between pick and draw — AIR would
+        // outline a phantom full cube.
+        if (type == BlockType.AIR) return;
+        if (type.getShape() == engine.world.block.BlockShape.STAIRS) {
+            drawStairOutline(h, state);
+            return;
         }
+        java.util.List<engine.physics.PhysicsEngine.AABB> boxes =
+            type.getShape().collisionBoxes(state);
+        if (boxes.isEmpty()) return;
 
         final float EPS = 0.002f;
-        float[][] corners = null;
+        int need = boxes.size() * 24 * 3;
+        if (hoverVerts == null || hoverVerts.length < need) {
+            hoverVerts = new float[Math.max(need, 512)];
+        }
+        float[] verts = hoverVerts;
+        int i = 0;
+        for (engine.physics.PhysicsEngine.AABB b : boxes) {
+            float x0 = h.x + b.minX - EPS, y0 = h.y + b.minY - EPS, z0 = h.z + b.minZ - EPS;
+            float x1 = h.x + b.maxX + EPS, y1 = h.y + b.maxY + EPS, z1 = h.z + b.maxZ + EPS;
+            i = edge(verts, i, x0,y0,z0, x1,y0,z0); i = edge(verts, i, x1,y0,z0, x1,y0,z1);
+            i = edge(verts, i, x1,y0,z1, x0,y0,z1); i = edge(verts, i, x0,y0,z1, x0,y0,z0);
+            i = edge(verts, i, x0,y1,z0, x1,y1,z0); i = edge(verts, i, x1,y1,z0, x1,y1,z1);
+            i = edge(verts, i, x1,y1,z1, x0,y1,z1); i = edge(verts, i, x0,y1,z1, x0,y1,z0);
+            i = edge(verts, i, x0,y0,z0, x0,y1,z0); i = edge(verts, i, x1,y0,z0, x1,y1,z0);
+            i = edge(verts, i, x1,y0,z1, x1,y1,z1); i = edge(verts, i, x0,y0,z1, x0,y1,z1);
+        }
+        outline.draw(verts, i / 3, camera.getProjectionMatrix(), camera.getViewMatrix());
+    }
 
-        if (h.nx != 0) {
-            float px = (h.nx < 0) ? x0 : x1; px += h.nx * EPS;
-            corners = new float[][] { {px,y0,z0}, {px,y0,z1}, {px,y1,z1}, {px,y1,z0} };
-        } else if (h.ny != 0) {
-            float py = (h.ny < 0) ? y0 : y1; py += h.ny * EPS;
-            corners = new float[][] { {x0,py,z0}, {x1,py,z0}, {x1,py,z1}, {x0,py,z1} };
-        } else if (h.nz != 0) {
-            float pz = (h.nz < 0) ? z0 : z1; pz += h.nz * EPS;
-            corners = new float[][] { {x0,y0,pz}, {x1,y0,pz}, {x1,y1,pz}, {x0,y1,pz} };
+    /**
+     * Stairs: outline the MERGED shape, not each collision box. Every face
+     * quad contributes its 4 edges; within a coplanar group, segments covered
+     * an even number of times are interior box seams and cancel (interval
+     * sweep, so partial overlaps cancel too); identical crease segments from
+     * two planes dedupe to one line. Result: a corner stair reads as one
+     * continuous shape instead of stacked voxels.
+     */
+    private void drawStairOutline(InputHandler.Hit h, long state) {
+        int[] ks = engine.world.block.StairCorners.resolve(world, h.x, h.y, h.z, state);
+        java.util.List<float[]> quads = FaceRenderer.stairQuadsState(
+            BlockState.stairsFacing(state), BlockState.stairsUpside(state), ks[0], ks[1]);
+        java.util.List<engine.physics.PhysicsEngine.AABB> boxes =
+            engine.world.block.StairCorners.collisionBoxes(world, h.x, h.y, h.z, state);
+
+        final float EPS = 0.002f;
+        final int[] cornerIdx = {0, 1, 2, 5}; // v0,v1,v2,v3 in the 6-vert quad
+
+        java.util.HashMap<Integer, java.util.ArrayList<int[]>> groups = new java.util.HashMap<>();
+        java.util.HashMap<Integer, Integer> groupDir = new java.util.HashMap<>();
+
+        for (float[] q : quads) {
+            float[][] p = new float[4][3];
+            for (int c = 0; c < 4; c++) {
+                int s = cornerIdx[c] * 5;
+                p[c][0] = q[s]; p[c][1] = q[s + 1]; p[c][2] = q[s + 2];
+            }
+            // Quad plane: the axis whose coord is constant across all corners.
+            int planeAxis = 0;
+            for (int a = 0; a < 3; a++) {
+                boolean same = true;
+                for (int c = 1; c < 4; c++) if (Math.abs(p[c][a] - p[0][a]) > 1e-4f) { same = false; break; }
+                if (same) { planeAxis = a; break; }
+            }
+            float planeC = p[0][planeAxis];
+
+            // Outward offset direction: away from the solid interior (the
+            // collision boxes are the solid oracle for mid-block planes).
+            float dir;
+            if (planeC < 0.5f - 1e-4f) dir = -1f;
+            else if (planeC > 0.5f + 1e-4f) dir = 1f;
+            else {
+                float cx = (p[0][0] + p[1][0] + p[2][0] + p[3][0]) / 4f;
+                float cy = (p[0][1] + p[1][1] + p[2][1] + p[3][1]) / 4f;
+                float cz = (p[0][2] + p[1][2] + p[2][2] + p[3][2]) / 4f;
+                float d = 4 * EPS;
+                if (planeAxis == 0) cx += d; else if (planeAxis == 1) cy += d; else cz += d;
+                dir = insideAny(boxes, cx, cy, cz) ? -1f : 1f;
+            }
+
+            int planeKey = planeAxis * 1024 + Math.round(planeC * 256f);
+            for (int c = 0; c < 4; c++) {
+                float[] a = p[c], b = p[(c + 1) & 3];
+                int varAxis = -1;
+                for (int ax = 0; ax < 3; ax++) {
+                    if (ax != planeAxis && Math.abs(a[ax] - b[ax]) > 1e-4f) { varAxis = ax; break; }
+                }
+                if (varAxis < 0) continue;
+                int fixedAxis = 3 - planeAxis - varAxis;
+                int qa = Math.round(Math.min(a[varAxis], b[varAxis]) * 256f);
+                int qb = Math.round(Math.max(a[varAxis], b[varAxis]) * 256f);
+                int qf = Math.round(a[fixedAxis] * 256f);
+                int lineKey = planeKey | (varAxis << 16) | (qf << 20);
+                groups.computeIfAbsent(lineKey, k2 -> new java.util.ArrayList<>()).add(new int[]{qa, qb});
+                groupDir.putIfAbsent(lineKey, dir > 0 ? 1 : -1);
+            }
         }
 
-        if (corners != null) outline.draw(corners, camera.getProjectionMatrix(), camera.getViewMatrix());
+        // Sweep each coplanar line group: keep odd-coverage sub-segments.
+        java.util.ArrayList<float[]> lines = new java.util.ArrayList<>(32);
+        java.util.HashSet<Long> emitted = new java.util.HashSet<>();
+        for (java.util.Map.Entry<Integer, java.util.ArrayList<int[]>> e : groups.entrySet()) {
+            int key = e.getKey();
+            int planeAxis = (key & 0xFFFF) / 1024;
+            float planeC = ((key & 0xFFFF) % 1024) / 256f;
+            int varAxis = (key >> 16) & 0xF;
+            int fixedAxis = 3 - planeAxis - varAxis;
+            float fixedC = ((key >> 20) & 0x1FF) / 256f;
+            float dir = groupDir.get(key) * EPS;
+
+            java.util.TreeMap<Integer, Integer> delta = new java.util.TreeMap<>();
+            for (int[] iv : e.getValue()) {
+                delta.merge(iv[0], 1, Integer::sum);
+                delta.merge(iv[1], -1, Integer::sum);
+            }
+            int active = 0, open = -1;
+            for (java.util.Map.Entry<Integer, Integer> ev : delta.entrySet()) {
+                int coord = ev.getKey();
+                active += ev.getValue();
+                if ((active & 1) == 1 && open < 0) open = coord;
+                else if ((active & 1) == 0 && open >= 0) {
+                    float[] va = new float[3], vb = new float[3];
+                    va[planeAxis] = planeC; vb[planeAxis] = planeC;
+                    va[fixedAxis] = fixedC; vb[fixedAxis] = fixedC;
+                    va[varAxis] = open / 256f; vb[varAxis] = coord / 256f;
+                    // Dedupe creases: identical segments appear in two planes.
+                    long ka = packLocal(va), kb = packLocal(vb);
+                    long canon = ka < kb ? (ka << 27) | kb : (kb << 27) | ka;
+                    if (emitted.add(canon)) {
+                        va[planeAxis] += dir; vb[planeAxis] += dir;
+                        lines.add(new float[]{h.x + va[0], h.y + va[1], h.z + va[2],
+                                              h.x + vb[0], h.y + vb[1], h.z + vb[2]});
+                    }
+                    open = -1;
+                }
+            }
+        }
+
+        int need = lines.size() * 6;
+        if (hoverVerts == null || hoverVerts.length < need) {
+            hoverVerts = new float[Math.max(need, 512)];
+        }
+        int i = 0;
+        for (float[] l : lines) {
+            for (float f : l) hoverVerts[i++] = f;
+        }
+        outline.draw(hoverVerts, i / 3, camera.getProjectionMatrix(), camera.getViewMatrix());
+    }
+
+    private static long packLocal(float[] v) {
+        return ((long) Math.round(v[0] * 256f) << 18)
+             | ((long) Math.round(v[1] * 256f) << 9)
+             | Math.round(v[2] * 256f);
+    }
+
+    private static boolean insideAny(java.util.List<engine.physics.PhysicsEngine.AABB> boxes,
+                                     float x, float y, float z) {
+        for (engine.physics.PhysicsEngine.AABB b : boxes) {
+            if (x >= b.minX - 1e-4f && x <= b.maxX + 1e-4f
+                && y >= b.minY - 1e-4f && y <= b.maxY + 1e-4f
+                && z >= b.minZ - 1e-4f && z <= b.maxZ + 1e-4f) return true;
+        }
+        return false;
+    }
+
+    private static int edge(float[] v, int i, float ax, float ay, float az, float bx, float by, float bz) {
+        v[i++] = ax; v[i++] = ay; v[i++] = az;
+        v[i++] = bx; v[i++] = by; v[i++] = bz;
+        return i;
+    }
+
+    /** F3+B: red wireframe grid on every chunk border within view. Vertical
+     *  pillars every block + horizontal rings at y=0/HEIGHT. Rebuilt per
+     *  frame from the camera position (lines move with the player). */
+    private void drawChunkBorders() {
+        int ccx = (int) Math.floor(camera.getPosition().x) >> 4;
+        int ccz = (int) Math.floor(camera.getPosition().z) >> 4;
+        int r = camera.getRenderDistance();
+        // 4 edges x 16 pillars (1 segment each, 2 verts x 3 floats = 6)
+        // + 2 rings (y=0, y=HEIGHT) x 4 segments each (6 floats per segment).
+        int pillarsPerChunk = 4 * Chunk.SIZE; // 4 edges, one pillar per block
+        int vertsPerChunk = pillarsPerChunk * 6 + 2 * 4 * 6;
+        int need = (2 * r + 1) * (2 * r + 1) * vertsPerChunk;
+        if (borderVerts == null || borderVerts.length < need) {
+            borderVerts = new float[need];
+        }
+        float[] v = borderVerts;
+        int i = 0;
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dz = -r; dz <= r; dz++) {
+                int cx = ccx + dx, cz = ccz + dz;
+                float x0 = cx * 16f, z0 = cz * 16f;
+                float x1 = x0 + 16f, z1 = z0 + 16f;
+                float y0 = 0f, y1 = Chunk.HEIGHT;
+                // Vertical pillars along all 4 edges.
+                for (int k = 0; k < Chunk.SIZE; k++) {
+                    i = edge(v, i, x0 + k, y0, z0, x0 + k, y1, z0); // west  (x varies)
+                    i = edge(v, i, x1,     y0, z0 + k, x1, y1, z0 + k); // east
+                    i = edge(v, i, x0 + k, y0, z1, x0 + k, y1, z1); // south
+                    i = edge(v, i, x0,     y0, z0 + k, x0, y1, z0 + k); // north
+                }
+                // Horizontal rings at y=0 and y=HEIGHT.
+                for (float yy : new float[]{y0, y1}) {
+                    i = edge(v, i, x0, yy, z0, x1, yy, z0);
+                    i = edge(v, i, x1, yy, z0, x1, yy, z1);
+                    i = edge(v, i, x1, yy, z1, x0, yy, z1);
+                    i = edge(v, i, x0, yy, z1, x0, yy, z0);
+                }
+            }
+        }
+        outline.draw(v, i / 3, camera.getProjectionMatrix(), camera.getViewMatrix());
+    }
+
+    /** F3+L: force a clean relight of this chunk + its 4 neighbors — clears
+     *  stale light so the next rebuild converges across the border (debug
+     *  tool for cross-chunk light seams). */
+    public void forceRelight(int cx, int cz) {
+        Chunk self = world.getChunkIfLoaded(cx, cz);
+        if (self == null) return;
+        self.clearLight();
+        invalidateChunk(cx, cz, false);
+        for (int[] d : NB) {
+            Chunk nb = world.getChunkIfLoaded(cx + d[0], cz + d[1]);
+            if (nb != null) {
+                nb.clearLight();
+                invalidateChunk(cx + d[0], cz + d[1], false);
+            }
+        }
     }
 
     private void removeMesh(int centerCx, int centerCz, int radius) {
@@ -601,12 +922,17 @@ public class Renderer {
         return list;
     }
 
-    private boolean isCameraUnderwater() {
+    private boolean isCameraInLiquid() {
+        return cameraLiquid() != null;
+    }
+
+    /** Liquid block type at the camera eye, or null when dry. */
+    private engine.world.block.BlockType cameraLiquid() {
         int gx = (int)Math.floor(camera.getPosition().x);
         int gy = (int)Math.floor(camera.getPosition().y + 1);
         int gz = (int)Math.floor(camera.getPosition().z);
         AbstractBlock b = world.getBlock(gx, gy, gz);
-        return b != null && b.getType().isLiquid();
+        return (b != null && b.getType().isLiquid()) ? b.getType() : null;
     }
 
     private float underwaterDepthFactor() {
@@ -626,7 +952,7 @@ public class Renderer {
         return Math.max(0f, Math.min(1f, depth / 3f));
     }
 
-    private void drawUnderwaterOverlay(float strength) {
+    private void drawUnderwaterOverlay(float strength, float r, float g, float b) {
         if (strength <= 0f) return;
 
         GL30.glDisable(GL30.GL_DEPTH_TEST);
@@ -634,7 +960,7 @@ public class Renderer {
         GL30.glBlendFunc(GL30.GL_SRC_ALPHA, GL30.GL_ONE_MINUS_SRC_ALPHA);
 
         overlayShader.use();
-        GL30.glUniform3f(uOverlayColor, 0.12f, 0.38f, 0.65f);
+        GL30.glUniform3f(uOverlayColor, r, g, b);
         GL30.glUniform1f(uOverlayStrength, Math.min(strength, 0.8f));
 
         GL30.glBindVertexArray(overlayVao);
@@ -646,5 +972,8 @@ public class Renderer {
         GL30.glEnable(GL30.GL_DEPTH_TEST);
     }
 
-    private static long pack(int cx, int cz) { return ((long) cx << 32) ^ (cz & 0xFFFFFFFFL); }
+    private static long pack(int cx, int cz) { return engine.world.ChunkKey.key(cx, cz); }
+
+    /** Current day-light factor (0..1), for external lighting queries (falling blocks etc). */
+    public float getDayFactor() { return currentDayFactor; }
 }

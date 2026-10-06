@@ -1,23 +1,26 @@
 package engine.world;
 
-import engine.physics.PhysicsEngine.AABB;
 import engine.world.block.BlockState;
 import engine.world.block.BlockType;
 
-import java.util.Collections;
-import java.util.List;
-
 /**
- * A block occurrence: a packed state plus the BlockType it resolves to.
+ * A block occurrence: a packed 64-bit state plus the BlockType it resolves to.
  * Cheap to create (two field writes), safe to allocate in hot loops.
  */
 public class AbstractBlock {
-    private int state;
+    private long state;
     private BlockType type;
 
+    /**
+     * Visual facing used by the renderer/mesher. NOTE: a state facing of
+     * FACING_EAST means "the block faces east", which visually rotates the
+     * model so its FRONT points WEST — hence the inversion below. The two
+     * conventions (state facing vs visual facing) are deliberately kept
+     * distinct; this is the single sanctioned mapping between them.
+     */
     public enum Facing { NORTH, SOUTH, EAST, WEST }
 
-    public AbstractBlock(int packedState) {
+    public AbstractBlock(long packedState) {
         this.state = packedState;
         this.type  = BlockType.fromId(BlockState.typeId(packedState));
     }
@@ -26,21 +29,13 @@ public class AbstractBlock {
         this(BlockState.make(type.getId()));
     }
 
-    public int getState() { return state; }
+    public long getState() { return state; }
 
-    public void setState(int newState) {
+    public void setState(long newState) {
         this.state = newState;
         this.type = BlockType.fromId(BlockState.typeId(newState));
     }
 
     public BlockType getType() { return type; }
-
-    // ---- shape delegation ----
-
-    public boolean isSlab() { return type == BlockType.SLAB; }
-    public int slabKind()  { return BlockState.slabKind(state); }
-    public boolean isSlabBottom() { return isSlab() && slabKind() == BlockState.SLAB_KIND_BOTTOM; }
-    public boolean isSlabTop()    { return isSlab() && slabKind() == BlockState.SLAB_KIND_TOP; }
-    public boolean isSlabDouble() { return isSlab() && slabKind() == BlockState.SLAB_KIND_DOUBLE; }
 
 }

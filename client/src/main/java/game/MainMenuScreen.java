@@ -31,7 +31,8 @@ public class MainMenuScreen extends Screen {
         add(new LogoTitle(w, h * 0.13f));
 
         add(new Button(cx - bw / 2, y, bw, bh, "Singleplayer", b -> {
-            ClientMain.startSingleplayer();
+            UIManager.get().closeAllGUIs();
+            UIManager.get().openGUI(new SingleplayerScreen(windowWidth, windowHeight));
         }));
         add(new Button(cx - bw / 2, y + (bh + gap), bw, bh, "Multiplayer", b -> {
             UIManager.get().closeAllGUIs();
@@ -42,7 +43,7 @@ public class MainMenuScreen extends Screen {
         }));
 
         // Footer: version left, site right.
-        add(new Label(14, h - 24, "OpenVoxel 0.0.7-UI")
+        add(new Label(14, h - 24, "OpenVoxel " + engine.VoxelEngine.getEngine().getVersion())
                 .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]));
         String site = "open-voxel.net";
         add(new Label(w - GLUIRenderer.getTextWidth(site) - 14, h - 24, site)
@@ -87,21 +88,14 @@ public class MainMenuScreen extends Screen {
     }
 
     /** Text logo fallback: 3x scaled text with a green->blue->purple gradient. */
-    private static class GradientTitle extends Widget {
+    private static class GradientTitle {
         // #7ef0a0 -> #4ec9f5 -> #b48cf2 (homepage logo gradient)
         private static final float[] C0 = {0.494f, 0.941f, 0.627f};
         private static final float[] C1 = {0.306f, 0.788f, 0.961f};
         private static final float[] C2 = {0.706f, 0.549f, 0.949f};
 
-        GradientTitle(float w, float y) { super(0, y, w, 60); }
-
         static void render(Widget self) {
             renderInto(self.getX(), self.getY(), self.getWidth());
-        }
-
-        @Override
-        protected void renderWidget() {
-            renderInto(x, y, width);
         }
 
         private static void renderInto(float x, float y, float width) {

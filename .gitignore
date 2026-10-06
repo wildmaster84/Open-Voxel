@@ -12,3 +12,4 @@ dependency-reduced-pom.xml
 /client/target
 /client/target
 publish.ps1
+/saves

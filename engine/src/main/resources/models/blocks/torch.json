@@ -1,0 +1,19 @@
+{
+  "textures": { "0": "textures/blocks/torch.png" },
+  "elements": [
+    {
+      "from": [7, 0, 7],
+      "to": [9, 10, 9],
+      "faces": {
+        "up":    { "uv": [7, 6, 9, 8],  "texture": "#0" },
+        "down":  { "uv": [7, 14, 9, 16], "texture": "#0" },
+        "north": { "uv": [7, 6, 9, 16],  "texture": "#0" },
+        "south": { "uv": [7, 6, 9, 16],  "texture": "#0" },
+        "west":  { "uv": [7, 6, 9, 16],  "texture": "#0" },
+        "east":  { "uv": [7, 6, 9, 16],  "texture": "#0" }
+      }
+    }
+  ],
+  "openvoxel:collision_boxes": [[0.4375, 0, 0.4375, 0.5625, 0.625, 0.5625]],
+  "openvoxel:no_cull": true
+}

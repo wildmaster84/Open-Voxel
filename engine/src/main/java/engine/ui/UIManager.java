@@ -67,9 +67,6 @@ public class UIManager {
     /** Timestamp (System.nanoTime) of the most recent GUI close. */
     public long getLastCloseNanos() { return lastCloseNanos; }
 
-    /** Timestamp (System.nanoTime) of the most recent open-from-empty. */
-    public long getLastOpenNanos() { return lastOpenNanos; }
-
     public void closeAllGUIs() {
         while (!activeGUIs.isEmpty()) {
             closeTopGUI();
@@ -131,10 +128,10 @@ public class UIManager {
         if (window == 0) {
             return;
         }
-        
+
         int currentMode = GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR);
         cursorWasDisabled = (currentMode == GLFW.GLFW_CURSOR_DISABLED);
-        
+
         if (cursorWasDisabled) {
             double[] xpos = new double[1];
             double[] ypos = new double[1];
@@ -142,7 +139,7 @@ public class UIManager {
             savedMouseX = xpos[0];
             savedMouseY = ypos[0];
         }
-        
+
         GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_NORMAL);
     }
 
@@ -150,7 +147,7 @@ public class UIManager {
         if (window == 0) {
             return;
         }
-        
+
         if (cursorWasDisabled) {
             GLFW.glfwSetCursorPos(window, savedMouseX, savedMouseY);
             GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_DISABLED);

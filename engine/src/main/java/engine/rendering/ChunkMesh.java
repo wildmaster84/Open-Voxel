@@ -30,6 +30,31 @@ public class ChunkMesh {
     private final List<Batch> opaqueBatches = new ArrayList<>(4);
     private final List<Batch> transBatches  = new ArrayList<>(2);
 
+    /** Shared staging buffer for uploads. Persistent on purpose: a fresh
+     *  direct buffer per upload becomes garbage the moment add() returns,
+     *  and some drivers (Intel threaded optimization) read the source
+     *  buffer asynchronously AFTER glBufferData returns — GC freeing it
+     *  mid-read crashes the driver (EXCEPTION_ACCESS_VIOLATION in
+     *  igxehpgicd64.dll). A live static reference can't be freed. */
+    // Thread-local: uploads happen on the render thread today, but a
+    // second renderer or off-thread upload would race a shared static.
+    // Thread-local keeps the persistent-buffer driver workaround (see
+    // comment above) while making cross-thread use safe.
+    private static final ThreadLocal<java.nio.FloatBuffer> staging =
+            ThreadLocal.withInitial(() -> org.lwjgl.BufferUtils.createFloatBuffer(1 << 16));
+
+    /** Grows the shared staging buffer to fit n floats (contents lost). */
+    private static java.nio.FloatBuffer stagingFit(int n) {
+        java.nio.FloatBuffer buf = staging.get();
+        if (buf.capacity() < n) {
+            int cap = buf.capacity();
+            while (cap < n) cap <<= 1;
+            buf = org.lwjgl.BufferUtils.createFloatBuffer(cap);
+            staging.set(buf);
+        }
+        return buf;
+    }
+
     private int programId = -1;
     private int uFrameOffsetLoc = -1;
     private int uFrameScaleLoc  = -1;
@@ -64,7 +89,8 @@ public class ChunkMesh {
         GL30.glBindVertexArray(vao);
         int vbo = GL30.glGenBuffers();
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, vbo);
-        var buf = org.lwjgl.BufferUtils.createFloatBuffer(vertices.length);
+        var buf = stagingFit(vertices.length);
+        buf.clear();
         buf.put(vertices).flip();
         GL30.glBufferData(GL30.GL_ARRAY_BUFFER, buf, GL30.GL_STATIC_DRAW);
 
@@ -128,11 +154,23 @@ public class ChunkMesh {
 
         GL30.glEnable(GL30.GL_BLEND);
         GL30.glBlendFunc(GL30.GL_SRC_ALPHA, GL30.GL_ONE_MINUS_SRC_ALPHA);
-        GL30.glDepthMask(false);
+        // Depth-write stays ON for translucent geometry: with it off, every
+        // liquid/glass cube blended its far-side interior faces into view
+        // (the hollow-glass-box look, since backface culling is off and cube
+        // windings aren't cull-consistent). With depth-write on, the nearest
+        // translucent face wins per pixel and interior far faces z-reject.
+        // Translucent-behind-translucent hard-clips instead of blending,
+        // which reads fine for liquids and glass panes.
+        // Glass faces sit exactly on the block boundary plane — coplanar with
+        // the opaque face of a neighboring slab/stair, where equal depths
+        // z-fight. A small negative polygon offset pulls translucent depth
+        // slightly toward the camera so the winner is consistent.
+        GL30.glEnable(GL30.GL_POLYGON_OFFSET_FILL);
+        GL30.glPolygonOffset(-1f, -1f);
 
         drawBatches(transBatches);
 
-        GL30.glDepthMask(true);
+        GL30.glDisable(GL30.GL_POLYGON_OFFSET_FILL);
         GL30.glDisable(GL30.GL_BLEND);
     }
 

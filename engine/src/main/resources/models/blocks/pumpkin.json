@@ -1,0 +1,21 @@
+{
+  "textures": {
+    "0": "textures/blocks/carved_pumpkin.png",
+    "1": "textures/blocks/pumpkin_side.png",
+    "2": "textures/blocks/pumpkin_top.png"
+  },
+  "elements": [
+    {
+      "from": [0, 0, 0],
+      "to": [16, 16, 16],
+      "faces": {
+        "north": { "texture": "#0" },
+        "south": { "texture": "#1" },
+        "west":  { "texture": "#1" },
+        "east":  { "texture": "#1" },
+        "up":    { "texture": "#2" },
+        "down":  { "texture": "#2" }
+      }
+    }
+  ]
+}

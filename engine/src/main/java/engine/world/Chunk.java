@@ -9,21 +9,33 @@ public class Chunk {
     private final int chunkX, chunkZ;
     private static final int SECTION_COUNT = (HEIGHT + SIZE - 1) / SIZE;
 
-    /** Skylight packed as 4-bit nibbles (values 0..15): 64KB instead of 128KB. */
-    private final byte[] skyLight = new byte[SIZE * HEIGHT * SIZE / 2];
-    /** Block-light (torches/lava) packed as 4-bit nibbles. */
-    private final byte[] blockLight = new byte[SIZE * HEIGHT * SIZE / 2];
+    /** Light arrays packed as 4-bit nibbles. Lazy: pure-air chunks that were
+     *  never lit stay null — 128KB saved per chunk (was ~540MB at full view
+     *  distance). Readers treat null as 0 (dark); the LightEngine publishes
+     *  before the mesher ever samples. */
+    private volatile byte[] skyLight;
+    private volatile byte[] blockLight;
+    private static final int LIGHT_ARRAY_SIZE = SIZE * HEIGHT * SIZE / 2;
 
     /** Null section = all air. Allocated lazily on first non-air write.
      *  At HEIGHT=512, most columns have ~26 pure-air sections above terrain. */
     private final BlockSectionStorage[] sections = new BlockSectionStorage[SECTION_COUNT];
 
-    private transient boolean dirty = false;
+    private boolean dirty = false;
 
-    /** Bumped on every block change. Lets the renderer drop stale in-flight meshes. */
-    private volatile int blockVersion = 0;
-    public int blockVersion() { return blockVersion; }
-    public void bumpBlockVersion() { blockVersion++; }
+    /** True once real content has arrived (network CHUNK packet or local
+     *  generation). Placeholder chunks created by RemoteWorld.getChunk()
+     *  are air until filled - physics must not treat them as ground. */
+    private volatile boolean filled = false;
+    public boolean isFilled() { return filled; }
+    public void markFilled() { filled = true; }
+
+    /** Bumped on every block change. Lets the renderer drop stale in-flight meshes.
+     *  Atomic: local edits (render thread) and sim edits (water thread) can bump concurrently. */
+    private final java.util.concurrent.atomic.AtomicInteger blockVersion =
+            new java.util.concurrent.atomic.AtomicInteger();
+    public int blockVersion() { return blockVersion.get(); }
+    public void bumpBlockVersion() { blockVersion.incrementAndGet(); }
 
     /**
      * Combined light-input version: bumped whenever anything that can change
@@ -31,9 +43,10 @@ public class Chunk {
      * skylight republish, or a neighbor's light spreading in. The mesher
      * skips the full-column relight when this is unchanged since last build.
      */
-    private volatile int lightVersion = 0;
-    public int lightVersion() { return lightVersion; }
-    public void bumpLightVersion() { lightVersion++; }
+    private final java.util.concurrent.atomic.AtomicInteger lightVersion =
+            new java.util.concurrent.atomic.AtomicInteger();
+    public int lightVersion() { return lightVersion.get(); }
+    public void bumpLightVersion() { lightVersion.incrementAndGet(); }
 
     /** Mesher bookkeeping: combined light-input version at last mesh build. */
     private volatile int lastBuiltLightInputs = Integer.MIN_VALUE;
@@ -47,6 +60,10 @@ public class Chunk {
     }
 
     public boolean isDirty() { return dirty; }
+
+    /** Called after a successful save — without it every save re-serializes
+     *  every chunk that was ever edited this session. */
+    public void markClean() { dirty = false; }
 
     private static void checkBounds(int x, int y, int z) {
         if (x < 0 || x >= SIZE || z < 0 || z >= SIZE || y < 0 || y >= HEIGHT) {
@@ -62,8 +79,16 @@ public class Chunk {
         int si = y >>> 4;
         BlockSectionStorage s = sections[si];
         if (s == null) {
-            s = new BlockSectionStorage();
-            sections[si] = s;
+            // Client threads, the water-sim thread, and the mesher can all
+            // touch one chunk: double-checked alloc so two threads can't
+            // each allocate a section and silently lose one write.
+            synchronized (sections) {
+                s = sections[si];
+                if (s == null) {
+                    s = new BlockSectionStorage();
+                    sections[si] = s;
+                }
+            }
         }
         return s;
     }
@@ -71,7 +96,7 @@ public class Chunk {
     public AbstractBlock getBlock(int x, int y, int z) {
         checkBounds(x, y, z);
         BlockSectionStorage s = secRead(y);
-        int state = (s != null) ? s.getId(x, y & 15, z) : 0;
+        long state = (s != null) ? s.getId(x, y & 15, z) : 0L;
         return new AbstractBlock(state);
     }
 
@@ -79,40 +104,23 @@ public class Chunk {
         checkBounds(x, y, z);
         secWrite(y).setId(x, y & 15, z, block.getState());
         dirty = true;
-        blockVersion++;
-        lightVersion++;
+        blockVersion.incrementAndGet();
+        lightVersion.incrementAndGet();
     }
 
-    public void fill(int x, int z, int y0, int y1, AbstractBlock block) {
-        if (x < 0 || x >= SIZE || z < 0 || z >= SIZE) return;
-        if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
-        if (y1 < 0 || y0 >= HEIGHT) return;
-        if (y0 < 0) y0 = 0;
-        if (y1 >= HEIGHT) y1 = HEIGHT - 1;
-
-        final int state = block.getState();
-        int s0 = y0 >>> 4, s1 = y1 >>> 4;
-        for (int s = s0; s <= s1; s++) {
-            BlockSectionStorage sec = secWrite(s << 4);
-            int ly0 = (s == s0) ? (y0 & 15) : 0;
-            int ly1 = (s == s1) ? (y1 & 15) : 15;
-            sec.fillColumn(x, z, ly0, ly1, state);
-        }
-        dirty = true;
-        blockVersion++;
-        lightVersion++;
-    }
-
-    public int getState(int x, int y, int z) {
+    public long getState(int x, int y, int z) {
+        // No checkBounds by design: hot path, callers pre-validate
+        // (World.getState guards y; the mesher guards its own indices).
+        // Out-of-range y here is an AIOOBE, not a silent AIR.
         BlockSectionStorage s = secRead(y);
-        return (s != null) ? s.getId(x, y & 15, z) : 0;
+        return (s != null) ? s.getId(x, y & 15, z) : 0L;
     }
 
-    public void setState(int x, int y, int z, int state) {
+    public void setState(int x, int y, int z, long state) {
         secWrite(y).setId(x, y & 15, z, state);
         dirty = true;
-        blockVersion++;
-        lightVersion++;
+        blockVersion.incrementAndGet();
+        lightVersion.incrementAndGet();
     }
 
     private static int lightCellIdx(int x, int y, int z) {
@@ -123,7 +131,9 @@ public class Chunk {
     public byte getSkyLight(int x, int y, int z) {
         int c = lightCellIdx(x, y, z);
         int bi = c >> 1;
-        int b = skyLight[bi] & 0xFF;
+        byte[] a = skyLight;
+        if (a == null) return 0;
+        int b = a[bi] & 0xFF;
         return (byte) (((c & 1) == 0) ? (b >>> 4) : (b & 15));
     }
 
@@ -132,15 +142,18 @@ public class Chunk {
         int c = lightCellIdx(x, y, z);
         int v = Math.max(0, Math.min(15, level));
         int bi = c >> 1;
-        int b = skyLight[bi] & 0xFF;
-        skyLight[bi] = (byte) (((c & 1) == 0) ? ((v << 4) | (b & 15)) : ((b & 0xF0) | v));
+        byte[] a = skyLightLight();
+        int b = a[bi] & 0xFF;
+        a[bi] = (byte) (((c & 1) == 0) ? ((v << 4) | (b & 15)) : ((b & 0xF0) | v));
     }
 
     /** Packed block-light read (0..15). */
     public byte getBlockLight(int x, int y, int z) {
         int c = lightCellIdx(x, y, z);
         int bi = c >> 1;
-        int b = blockLight[bi] & 0xFF;
+        byte[] a = blockLight;
+        if (a == null) return 0;
+        int b = a[bi] & 0xFF;
         return (byte) (((c & 1) == 0) ? (b >>> 4) : (b & 15));
     }
 
@@ -149,19 +162,43 @@ public class Chunk {
         int c = lightCellIdx(x, y, z);
         int v = Math.max(0, Math.min(15, level));
         int bi = c >> 1;
-        int b = blockLight[bi] & 0xFF;
-        blockLight[bi] = (byte) (((c & 1) == 0) ? ((v << 4) | (b & 15)) : ((b & 0xF0) | v));
+        byte[] a = blockLightLight();
+        int b = a[bi] & 0xFF;
+        a[bi] = (byte) (((c & 1) == 0) ? ((v << 4) | (b & 15)) : ((b & 0xF0) | v));
+    }
+
+    private byte[] skyLightLight() {
+        byte[] a = skyLight;
+        if (a == null) {
+            synchronized (this) {
+                if (skyLight == null) skyLight = new byte[LIGHT_ARRAY_SIZE];
+                a = skyLight;
+            }
+        }
+        return a;
+    }
+
+    private byte[] blockLightLight() {
+        byte[] a = blockLight;
+        if (a == null) {
+            synchronized (this) {
+                if (blockLight == null) blockLight = new byte[LIGHT_ARRAY_SIZE];
+                a = blockLight;
+            }
+        }
+        return a;
     }
 
     /** Publishes a full-res block-light working buffer into the packed array. */
     public void publishBlockLight(byte[] working) {
         boolean changed = false;
-        for (int i = 0; i < blockLight.length; i++) {
+        byte[] a = blockLightLight();
+        for (int i = 0; i < a.length; i++) {
             int hi = working[i * 2] & 15;
             int lo = working[i * 2 + 1] & 15;
             byte packed = (byte) ((hi << 4) | lo);
-            if (blockLight[i] != packed) {
-                blockLight[i] = packed;
+            if (a[i] != packed) {
+                a[i] = packed;
                 changed = true;
             }
         }
@@ -175,12 +212,13 @@ public class Chunk {
      */
     public void publishSkylight(byte[] working) {
         boolean changed = false;
-        for (int i = 0; i < skyLight.length; i++) {
+        byte[] a = skyLightLight();
+        for (int i = 0; i < a.length; i++) {
             int hi = working[i * 2] & 15;
             int lo = working[i * 2 + 1] & 15;
             byte packed = (byte) ((hi << 4) | lo);
-            if (skyLight[i] != packed) {
-                skyLight[i] = packed;
+            if (a[i] != packed) {
+                a[i] = packed;
                 changed = true;
             }
         }
@@ -191,6 +229,17 @@ public class Chunk {
     private volatile int skylightVersion = 0;
     public int skylightVersion() { return skylightVersion; }
     public void bumpSkylightVersion() { skylightVersion++; }
+
+    /** Zeroes both light arrays and bumps versions, forcing the next mesh
+     *  to rebuild light from scratch. Debug tool for cross-chunk light
+     *  seams: clears this chunk + 4 neighbors, then the next relight
+     *  converges them cleanly (stale "no change" publishes are impossible). */
+    public void clearLight() {
+        skyLight = null;
+        blockLight = null;
+        skylightVersion++;
+        bumpLightVersion();
+    }
 
     public int getChunkX() { return chunkX; }
     public int getChunkZ() { return chunkZ; }

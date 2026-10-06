@@ -26,16 +26,7 @@ public final class ServerPinger {
         public volatile long pingMs = -1;
         public volatile int online = -1;
         public volatile int max = -1;
-        /** Bumped on every completed probe so the screen knows to redraw. */
-        public volatile int version;
     }
-
-    public interface Listener { void onResult(Result r); }
-
-    private static final List<Listener> listeners = new CopyOnWriteArrayList<>();
-
-    public static void addListener(Listener l) { listeners.add(l); }
-    public static void removeListener(Listener l) { listeners.remove(l); }
 
     /** Probes host:port asynchronously. Returns the live Result immediately. */
     public static Result ping(String address) {
@@ -56,30 +47,27 @@ public final class ServerPinger {
             catch (NumberFormatException ignored) {}
         }
         try (Socket sock = new Socket()) {
-            long start = System.nanoTime();
             sock.connect(new InetSocketAddress(host, port), 2000);
-            long connectMs = (System.nanoTime() - start) / 1_000_000;
 
             DataOutputStream out = new DataOutputStream(sock.getOutputStream());
             DataInputStream in = new DataInputStream(sock.getInputStream());
             Protocol.writeFrame(out, new Protocol.PayloadWriter().id(Protocol.PING).toArray());
 
+            long rttStart = System.nanoTime();
             byte[] frame = Protocol.readFrame(in);
-            long rtt = (System.nanoTime() - start) / 1_000_000;
+            long rtt = (System.nanoTime() - rttStart) / 1_000_000;
             if (frame == null || (frame[0] & 0xff) != Protocol.PONG) {
                 r.state = STATE_UNREACHABLE;
             } else {
                 Protocol.PayloadReader pr = new Protocol.PayloadReader(frame, 1);
                 r.online = (int) pr.u32();
                 r.max = (int) pr.u32();
-                r.pingMs = connectMs > 0 ? connectMs : rtt;
+                r.pingMs = rtt; // actual PING->PONG round trip, not connect time
                 r.state = STATE_OK;
             }
         } catch (Exception e) {
             r.state = STATE_UNREACHABLE;
         }
-        r.version++;
-        for (Listener l : listeners) l.onResult(r);
     }
 
     private ServerPinger() {}

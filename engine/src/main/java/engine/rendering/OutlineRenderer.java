@@ -49,17 +49,15 @@ public final class OutlineRenderer {
         vbo = vao = 0; shader = null;
     }
 
-    public void draw(float[][] corners, Matrix4f projection, Matrix4f view) {
+    /** Draws raw line vertices (x,y,z per vertex, pairs = line segments). */
+    public void draw(float[] lineVerts, int vertexCount, Matrix4f projection, Matrix4f view) {
         if (vao == 0) init();
+        if (vertexCount <= 0) return;
 
-        // upload 4 corner positions
-        FloatBuffer fb = MemoryUtil.memAllocFloat(12);
-        for (int i = 0; i < 4; i++) {
-            fb.put(corners[i][0]).put(corners[i][1]).put(corners[i][2]);
-        }
-        fb.flip();
+        FloatBuffer fb = MemoryUtil.memAllocFloat(vertexCount * 3);
+        fb.put(lineVerts, 0, vertexCount * 3).flip();
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, vbo);
-        GL30.glBufferSubData(GL30.GL_ARRAY_BUFFER, 0, fb);
+        GL30.glBufferData(GL30.GL_ARRAY_BUFFER, fb, GL30.GL_DYNAMIC_DRAW);
         MemoryUtil.memFree(fb);
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
 
@@ -78,7 +76,7 @@ public final class OutlineRenderer {
         GL30.glLineWidth(1.5f);
 
         GL30.glBindVertexArray(vao);
-        GL30.glDrawArrays(GL30.GL_LINE_LOOP, 0, 4);
+        GL30.glDrawArrays(GL30.GL_LINES, 0, vertexCount);
         GL30.glBindVertexArray(0);
 
         GL30.glUseProgram(0);

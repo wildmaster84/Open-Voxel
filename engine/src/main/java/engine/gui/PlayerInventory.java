@@ -47,6 +47,7 @@ public class PlayerInventory extends GUI {
         for (BlockType bt : BlockType.values()) {
             if (bt == null) continue;
             if (bt == BlockType.AIR) continue;
+            if (bt.hiddenFromInventory()) continue; // structural halves (door top)
             allBlocks.add(bt);
         }
     }
@@ -130,19 +131,26 @@ public class PlayerInventory extends GUI {
 
                 if (globalIndex < allBlocks.size()) {
                     BlockType bt = allBlocks.get(globalIndex);
-                    // prefer side texture (face index 2); fall back to top (0) if null
-                    Texture tex = bt.getTextureForFace(2);
-                    if (tex == null) tex = bt.getTextureForFace(0);
-                    if (tex != null) {
-                        float iconSize = SLOT_SIZE - 12;
-                        float ix = slotX + (SLOT_SIZE - iconSize) / 2f;
-                        float iy = slotY + (SLOT_SIZE - iconSize) / 2f;
-                        GLUIRenderer.drawTexture(tex, ix, iy, iconSize, iconSize);
-                    } else {
+                    // Isometric 3D icon of the block's real shape (stairs,
+                    // slabs, models included); falls back to the flat side
+                    // texture, then the name label.
+                    float iconSize = SLOT_SIZE - 12;
+                    float icx = slotX + SLOT_SIZE / 2f;
+                    float icy = slotY + SLOT_SIZE / 2f;
+                    boolean drawn = engine.ui.BlockIconRenderer.drawBlockIcon(bt, icx, icy, iconSize);
+                    if (!drawn) {
+                        Texture tex = bt.getTextureForFace(2);
+                        if (tex == null) tex = bt.getTextureForFace(0);
+                        if (tex != null) {
+                            float ix = slotX + (SLOT_SIZE - iconSize) / 2f;
+                            float iy = slotY + (SLOT_SIZE - iconSize) / 2f;
+                            GLUIRenderer.drawTexture(tex, ix, iy, iconSize, iconSize);
+                        } else {
                         String label = bt.name();
                         String shortName = label.length() > 12 ? label.substring(0, 12) + "…" : label;
                         GLUIRenderer.drawText(shortName, slotX + 6, slotY + SLOT_SIZE / 2f - 6,
                                 0.85f, 0.85f, 0.85f, 1.0f);
+                        }
                     }
                 }
             }

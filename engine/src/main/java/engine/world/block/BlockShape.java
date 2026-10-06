@@ -2,6 +2,8 @@ package engine.world.block;
 
 import engine.physics.PhysicsEngine.AABB;
 import engine.rendering.FaceRenderer;
+import engine.world.block.model.BlockModel;
+import engine.world.block.model.BlockModelLoader;
 import engine.world.AbstractBlock.Facing;
 
 import java.util.List;
@@ -13,43 +15,81 @@ import java.util.List;
  */
 public enum BlockShape {
     CUBE {
-        @Override public float[][] quads(int state) { return CUBE_QUADS; }
-        @Override public List<AABB> collisionBoxes(int state) { return FULL_CUBE; }
-        @Override public boolean occludes(int state) { return true; }
+        @Override public float[][] quads(long state) { return CUBE_QUADS; }
+        @Override public List<AABB> collisionBoxes(long state) { return FULL_CUBE; }
+        @Override public boolean occludes(long state) { return true; }
     },
     SLAB {
-        @Override public float[][] quads(int state) {
+        @Override public float[][] quads(long state) {
             int kind = BlockState.slabKind(state);
             if (kind == BlockState.SLAB_KIND_DOUBLE) return CUBE_QUADS;
+            if (kind >= BlockState.SLAB_KIND_VERTICAL_NORTH) {
+                return VERTICAL_SLAB_QUADS[kind - BlockState.SLAB_KIND_VERTICAL_NORTH];
+            }
             return (kind == BlockState.SLAB_KIND_TOP) ? SLAB_TOP_QUADS : SLAB_BOTTOM_QUADS;
         }
-        @Override public List<AABB> collisionBoxes(int state) {
+        @Override public List<AABB> collisionBoxes(long state) {
             int kind = BlockState.slabKind(state);
             if (kind == BlockState.SLAB_KIND_DOUBLE) return FULL_CUBE;
+            if (kind >= BlockState.SLAB_KIND_VERTICAL_NORTH) {
+                return VERTICAL_SLAB_BOXES[kind - BlockState.SLAB_KIND_VERTICAL_NORTH];
+            }
             return (kind == BlockState.SLAB_KIND_TOP) ? TOP_HALF : BOTTOM_HALF;
         }
-        @Override public boolean occludes(int state) {
+        @Override public boolean occludes(long state) {
             return BlockState.slabKind(state) == BlockState.SLAB_KIND_DOUBLE;
         }
     },
     STAIRS {
-        @Override public float[][] quads(int state) {
+        @Override public float[][] quads(long state) {
             return stairQuads(BlockState.stairsFacing(state), BlockState.stairsUpside(state));
         }
-        @Override public List<AABB> collisionBoxes(int state) {
+        @Override public List<AABB> collisionBoxes(long state) {
             return stairBoxes(BlockState.stairsFacing(state), BlockState.stairsUpside(state));
         }
-        @Override public boolean occludes(int state) { return false; }
+        @Override public boolean occludes(long state) { return false; }
+    },
+    /** Custom geometry from a BlockBench JSON model. */
+    MODEL {
+        @Override public float[][] quads(long state) {
+            BlockModel m = BlockType.fromId(BlockState.typeId(state)).getModel(state);
+            return (m != null) ? m.quads : EMPTY_QUADS;
+        }
+        @Override public List<AABB> collisionBoxes(long state) {
+            BlockModel m = BlockType.fromId(BlockState.typeId(state)).getModel(state);
+            return (m != null) ? m.collisionBoxes : FULL_CUBE;
+        }
+        @Override public boolean occludes(long state) {
+            BlockModel m = BlockType.fromId(BlockState.typeId(state)).getModel(state);
+            return m != null && m.fullCube;
+        }
+    },
+    /** Two-block door: thin panel on the facing edge (closed) or hinged edge
+     *  (open). Lower/upper halves share geometry; only textures differ. */
+    DOOR {
+        @Override public float[][] quads(long state) {
+            int i = doorVariantIndex(state);
+            return DOOR_QUADS[i];
+        }
+        @Override public List<AABB> collisionBoxes(long state) {
+            int i = (BlockState.doorFacing(state) & 3) * 4
+                  + (BlockState.doorHinge(state) ? 2 : 0)
+                  + (BlockState.doorOpen(state) ? 1 : 0);
+            return DOOR_BOXES[i];
+        }
+        @Override public boolean occludes(long state) { return false; }
     };
 
     /** Baked quads: each quad is 6 vertices x 5 floats (x,y,z,u,v). */
-    public abstract float[][] quads(int state);
+    public abstract float[][] quads(long state);
     /** Local [0..1] collision boxes. */
-    public abstract List<AABB> collisionBoxes(int state);
+    public abstract List<AABB> collisionBoxes(long state);
     /** Whether this state hides the neighboring block's face against it. */
-    public abstract boolean occludes(int state);
+    public abstract boolean occludes(long state);
 
     private static final List<AABB> FULL_CUBE  = List.of(new AABB(0, 0, 0, 1, 1, 1));
+    private static final float[][] EMPTY_QUADS = new float[0][];
+
     private static final List<AABB> BOTTOM_HALF = List.of(new AABB(0, 0, 0, 1, 0.5f, 1));
     private static final List<AABB> TOP_HALF    = List.of(new AABB(0, 0.5f, 0, 1, 1, 1));
 
@@ -83,11 +123,13 @@ public enum BlockShape {
 
     /** Same facing->visual mapping the renderer previously used. */
     private static Facing quadFacing(int f) {
-        switch (f) {
-            case BlockState.FACING_EAST:  return Facing.WEST;
-            case BlockState.FACING_WEST:  return Facing.EAST;
-            case BlockState.FACING_SOUTH: return Facing.NORTH;
-            default:                      return Facing.SOUTH;
+        // State facing points where the block FACES; the visual model front
+        // points the opposite way. Single mapping, documented on Facing.
+        switch (f & 3) {
+            case 2: return Facing.WEST;   // FACING_EAST
+            case 3: return Facing.EAST;   // FACING_WEST
+            case 1: return Facing.NORTH;  // FACING_SOUTH
+            default: return Facing.SOUTH; // FACING_NORTH
         }
     }
 
@@ -121,5 +163,60 @@ public enum BlockShape {
         float[][] out = new float[quads.size()][];
         for (int i = 0; i < quads.size(); i++) out[i] = quads.get(i);
         return out;
+    }
+
+    // ---- door variants: 4 facings x 2 open x 2 half x 2 hinge, precomputed ----
+    private static int doorVariantIndex(long state) {
+        return (BlockState.doorFacing(state) & 3) * 8
+             + (BlockState.doorHinge(state) ? 4 : 0)
+             + (BlockState.doorOpen(state) ? 2 : 0)
+             + (BlockState.doorUpper(state) ? 1 : 0);
+    }
+
+    private static final float[][][] DOOR_QUADS = new float[32][][];
+    private static final List<AABB>[] DOOR_BOXES = buildDoorBoxes();
+
+    private static final float[][][] VERTICAL_SLAB_QUADS = new float[4][][];
+    private static final List<AABB>[] VERTICAL_SLAB_BOXES = buildVerticalSlabBoxes();
+    static {
+        for (int facing = 0; facing < 4; facing++) {
+            VERTICAL_SLAB_QUADS[facing] = toArrays(FaceRenderer.verticalSlabQuads(facing));
+        }
+    }
+    @SuppressWarnings("unchecked")
+    private static List<AABB>[] buildVerticalSlabBoxes() {
+        List<AABB>[] boxes = new List[4];
+        boxes[0] = List.of(new AABB(0, 0, 0, 1, 1, 0.5f)); // NORTH: front half
+        boxes[1] = List.of(new AABB(0, 0, 0.5f, 1, 1, 1)); // SOUTH: back half
+        boxes[2] = List.of(new AABB(0.5f, 0, 0, 1, 1, 1)); // EAST: right half
+        boxes[3] = List.of(new AABB(0, 0, 0, 0.5f, 1, 1)); // WEST: left half
+        return boxes;
+    }
+
+    static {
+        for (int facing = 0; facing < 4; facing++) {
+            for (int hinge = 0; hinge < 2; hinge++) {
+                for (int open = 0; open < 2; open++) {
+                    for (int upper = 0; upper < 2; upper++) {
+                        DOOR_QUADS[facing * 8 + hinge * 4 + open * 2 + upper] = toArrays(
+                            FaceRenderer.doorQuads(facing, open == 1, upper == 1, hinge == 1));
+                    }
+                }
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<AABB>[] buildDoorBoxes() {
+        List<AABB>[] boxes = new List[16];
+        for (int facing = 0; facing < 4; facing++) {
+            for (int hinge = 0; hinge < 2; hinge++) {
+                for (int open = 0; open < 2; open++) {
+                    boxes[facing * 4 + hinge * 2 + open] = List.of(
+                        FaceRenderer.doorCollisionBox(facing, open == 1, hinge == 1));
+                }
+            }
+        }
+        return boxes;
     }
 }

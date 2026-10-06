@@ -20,11 +20,10 @@ import java.net.URL;
  * casing. Multiplayer joins a remote server from the server list.
  */
 public class ClientMain {
-    private static final long SEED = 2025L;
-
     private static SessionInfo session;
     private static GameServer integratedServer; // singleplayer only
     private static NetClient net;
+    private static int tickCounter;
     /** Set by net callbacks (reader thread), consumed by the game tick (render thread). */
     private static final java.util.concurrent.atomic.AtomicReference<String> pendingLeave =
             new java.util.concurrent.atomic.AtomicReference<>();
@@ -37,26 +36,48 @@ public class ClientMain {
         engine.setVersion(version == null ? "0.0.0-Debug" : version);
         engine.setExitToMenuHandler(ClientMain::backToMenu);
 
-        // Menu screens need the window to exist, so open the menu from inside
-        // the first frame: UIManager window is set during engine.start().
-        new Thread(() -> {
-            while (UIManager.get().getWindow() == 0) {
-                try { Thread.sleep(16); } catch (InterruptedException ignored) {}
-            }
-            UIManager.get().openGUI(new MainMenuScreen(1280, 720));
-        }, "menu-open").start();
+        // Menu screens need the window to exist; the engine calls this hook
+        // after init, on the render thread — no spin-polling.
+        engine.setFirstFrameHook(() ->
+                UIManager.get().openGUI(new MainMenuScreen(1280, 720)));
+        // Drain cross-thread GL work (appearance loader) once per frame.
+        // (Remote-player rendering is added to this hook on world join.)
+        engine.setFrameHook(ClientMain::drainMainThreadQueue);
+        // Window X while in a singleplayer world bypasses backToMenu; without
+        // this the integrated server never stops and dirty chunks are lost.
+        engine.setShutdownHook(ClientMain::disconnect);
 
         engine.start();
     }
 
     public static SessionInfo getSession() { return session; }
     public static NetClient getNet() { return net; }
+    public static VoxelEngine getEngine() { return VoxelEngine.getEngine(); }
 
-    /** Singleplayer: start the integrated loopback server and join it. */
-    public static void startSingleplayer() {
+    /** GL work must run on the render thread. Any thread can queue here;
+     *  the engine drains the queue once per frame (see drainMainThreadQueue). */
+    private static final java.util.concurrent.ConcurrentLinkedQueue<Runnable> mainThreadQueue =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    public static void runOnMainThread(Runnable r) {
+        mainThreadQueue.add(r);
+    }
+
+    /** Called from the engine's frame loop (render thread). */
+    public static void drainMainThreadQueue() {
+        Runnable r;
+        while ((r = mainThreadQueue.poll()) != null) {
+            try { r.run(); }
+            catch (Exception e) { System.out.println("[main-queue] task failed: " + e.getMessage()); }
+        }
+    }
+
+    /** Singleplayer: start the integrated loopback server on a saved world and join it. */
+    public static void startSingleplayer(WorldSaves.Entry worldEntry) {
         disconnect();
         try {
-            integratedServer = new GameServer(SEED, false, null, "singleplayer");
+            WorldSaves.touch(worldEntry);
+            integratedServer = new GameServer(worldEntry.seed, false, null, "singleplayer", worldEntry.dir);
             integratedServer.start(0); // ephemeral loopback port
             join("127.0.0.1", integratedServer.actualPort(), "singleplayer");
         } catch (IOException e) {
@@ -87,17 +108,45 @@ public class ClientMain {
         RemoteWorld world = new RemoteWorld();
         net = new NetClient(world, new NetClient.Listener() {
             @Override
-            public void onWelcome(float x, float y, float z) {
+            public void onWelcome(float x, float y, float z, float health) {
                 VoxelEngine engine = VoxelEngine.getEngine();
                 UIManager.get().closeAllGUIs();
                 engine.enterWorld(world);
+                // Entity wiring: remote players register their entities in the
+                // world's entity list; the local player is an entity too.
+                net.getRemotePlayers().attachWorld(world);
+                engine.getLocalPlayer().position.set(x, y, z);
+                engine.getLocalPlayer().health = health; // saved entity state
                 engine.getCamera().setPosition(new Vector3f(x, y, z));
+                engine.setSpawnPoint(x, y, z);
+                // Own appearance: skin + custom model from the auth server.
+                game.net.AppearanceLoader.loadAsync();
+                // Remote players: the renderer calls us with the live
+                // projection/view matrices each frame (render thread).
+                engine.getRenderer().setExtraRenderHook((proj, view) -> {
+                    NetClient c = net;
+                    if (c != null && c.isRunning()) {
+                        c.getRemotePlayers().render(1f / 60f, proj, view);
+                        c.getFallingBlocks().render(1f / 60f, proj, view);
+                    }
+                });
 
-                // Block edits go to the server; it echoes them back authoritatively.
+                // Block edits: predict locally (instant feedback), then send to
+                // the server. The authoritative BLOCK_UPDATE echo re-applies the
+                // same state (no-op) or corrects a rejected edit.
                 NetClient conn = net;
+                conn.registerDebugInfo();
+                // Chat: route ChatScreen submissions to the server.
+                engine.setChatSendHook(msg -> {
+                    if (conn != null && conn.isRunning()) conn.sendChat(msg);
+                });
                 engine.setBlockEditSink((bx, by, bz, block) -> {
                     if (conn == null || !conn.isRunning()) return false;
                     conn.sendSetBlock(bx, by, bz, block.getState());
+                    // Predict against the loaded world only — never auto-create
+                    // an empty chunk (matches the echo path's guard).
+                    world.applyBlockUpdate(bx, by, bz, block.getState());
+                    engine.getRenderer().invalidateBlock(bx, by, bz);
                     return true;
                 });
                 // Stream position at game-tick rate so the server can send new chunks.
@@ -110,8 +159,15 @@ public class ClientMain {
                         return;
                     }
                     if (conn == null || !conn.isRunning()) return;
+                    // RTT probe ~1x/sec (20 game ticks).
+                    if ((++tickCounter & 31) == 0) conn.sendPing();
+                    // Apply queued chunk/block data from the net reader on
+                    // THIS thread — world mutation stays render-thread-only.
+                    conn.applyPendingEdits();
                     Vector3f pos = engine.getCamera().getPosition();
-                    conn.sendPlayerPos(pos.x, pos.y, pos.z);
+                    conn.sendPlayerPos(pos.x, pos.y, pos.z,
+                            -engine.getCamera().getYaw(), engine.getCamera().getPitch(),
+                            engine.getLocalPlayer().health);
                 });
 
                 System.out.println("[net] joined " + host + ":" + port);
@@ -145,6 +201,12 @@ public class ClientMain {
         NetClient c = net;
         net = null;
         if (c != null) c.disconnect();
+        // Remote player GL resources die with the world.
+        if (c != null) { c.getRemotePlayers().clear(); c.getFallingBlocks().clear(); }
+        VoxelEngine engine0 = VoxelEngine.getEngine();
+        if (engine0 != null && engine0.getRenderer() != null) {
+            engine0.getRenderer().setExtraRenderHook(null);
+        }
         if (integratedServer != null) { integratedServer.stop(); integratedServer = null; }
         VoxelEngine engine = VoxelEngine.getEngine();
         if (engine != null && engine.isWorldActive()) engine.exitWorld();
@@ -171,19 +233,41 @@ public class ClientMain {
 
     /** POST /session/join { serverId } with the launcher token. Returns error or null. */
     private static String registerJoinIntent(String serverId) {
+        HttpURLConnection http = null;
         try {
-            HttpURLConnection http = (HttpURLConnection)
+            http = (HttpURLConnection)
                     new URL(session.authServer + "/session/join").openConnection();
             http.setRequestMethod("POST");
             http.setRequestProperty("Authorization", "Bearer " + session.token);
             http.setRequestProperty("Content-Type", "application/json");
             http.setDoOutput(true);
-            byte[] body = ("{\"serverId\":\"" + serverId + "\"}").getBytes("UTF-8");
+            byte[] body = ("{\"serverId\":\"" + jsonEscape(serverId) + "\"}").getBytes("UTF-8");
             try (OutputStream os = http.getOutputStream()) { os.write(body); }
             int code = http.getResponseCode();
             return code == 200 ? null : "HTTP " + code;
         } catch (Exception e) {
             return e.getMessage();
+        } finally {
+            if (http != null) http.disconnect();
         }
+    }
+
+    /** Minimal JSON string escaping — serverId is user-entered, never trust it raw. */
+    private static String jsonEscape(String s) {
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"':  sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 }

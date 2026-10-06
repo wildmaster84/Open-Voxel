@@ -32,19 +32,31 @@ public class InputHandler {
     private double lastLeftClickTime = 0.0;
     private double lastMiddleClickTime = 0.0;
     private double lastRightClickTime = 0.0;
-    private double keyPressTime = 0.0;
+    private double escPressTime = 0.0;   // per-key cooldowns: ESC and E must
+    private double ePressTime = 0.0;     // not share one rate limiter
 
-    private static final float PLAYER_WIDTH = 0.6f;
-    private static final float PLAYER_DEPTH = 0.6f;
-    private static final float PLAYER_HEIGHT = 1.8f;
-    private static final float EYE_HEIGHT = 1.62f;
+    private static final float PLAYER_WIDTH = engine.physics.PlayerDimensions.WIDTH;
+    private static final float PLAYER_DEPTH = engine.physics.PlayerDimensions.DEPTH;
+    private static final float PLAYER_HEIGHT = engine.physics.PlayerDimensions.HEIGHT;
+    private static final float EYE_HEIGHT = engine.physics.PlayerDimensions.EYE_HEIGHT;
     private static final float RAY_EPS = 1e-4f;
+    /** Doors pick as their full cell (both halves) so a click anywhere on
+     *  the door block toggles/breaks it — physics collision stays the thin
+     *  panel via BlockShape.collisionBoxes. */
+    private static final java.util.List<AABB> FULL_CELL_PICK =
+        java.util.List.of(new AABB(0f, 0f, 0f, 1f, 1f, 1f));
 
     private boolean leftWasDown = false;
     private boolean middleWasDown = false;
     private boolean rightWasDown = false;
     private boolean escWasDown = false;
     private boolean eWasDown = false;
+    private boolean rWasDown = false;
+    private boolean f3WasDown = false;
+    private boolean f5WasDown = false;
+    private boolean bWasDown = false;
+    private boolean lWasDown = false;
+    private boolean tWasDown = false;
 
     private Hit hoverHit;
     private VoxelEngine voxelEngine;
@@ -95,7 +107,9 @@ public class InputHandler {
             && (minAz < maxBz && maxAz > minBz);
     }
 
-    private boolean intersectsPlayer(int bx, int by, int bz) {
+    /** Placement guard: would this cell overlap the player's AABB? Public —
+     *  the engine's right-click handler enforces it at placement time. */
+    public boolean intersectsPlayer(int bx, int by, int bz) {
         float bMinX = bx, bMinY = by, bMinZ = bz;
         float bMaxX = bx + 1, bMaxY = by + 1, bMaxZ = bz + 1;
         Vector3f p = camera.getPosition();
@@ -103,11 +117,15 @@ public class InputHandler {
         float halfD = PLAYER_DEPTH * 0.5f;
         float pMinX = p.x - halfW, pMaxX = p.x + halfW;
         float pMinZ = p.z - halfD, pMaxZ = p.z + halfD;
-        float pMinY = p.y, pMaxY = p.y + PLAYER_HEIGHT;
+        // Crouch-aware: use the height physics actually gives the player,
+        // so crouching under a gap allows placement.
+        float height = crouchPressed
+                ? engine.physics.PlayerDimensions.CROUCH_HEIGHT : PLAYER_HEIGHT;
+        float pMinY = p.y, pMaxY = p.y + height;
         return aabbIntersects(pMinX, pMinY, pMinZ, pMaxX, pMaxY, pMaxZ, bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ);
     }
 
-    private static int getStateAt(World world, int x, int y, int z) {
+    private static long getStateAt(World world, int x, int y, int z) {
         if (y < 0 || y >= Chunk.HEIGHT) return BlockState.make(BlockType.AIR.getId());
         // getChunk would synchronously load/generate on the render thread
         // (per-frame hover raycast); getState returns AIR for missing chunks.
@@ -115,23 +133,27 @@ public class InputHandler {
     }
 
     private boolean isAir(int x, int y, int z) {
-        int state = getStateAt(camera.getWorld(), x, y, z);
+        long state = getStateAt(camera.getWorld(), x, y, z);
         return !BlockType.fromId(BlockState.typeId(state)).isSolid();
     }
     
     private boolean isSlab(int x, int y, int z) {
-        int state = getStateAt(camera.getWorld(), x, y, z);
-        AbstractBlock block = new AbstractBlock(state);
-        return block.getType() == BlockType.SLAB && !block.isSlabDouble();
+        long state = getStateAt(camera.getWorld(), x, y, z);
+        // Read the two bits directly — no allocation per hover check.
+        return BlockType.fromId(BlockState.typeId(state)) == BlockType.SLAB
+                && BlockState.slabKind(state) != BlockState.SLAB_KIND_DOUBLE;
     }
 
     public static final class Hit {
         public final int x, y, z;
         public final int nx, ny, nz;
+        /** Hit position within the block, [0..1]. Needed for half-click placement. */
+        public final float fx, fy, fz;
 
-        Hit(int x, int y, int z, int nx, int ny, int nz) {
+        Hit(int x, int y, int z, int nx, int ny, int nz, float fx, float fy, float fz) {
             this.x = x; this.y = y; this.z = z;
             this.nx = nx; this.ny = ny; this.nz = nz;
+            this.fx = fx; this.fy = fy; this.fz = fz;
         }
     }
 
@@ -220,13 +242,21 @@ public class InputHandler {
             }
             if (t > PICK_MAX_DIST) break;
 
-            int state = getStateAt(w, vx, vy, vz);
+            long state = getStateAt(w, vx, vy, vz);
             if (BlockState.typeId(state) == BlockType.AIR.getId()) continue;
 
             BlockType type = BlockType.fromId(BlockState.typeId(state));
-            if (!type.isSolid()) continue;
+            // Liquids aren't pickable, but non-solid blocks (torch/flower/grass)
+            // still need a hitbox so they can be targeted and broken.
+            if (type.isLiquid()) continue;
 
-            for (AABB localBox : type.getShape().collisionBoxes(state)) {
+            java.util.List<AABB> localBoxes =
+                (type.getShape() == engine.world.block.BlockShape.STAIRS)
+                    ? engine.world.block.StairCorners.collisionBoxes(w, vx, vy, vz, state)
+                    : (type == BlockType.DOOR || type == BlockType.DOOR_UPPER)
+                    ? FULL_CELL_PICK
+                    : type.getShape().collisionBoxes(state);
+            for (AABB localBox : localBoxes) {
                 // convert local [0..1] box to world coordinates
                 float minX = vx + localBox.minX;
                 float minY = vy + localBox.minY;
@@ -243,7 +273,13 @@ public class InputHandler {
 
                 if (tHit >= 0f && tHit <= PICK_MAX_DIST && tHit < bestT) {
                     bestT = tHit;
-                    bestHit = new Hit(vx, vy, vz, nOut[0], nOut[1], nOut[2]);
+                    float hx = eye.x + dir.x * tHit - vx;
+                    float hy = eye.y + dir.y * tHit - vy;
+                    float hz = eye.z + dir.z * tHit - vz;
+                    bestHit = new Hit(vx, vy, vz, nOut[0], nOut[1], nOut[2],
+                            Math.max(0f, Math.min(1f, hx)),
+                            Math.max(0f, Math.min(1f, hy)),
+                            Math.max(0f, Math.min(1f, hz)));
                 }
             }
         }
@@ -355,33 +391,36 @@ public class InputHandler {
 
     public void applyMovement(float delta) {
         if (paused) return;
+        if (voxelEngine.getLocalPlayer() != null && voxelEngine.getLocalPlayer().dead) return;
 
         float moveSpeed = 5.0f;
         if (sprintPressed) moveSpeed = 7.0f;
         if (crouchPressed) moveSpeed = 1.4f;
+        // In a liquid: per-liquid move factor (water 0.5x, lava 0.3x, ...).
+        engine.world.block.BlockType liquid = physics.getSubmergedLiquid();
+        if (liquid != null) {
+            moveSpeed *= engine.world.block.LiquidProperties.of(liquid.getId()).moveFactor;
+        }
 
         float yawRad = (float) Math.toRadians(camera.getYaw());
+        float fwd = (wPressed ? 1f : 0f) - (sPressed ? 1f : 0f);
+        float strafe = (dPressed ? 1f : 0f) - (aPressed ? 1f : 0f);
+
         float dX = 0f, dZ = 0f;
+        if (fwd != 0f || strafe != 0f) {
+            // Normalize the input vector: raw W+A added two full-speed
+            // vectors and walked diagonals ~1.41x faster than straight.
+            float invLen = 1f / (float) Math.sqrt(fwd * fwd + strafe * strafe);
+            fwd *= invLen;
+            strafe *= invLen;
+            dX = (float) (Math.sin(yawRad) * fwd + Math.cos(yawRad) * strafe) * moveSpeed * delta;
+            dZ = (float) (-Math.cos(yawRad) * fwd + Math.sin(yawRad) * strafe) * moveSpeed * delta;
+        }
 
-        if (wPressed) { dX += (float) Math.sin(yawRad) * moveSpeed * delta; dZ -= (float) Math.cos(yawRad) * moveSpeed * delta; }
-        if (sPressed) { dX -= (float) Math.sin(yawRad) * moveSpeed * delta; dZ += (float) Math.cos(yawRad) * moveSpeed * delta; }
-        if (aPressed) { dX -= (float) Math.cos(yawRad) * moveSpeed * delta; dZ -= (float) Math.sin(yawRad) * moveSpeed * delta; }
-        if (dPressed) { dX += (float) Math.cos(yawRad) * moveSpeed * delta; dZ += (float) Math.sin(yawRad) * moveSpeed * delta; }
-
-        Vector3f pos = camera.getPosition();
         float playerHeight = crouchPressed ? 1.0f : 1.8f;
 
-        if (dX != 0f) {
-            float allowedX = physics.resolveHorizontalX(dX, playerHeight);
-            if (Math.abs(allowedX) > 1e-6f) pos.x += allowedX;
-            float stepRise = physics.consumeStepRise();
-            if (stepRise > 0f) pos.y += stepRise;
-        }
-        if (dZ != 0f) {
-            float allowedZ = physics.resolveHorizontalZ(dZ, playerHeight);
-            if (Math.abs(allowedZ) > 1e-6f) pos.z += allowedZ;
-            float stepRise = physics.consumeStepRise();
-            if (stepRise > 0f) pos.y += stepRise;
+        if (dX != 0f || dZ != 0f) {
+            physics.moveHorizontal(dX, dZ, playerHeight);
         }
     }
 
@@ -392,6 +431,53 @@ public class InputHandler {
         boolean rightDown  = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_RIGHT)  == GLFW.GLFW_PRESS;
         boolean escDown    = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_ESCAPE) == GLFW.GLFW_PRESS;
         boolean eDown      = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_E)       == GLFW.GLFW_PRESS;
+        boolean f3Down     = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_F3)      == GLFW.GLFW_PRESS;
+        boolean tDown      = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_T)       == GLFW.GLFW_PRESS;
+
+        // T: open chat input (MC-style). While a GUI is open the key goes to
+        // the GUI's own handler instead — no double-open.
+        if (tDown && !tWasDown && !UIManager.get().hasActiveGUIs()) {
+            engine.ui.ChatHud.setInputOpen(true);
+            UIManager.get().openGUI(new engine.ui.widgets.ChatScreen(camera,
+                    msg -> voxelEngine.sendChat(msg)));
+        }
+        tWasDown = tDown;
+
+        if (f3Down && !f3WasDown) {
+            engine.ui.DebugOverlay.toggle();
+        }
+
+        // R: respawn when dead.
+        boolean rDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_R) == GLFW.GLFW_PRESS;
+        if (rDown && !rWasDown && voxelEngine.getLocalPlayer() != null
+                && voxelEngine.getLocalPlayer().dead) {
+            voxelEngine.respawnLocalPlayer();
+        }
+        rWasDown = rDown;
+
+        // F5: third-person view (debug player model).
+        boolean f5Down = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_F5) == GLFW.GLFW_PRESS;
+        if (f5Down && !f5WasDown) {
+            camera.toggleThirdPerson();
+        }
+        f5WasDown = f5Down;
+
+        // F3 combos (overlay open or closed — always armed in-game).
+        boolean bDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_B) == GLFW.GLFW_PRESS;
+        boolean lDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_L) == GLFW.GLFW_PRESS;
+        if (f3Down && bDown && !bWasDown) {
+            engine.rendering.Renderer r = voxelEngine.getRenderer();
+            if (r != null) r.toggleChunkBorders();
+        }
+        if (f3Down && lDown && !lWasDown) {
+            engine.rendering.Renderer r = voxelEngine.getRenderer();
+            if (r != null) {
+                org.joml.Vector3f p = camera.getPosition();
+                r.forceRelight((int) Math.floor(p.x) >> 4, (int) Math.floor(p.z) >> 4);
+            }
+        }
+        bWasDown = bDown;
+        lWasDown = lDown;
 
         if (leftDown && !leftWasDown && (now - lastLeftClickTime) >= CLICK_COOLDOWN_SEC) {
             lastLeftClickTime = now;
@@ -428,17 +514,18 @@ public class InputHandler {
             }
             Hit hit = pickBlockFromCamera();
             if (hit != null) {
-                int px = hit.x + hit.nx;
-                int py = hit.y + hit.ny;
-                int pz = hit.z + hit.nz;
-                if ((isAir(px, py, pz) || isSlab(px, py, pz)) && !intersectsPlayer(px, py, pz)) {
-                    voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, px, py, pz));
-                }
+                // Fire for ANY hit — the handler decides: doors toggle on the
+                // CLICKED cell, slab merges replace the clicked cell, only
+                // fresh placement needs the adjacent cell to be free. Gating
+                // on the adjacent cell here broke door toggles when the cell
+                // past the face was solid (open door against a wall) and slab
+                // merging with a block above.
+                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, hit.x, hit.y, hit.z));
             }
         }
 
-        if (escDown && !escWasDown && (now - keyPressTime) >= CLICK_COOLDOWN_SEC) {
-            keyPressTime = now;
+        if (escDown && !escWasDown && (now - escPressTime) >= CLICK_COOLDOWN_SEC) {
+            escPressTime = now;
             // GUI open: the GLFW key callback routes ESC to it (Screen.onKeyPress
             // closes). GUI closed: open the pause menu. Never both â€” the callback
             // only fires onKeyPress when a GUI is active, so no double-toggle.
@@ -458,8 +545,8 @@ public class InputHandler {
             return;
         }
 
-        if (eDown && !eWasDown && (now - keyPressTime) >= CLICK_COOLDOWN_SEC) {
-            keyPressTime = now;
+        if (eDown && !eWasDown && (now - ePressTime) >= CLICK_COOLDOWN_SEC) {
+            ePressTime = now;
             if (!UIManager.get().hasActiveGUIs()) {
                 UIManager.get().openGUI(inventoryMenu);
             }
@@ -472,6 +559,7 @@ public class InputHandler {
         rightWasDown = rightDown;
         escWasDown = escDown;
         eWasDown = eDown;
+        f3WasDown = f3Down;
 
         hoverHit = pickBlockFromCamera();
     }

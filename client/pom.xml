@@ -7,10 +7,10 @@
     <parent>
         <groupId>io.openvoxel</groupId>
         <artifactId>openvoxel-parent</artifactId>
-        <version>0.0.7-Debug</version>
+        <version>0.0.8-Alpha</version>
     </parent>
 
-    <!-- artifactId "client" keeps the launcher-facing jar name: client-0.0.7-Debug.jar -->
+    <!-- artifactId "client" keeps the launcher-facing jar name: client-0.0.8-Alpha.jar -->
     <artifactId>client</artifactId>
     <name>Open-Voxel Client</name>
     <description>Game client: main menu, server selector, singleplayer/multiplayer</description>

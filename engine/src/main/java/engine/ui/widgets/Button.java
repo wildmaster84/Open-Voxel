@@ -19,16 +19,6 @@ public class Button extends Widget {
         this.onClick = onClick;
     }
 
-    public Button bg(float r, float g, float b, float a) {
-        this.bgR = r; this.bgG = g; this.bgB = b; this.bgA = a;
-        return this;
-    }
-
-    public Button hover(float r, float g, float b, float a) {
-        this.hoverR = r; this.hoverG = g; this.hoverB = b; this.hoverA = a;
-        return this;
-    }
-
     public void setText(String text) { this.text = text; }
 
     @Override

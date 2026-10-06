@@ -43,6 +43,11 @@ public class Camera {
     public Matrix4f getViewMatrix() {
         Matrix4f view = new Matrix4f();
         view.identity()
+            // F5 boom (must be FIRST — before rotations, the whole scene
+            // shifts 4 blocks toward -z so the player sits in front of the
+            // camera; appending it after R swings the player in an arc and
+            // jams the model into the near plane).
+            .translate(thirdPerson ? 0f : 0f, 0f, thirdPerson ? -4f : 0f)
             .rotate((float)Math.toRadians(pitch), new Vector3f(1, 0, 0))
             .rotate((float)Math.toRadians(yaw),   new Vector3f(0, 1, 0))
             .translate(new Vector3f(-position.x, -position.y - 1.6f, -position.z));
@@ -93,6 +98,11 @@ public class Camera {
         return renderDistance;
     }
 
+    /** F5 third-person debug view: when on, the local player model renders. */
+    private boolean thirdPerson = false;
+    public boolean isThirdPerson() { return thirdPerson; }
+    public void toggleThirdPerson() { thirdPerson = !thirdPerson; }
+
     public World getWorld() {
         return world;
     }
@@ -115,7 +125,14 @@ public class Camera {
         final int lx = Math.floorMod(h.x, Chunk.SIZE);
         final int lz = Math.floorMod(h.z, Chunk.SIZE);
         
-        this.block = c.getBlock(lx, h.y, lz);
+        AbstractBlock picked = c.getBlock(lx, h.y, lz);
+        // Structural halves (door top) pick as their item form.
+        if (picked != null && picked.getType() != null
+                && picked.getType().pickResult() != picked.getType()) {
+            this.block = new AbstractBlock(picked.getType().pickResult());
+        } else {
+            this.block = picked;
+        }
     }
     
     public AbstractBlock getBlockInHand() {

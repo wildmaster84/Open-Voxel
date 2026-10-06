@@ -6,7 +6,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.openvoxel</groupId>
     <artifactId>openvoxel-parent</artifactId>
-    <version>0.0.7-Debug</version>
+    <version>0.0.8-Alpha</version>
     <packaging>pom</packaging>
     <name>Open-Voxel</name>
     <description>MIT-licensed Java voxel game engine</description>
@@ -76,6 +76,30 @@
                 <artifactId>lwjgl-stb</artifactId>
                 <version>${lwjgl.version}</version>
                 <classifier>natives-windows</classifier>
+            </dependency>
+            <dependency>
+                <groupId>org.lwjgl</groupId>
+                <artifactId>lwjgl</artifactId>
+                <version>${lwjgl.version}</version>
+                <classifier>natives-linux</classifier>
+            </dependency>
+            <dependency>
+                <groupId>org.lwjgl</groupId>
+                <artifactId>lwjgl-glfw</artifactId>
+                <version>${lwjgl.version}</version>
+                <classifier>natives-linux</classifier>
+            </dependency>
+            <dependency>
+                <groupId>org.lwjgl</groupId>
+                <artifactId>lwjgl-opengl</artifactId>
+                <version>${lwjgl.version}</version>
+                <classifier>natives-linux</classifier>
+            </dependency>
+            <dependency>
+                <groupId>org.lwjgl</groupId>
+                <artifactId>lwjgl-stb</artifactId>
+                <version>${lwjgl.version}</version>
+                <classifier>natives-linux</classifier>
             </dependency>
             <dependency>
                 <groupId>org.joml</groupId>

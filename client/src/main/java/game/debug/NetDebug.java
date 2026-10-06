@@ -51,7 +51,7 @@ public class NetDebug {
         final boolean[] welcomed = {false};
         final float[] spawn = new float[3];
         NetClient client = new NetClient(world, new NetClient.Listener() {
-            @Override public void onWelcome(float x, float y, float z) {
+            @Override public void onWelcome(float x, float y, float z, float health) {
                 welcomed[0] = true; spawn[0] = x; spawn[1] = y; spawn[2] = z;
             }
             @Override public void onKicked(String reason) { System.out.println("KICKED: " + reason); }
@@ -74,9 +74,9 @@ public class NetDebug {
         System.out.println("chunk(0,0) first solid at column(8,8): y=" + nonAir + (nonAir > 0 ? "  OK" : "  FAIL"));
 
         // Block edit echo: send SET_BLOCK, expect authoritative BLOCK_UPDATE back.
-        int before = world.getChunkIfLoaded(0, 0).getState(5, 100, 5);
+        long before = world.getChunkIfLoaded(0, 0).getState(5, 100, 5);
         client.sendSetBlock(5, 100, 5, 7);
-        int after = before;
+        long after = before;
         deadline = System.currentTimeMillis() + 5000;
         while (System.currentTimeMillis() < deadline) {
             after = world.getChunkIfLoaded(0, 0).getState(5, 100, 5);
