@@ -32,8 +32,11 @@ public final class CustomModel {
     public static final class Loaded {
         public final ModelData data;
         public final String texturePath; // extracted embedded skin, or null for default
-        Loaded(ModelData data, String texturePath) {
+        /** Bone animations from the .bbmodel; empty when the file has none. */
+        public final java.util.List<ModelAnimation> animations;
+        Loaded(ModelData data, String texturePath, java.util.List<ModelAnimation> animations) {
             this.data = data; this.texturePath = texturePath;
+            this.animations = animations != null ? animations : java.util.List.of();
         }
     }
 
@@ -82,21 +85,36 @@ public final class CustomModel {
             System.out.println("[CustomModel] texture size out of range: " + texW + "x" + texH);
             return null;
         }
-        float pxPerUnit = (float) (texW / resW);
+        // Pixels per model unit, in the Minecraft skin grid. MC box-UV layouts are
+        // always authored on the classic 64x64 grid (head at 0,0; body 16,16; arms
+        // 40,16; legs 0,16); the texture itself may be 64x64 or an HD multiple.
+        // BlockBench's `resolution` field does NOT reliably reflect that grid — it
+        // bumps to 128 when a 128px texture is loaded even though the uv_offset
+        // values stay in the 64 grid — so scale directly from the texture width:
+        // 1 unit = 1px on a 64-wide skin, 2px on a 128-wide skin.
+        float pxPerUnit = (float) (texW / 64.0);
 
-        // Index cubes by uuid. Value: {x0,y0,z0,x1,y1,z1, uvU, uvV, inflate} (uv in res units).
+        // Index cubes by uuid. Value: {x0,y0,z0,x1,y1,z1, uvU, uvV, inflate} (uv in 64-grid units).
         Map<String, float[]> cubes = new HashMap<>();
         float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+        int index = 0;
         for (Object eo : elements) {
             Map<String, Object> el = Json.obj(eo);
             if (el == null) continue;
+            String elName = Json.str(el.get("name"));
+            String elType = Json.str(el.get("type"));
             if (!Json.bool(el.get("box_uv"), false)) {
-                System.out.println("[CustomModel] only box_uv cubes are supported");
+                System.out.println("[CustomModel] rejected: element '" + elName
+                        + "' (" + index + ") is " + (elType != null ? elType : "not box UV")
+                        + " — only box UV cubes are supported (convert meshes/sprites to cubes in BlockBench)");
                 return null;
             }
             List<Object> from = Json.arr(el.get("from")), to = Json.arr(el.get("to"));
             if (from == null || from.size() != 3 || to == null || to.size() != 3) {
-                System.out.println("[CustomModel] cube with bad from/to");
+                System.out.println("[CustomModel] rejected: element '" + elName
+                        + "' (" + index + ") has no from/to box bounds"
+                        + (elType != null ? " (type '" + elType + "')" : "")
+                        + " — meshes and sprites are not supported, only cubes");
                 return null;
             }
             float[] c = new float[9];
@@ -105,13 +123,18 @@ public final class CustomModel {
                 c[a + 3] = (float) Json.num(to.get(a), 0);
                 float size = c[a + 3] - c[a];
                 if (!(size > 0) || size > MAX_CUBE_SIZE) {
-                    System.out.println("[CustomModel] cube size out of range");
+                    System.out.println("[CustomModel] rejected: element '" + elName
+                            + "' (" + index + ") has a bad size on axis " + a
+                            + " (from " + c[a] + " to " + c[a + 3]
+                            + ", size " + size + "; max " + MAX_CUBE_SIZE + "u)");
                     return null;
                 }
             }
             if (Math.max(Math.abs(c[0]), Math.abs(c[3])) > HALF_FOOTPRINT ||
                 Math.max(Math.abs(c[2]), Math.abs(c[5])) > HALF_FOOTPRINT) {
-                System.out.println("[CustomModel] cube outside footprint");
+                System.out.println("[CustomModel] rejected: element '" + elName
+                        + "' (" + index + ") is outside the footprint (|x|,|z| <= "
+                        + HALF_FOOTPRINT + "u)");
                 return null;
             }
             List<Object> uv = Json.arr(el.get("uv_offset"));
@@ -122,6 +145,7 @@ public final class CustomModel {
             maxY = Math.max(maxY, c[4]);
             String uuid = Json.str(el.get("uuid"));
             if (uuid != null) cubes.put(uuid, c);
+            index++;
         }
         if (minY < MIN_Y || maxY - minY < MIN_HEIGHT || maxY > MAX_TOP) {
             System.out.println("[CustomModel] envelope violation: y " + minY + ".." + maxY);
@@ -147,10 +171,21 @@ public final class CustomModel {
         builder.beginPart("", 0, 0, 0); // static bucket for root cubes
         List<Object> outliner = Json.arr(root.get("outliner"));
         if (outliner != null) {
-            for (Object entry : outliner) walk(entry, cubes, groupMeta, builder, 0, 0, 0, pxPerUnit);
+            for (Object entry : outliner)
+                walk(entry, cubes, groupMeta, builder, 0, 0, 0, pxPerUnit);
         }
 
-        return new Loaded(builder.build(), texturePath);
+        // Animations: parse each entry; bad ones are skipped individually.
+        java.util.List<ModelAnimation> animations = new java.util.ArrayList<>();
+        List<Object> anims = Json.arr(root.get("animations"));
+        if (anims != null) {
+            for (Object ao : anims) {
+                ModelAnimation a = ModelAnimation.parse(Json.obj(ao));
+                if (a != null) animations.add(a);
+            }
+        }
+
+        return new Loaded(builder.build(), texturePath, animations);
     }
 
     private static void walk(Object entry, Map<String, float[]> cubes,
@@ -166,13 +201,14 @@ public final class CustomModel {
         if (group == null) return;
         // 5.0: name/origin live in the top-level groups array; 4.x: inline.
         Map<String, Object> meta = groupMeta.getOrDefault(Json.str(group.get("uuid")), group);
+        String groupUuid = Json.str(group.get("uuid"));
         List<Object> origin = Json.arr(meta.get("origin"));
         float gx = origin != null && origin.size() == 3 ? (float) Json.num(origin.get(0), 0) : 0f;
         float gy = origin != null && origin.size() == 3 ? (float) Json.num(origin.get(1), 0) : 0f;
         float gz = origin != null && origin.size() == 3 ? (float) Json.num(origin.get(2), 0) : 0f;
         float ax = px + gx, ay = py + gy, az = pz + gz;
 
-        builder.beginPart(ModelData.normalizeName(Json.str(meta.get("name"))),
+        builder.beginPart(ModelData.normalizeName(Json.str(meta.get("name"))), groupUuid,
                 ax / 16f, ay / 16f, az / 16f);
         List<Object> children = Json.arr(group.get("children"));
         if (children != null) {

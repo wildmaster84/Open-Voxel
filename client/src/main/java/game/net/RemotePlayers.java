@@ -29,6 +29,7 @@ public final class RemotePlayers {
         volatile float tx, ty, tz, tyaw, tpitch;
         float x, y, z, yaw, pitch;
         float walkPhase, walkAmount;
+        volatile int poseFlags;
         boolean appearanceLoaded;
 
         Player(String uuid, String username) {
@@ -79,11 +80,22 @@ public final class RemotePlayers {
     }
     /** Net-thread: position + view update for one player. */
     public void updateState(String uuid, float x, float y, float z, float yaw, float pitch) {
+        updateState(uuid, x, y, z, yaw, pitch, 0);
+    }
+
+    public void updateState(String uuid, float x, float y, float z, float yaw, float pitch, int flags) {
         Player p = players.get(uuid);
         if (p == null) return;
         p.tx = x; p.ty = y; p.tz = z; p.tyaw = yaw; p.tpitch = pitch;
+        p.poseFlags = flags;
         p.entity.position.set(x, y, z); // entity state = server-authoritative target
         p.entity.yaw = yaw; p.entity.pitch = pitch;
+    }
+
+    /** Net-thread: play the interact arm swing on one player. */
+    public void startSwing(String uuid) {
+        Player p = players.get(uuid);
+        if (p != null) p.renderer.triggerSwing();
     }
 
     /** Render-thread: interpolate + draw everyone. Call once per frame. */
@@ -100,10 +112,22 @@ public final class RemotePlayers {
             p.yaw += dyaw * lerp;
             p.pitch += (p.tpitch - p.pitch) * lerp;
 
-            // walkAmount eases in while moving, out when stopped.
-            float target = dist > 0.01f ? Math.min(1f, dist * 8f) : 0f;
+            // Walk cycle from the distance ACTUALLY moved this frame — using
+            // the remaining gap (dist) over-advances the phase during lerp
+            // catch-up, which made remote walking look comically fast.
+            float moved = dist * lerp;
+            float speed = moved / Math.max(dt, 1e-4f);
+            float target = Math.min(1f, speed / 4.3f);
             p.walkAmount += (target - p.walkAmount) * Math.min(1f, dt * 8f);
-            p.walkPhase += dist * 2.5f; // stride length in radians per block
+            p.walkPhase += moved * 2.2f; // stride length in radians per block
+
+            // Pose from the networked flags: crouch wins, then airborne,
+            // then sprint; plain movement is the walk cycle.
+            int f = p.poseFlags;
+            int pose = (f & engine.net.Protocol.POSE_CROUCH) != 0 ? PlayerRenderer.POSE_CROUCH
+                    : (f & engine.net.Protocol.POSE_AIRBORNE) != 0 ? PlayerRenderer.POSE_AIRBORNE
+                    : (f & engine.net.Protocol.POSE_SPRINT) != 0 ? PlayerRenderer.POSE_RUN
+                    : PlayerRenderer.POSE_NORMAL;
 
             // Head yaw = full view yaw; body follows when the difference is
             // large (same split the local player uses, simplified).
@@ -113,7 +137,7 @@ public final class RemotePlayers {
             // pitch is head-only
             p.renderer.render(new Vector3f(p.x, p.y, p.z),
                     bodyYaw, wrapDeg(headYaw - bodyYaw), p.pitch,
-                    p.walkPhase, p.walkAmount, projection, view);
+                    p.walkPhase, p.walkAmount, pose, projection, view);
         }
     }
 

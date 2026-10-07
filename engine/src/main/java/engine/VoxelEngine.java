@@ -1,5 +1,7 @@
 package engine;
 
+import engine.net.Protocol;
+import engine.character.PlayerRenderer;
 import engine.ui.ChatHud;
 
 import engine.rendering.Renderer;
@@ -61,7 +63,17 @@ public class VoxelEngine {
 	private Runnable frameHook; // per frame, render thread, always (menu included)
 
 	public void setBlockEditSink(BlockEditSink sink) { this.blockEditSink = sink; }
-	public void setWorldTickHook(Runnable hook) { this.worldTickHook = hook; }
+    public void setWorldTickHook(Runnable hook) { this.worldTickHook = hook; }
+
+    /** Fired on any in-world left/right click (attack/use) — client sends the
+     *  interact swing to the server from this hook. */
+    private Runnable interactHook;
+    public void setInteractHook(Runnable hook) { this.interactHook = hook; }
+    public void fireInteract() { if (interactHook != null) interactHook.run(); }
+
+    /** Latest pose flag byte (Protocol.POSE_*), refreshed per game tick. */
+    private volatile int lastPoseFlags;
+    public int getPoseFlags() { return lastPoseFlags; }
 	public void setExitToMenuHandler(Runnable handler) { this.exitToMenuHandler = handler; }
 	public Runnable getExitToMenuHandler() { return exitToMenuHandler; }
 
@@ -333,6 +345,18 @@ public class VoxelEngine {
                 input.applyMovement(GAME_DT);
                 physics.tick(GAME_DT, input.isJumpPressed(), input.isCrouchPressed());
             }
+            // Body pose for the player model (third person + network flags):
+            // crouch wins over airborne over sprint, else the walk cycle.
+            int poseFlags = dead ? 0
+                    : (input.isCrouchPressed() ? Protocol.POSE_CROUCH : 0)
+                    | (!physics.isOnGround() ? Protocol.POSE_AIRBORNE : 0)
+                    | (input.isSprintPressed() ? Protocol.POSE_SPRINT : 0);
+            lastPoseFlags = poseFlags;
+            if (renderer != null) renderer.setLocalPose(
+                    (poseFlags & Protocol.POSE_CROUCH) != 0 ? PlayerRenderer.POSE_CROUCH
+                    : (poseFlags & Protocol.POSE_AIRBORNE) != 0 ? PlayerRenderer.POSE_AIRBORNE
+                    : (poseFlags & Protocol.POSE_SPRINT) != 0 ? PlayerRenderer.POSE_RUN
+                    : PlayerRenderer.POSE_NORMAL);
             tickHealth(GAME_DT);
 	            renderer.tick(GAME_DT);
 	            if (worldTickHook != null) worldTickHook.run();

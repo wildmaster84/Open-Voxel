@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A baked player/custom model: interleaved vertices (x,y,z,u,v) plus a list
+ * A baked player/custom model: interleaved vertices (x,y,z,u,v,shade) plus a list
  * of named parts with pivots and draw ranges. Produced by PlayerModel
  * (default debug model) or CustomModel (.bbmodel import). The renderer
  * animates parts by normalized name (head/torso/arm_l/arm_r/leg_l/leg_r);
@@ -13,11 +13,14 @@ import java.util.List;
 public final class ModelData {
     public static final class Part {
         public final String name; // normalized: lowercase, spaces -> _
+        /** BlockBench group uuid (custom models) — binds animation tracks. Null for the default model. */
+        public final String uuid;
         public final float px, py, pz; // pivot, block units, relative to feet
         public final int startVertex, vertexCount;
 
-        Part(String name, float px, float py, float pz, int startVertex, int vertexCount) {
+        Part(String name, String uuid, float px, float py, float pz, int startVertex, int vertexCount) {
             this.name = name;
+            this.uuid = uuid;
             this.px = px; this.py = py; this.pz = pz;
             this.startVertex = startVertex;
             this.vertexCount = vertexCount;
@@ -27,6 +30,9 @@ public final class ModelData {
     public final float[] vertices;
     public final List<Part> parts;
     public final int texWidth, texHeight;
+
+    /** Interleaved vertex stride in floats. */
+    public static final int STRIDE = 6;
 
     ModelData(float[] vertices, List<Part> parts, int texWidth, int texHeight) {
         this.vertices = vertices;

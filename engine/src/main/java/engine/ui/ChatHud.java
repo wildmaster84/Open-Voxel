@@ -144,8 +144,9 @@ public final class ChatHud {
                 }
             }
 
-            // Bottom-left, above the hearts row (StatusHud draws at h-40).
-            float y = aspect[1] - 52f - lineH * lines.size();
+            // Bottom-left, above the hearts row (StatusHud draws at h-58)
+            // and clear of the chat input box (bottom 28px).
+            float y = aspect[1] - 72f - lineH * lines.size();
 
             // Fading lines (input closed) get a dimmer backing panel.
             float panelAlpha = inputOpen ? 0.55f : 0.35f;

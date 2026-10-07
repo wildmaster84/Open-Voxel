@@ -42,14 +42,17 @@ public class Camera {
 
     public Matrix4f getViewMatrix() {
         Matrix4f view = new Matrix4f();
+        boolean front = thirdPersonMode == 2;
         view.identity()
             // F5 boom (must be FIRST — before rotations, the whole scene
-            // shifts 4 blocks toward -z so the player sits in front of the
+            // shifts 4 blocks along view z so the player sits in front of the
             // camera; appending it after R swings the player in an arc and
-            // jams the model into the near plane).
-            .translate(thirdPerson ? 0f : 0f, 0f, thirdPerson ? -4f : 0f)
-            .rotate((float)Math.toRadians(pitch), new Vector3f(1, 0, 0))
-            .rotate((float)Math.toRadians(yaw),   new Vector3f(0, 1, 0))
+            // jams the model into the near plane). Back view booms -z; front
+            // view booms +z and mirrors yaw/pitch so the camera faces the
+            // player.
+            .translate(0f, 0f, thirdPersonMode == 0 ? 0f : -4f)
+            .rotate((float)Math.toRadians(front ? -pitch : pitch), new Vector3f(1, 0, 0))
+            .rotate((float)Math.toRadians(front ? yaw + 180f : yaw), new Vector3f(0, 1, 0))
             .translate(new Vector3f(-position.x, -position.y - 1.6f, -position.z));
         return view;
     }
@@ -98,10 +101,17 @@ public class Camera {
         return renderDistance;
     }
 
-    /** F5 third-person debug view: when on, the local player model renders. */
-    private boolean thirdPerson = false;
-    public boolean isThirdPerson() { return thirdPerson; }
-    public void toggleThirdPerson() { thirdPerson = !thirdPerson; }
+    /**
+     * F5 view mode: 0 = first person, 1 = third person (behind), 2 = third
+     * person (front, facing the player — MC-style). In front mode the camera
+     * boom moves to +z, yaw is mirrored 180° and pitch is inverted so the
+     * camera keeps tracking the player's face while mouse movement feels
+     * natural (MC behaviour).
+     */
+    private int thirdPersonMode = 0;
+    public boolean isThirdPerson() { return thirdPersonMode != 0; }
+    public boolean isThirdPersonFront() { return thirdPersonMode == 2; }
+    public void toggleThirdPerson() { thirdPersonMode = (thirdPersonMode + 1) % 3; }
 
     public World getWorld() {
         return world;

@@ -140,6 +140,11 @@ public class ClientMain {
                 engine.setChatSendHook(msg -> {
                     if (conn != null && conn.isRunning()) conn.sendChat(msg);
                 });
+                // Interact arm swing: local renderer plays it immediately
+                // (InputHandler), this relays it so others see it too.
+                engine.setInteractHook(() -> {
+                    if (conn != null && conn.isRunning()) conn.sendSwing();
+                });
                 engine.setBlockEditSink((bx, by, bz, block) -> {
                     if (conn == null || !conn.isRunning()) return false;
                     conn.sendSetBlock(bx, by, bz, block.getState());
@@ -167,7 +172,7 @@ public class ClientMain {
                     Vector3f pos = engine.getCamera().getPosition();
                     conn.sendPlayerPos(pos.x, pos.y, pos.z,
                             -engine.getCamera().getYaw(), engine.getCamera().getPitch(),
-                            engine.getLocalPlayer().health);
+                            engine.getLocalPlayer().health, engine.getPoseFlags());
                 });
 
                 System.out.println("[net] joined " + host + ":" + port);

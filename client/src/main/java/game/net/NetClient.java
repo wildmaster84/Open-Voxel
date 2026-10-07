@@ -187,7 +187,14 @@ public class NetClient {
                         String uuid = r.utf();
                         float x = r.f32(), y = r.f32(), z = r.f32();
                         float yaw = r.f32(), pitch = r.f32();
-                        remotePlayers.updateState(uuid, x, y, z, yaw, pitch);
+                        int flags = 0;
+                        try { flags = r.u8(); }
+                        catch (IOException e) { /* older server: no pose flags */ }
+                        remotePlayers.updateState(uuid, x, y, z, yaw, pitch, flags);
+                        break;
+                    }
+                    case Protocol.PLAYER_SWING: {
+                        remotePlayers.startSwing(r.utf());
                         break;
                     }
                     case Protocol.CHAT: {
@@ -264,9 +271,16 @@ public class NetClient {
                 .utf(message).toArray());
     }
 
-    public void sendPlayerPos(float x, float y, float z, float yawDeg, float pitchDeg, float health) {
+    public void sendPlayerPos(float x, float y, float z, float yawDeg, float pitchDeg, float health,
+                              int poseFlags) {
         send(new Protocol.PayloadWriter().id(Protocol.PLAYER_POS)
-                .f32(x).f32(y).f32(z).f32(yawDeg).f32(pitchDeg).f32(health).toArray());
+                .f32(x).f32(y).f32(z).f32(yawDeg).f32(pitchDeg).f32(health)
+                .u8(poseFlags).toArray());
+    }
+
+    /** Interact (attack/use) arm swing — relayed to other players. */
+    public void sendSwing() {
+        send(new Protocol.PayloadWriter().id(Protocol.PLAYER_SWING).toArray());
     }
 
     private void send(byte[] frame) {

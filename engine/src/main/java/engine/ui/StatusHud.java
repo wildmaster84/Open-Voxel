@@ -47,7 +47,7 @@ public final class StatusHud {
         float gap = 3f;
         float total = 10 * size + 9 * gap;
         float x0 = (w - total) / 2f;
-        float y = h - 40f;
+        float y = h - 58f; // clear of the chat input box (bottom 28px)
 
         for (int i = 0; i < 10; i++) {
             float x = x0 + i * (size + gap);

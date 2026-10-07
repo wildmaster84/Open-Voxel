@@ -21,9 +21,16 @@ import java.io.IOException;
  * S→C  KICK         0x07  utf reason
  */
 public final class Protocol {
+    // v5: PLAYER_POS/PLAYER_STATE carry a trailing u8 pose-flags byte
+    //     (bit0 crouch, bit1 sprint, bit2 airborne); PLAYER_SWING added.
     // v3: block-state property bits are collision-free (BlockState v2 layout).
     // v2: CHUNK payload is palette + bit-packed (ChunkCodec) instead of raw u32s.
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
+
+    // Pose flag bits (PLAYER_POS / PLAYER_STATE trailing u8).
+    public static final int POSE_CROUCH   = 1;
+    public static final int POSE_SPRINT   = 2;
+    public static final int POSE_AIRBORNE = 4;
 
     public static final int HELLO = 0x01;
     public static final int HELLO_ACK = 0x02;
@@ -37,10 +44,11 @@ public final class Protocol {
     public static final int PONG = 0x09;
     public static final int PLAYER_JOIN = 0x0A; // utf uuid, utf username
     public static final int PLAYER_LEAVE = 0x0B; // utf uuid
-    public static final int PLAYER_STATE = 0x0C; // utf uuid, f32 x,y,z, yaw, pitch
+    public static final int PLAYER_STATE = 0x0C; // utf uuid, f32 x,y,z, yaw, pitch, u8 flags
     public static final int CHAT = 0x0D;         // C→S: utf message | S→C: utf sender, utf message
     public static final int ENTITY_SPAWN = 0x0E;  // S→C: i32 id, u8 type, f32 x,y,z, [type-specific]
     public static final int ENTITY_REMOVE = 0x0F; // S→C: i32 id
+    public static final int PLAYER_SWING = 0x10;  // C→S: (empty) | S→C: utf uuid — interact arm swing
 
     public static final int MAX_FRAME = 8 * 1024 * 1024; // 8MB sanity cap
 

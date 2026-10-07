@@ -74,7 +74,8 @@ public final class AppearanceLoader {
                     Texture tex = skinTex != null ? skinTex
                             : (texturePath != null ? new Texture(texturePath) : null);
                     remote.renderer.setModel(fLoaded != null ? fLoaded.data
-                            : engine.character.PlayerModel.createDefault(), tex);
+                            : engine.character.PlayerModel.createDefault(), tex,
+                            fLoaded != null ? fLoaded.animations : null);
                     remote.appearanceLoaded = true;
                 } else if (fLoaded != null) {
                     // Custom model: uploaded skin wins over the model's
@@ -82,7 +83,8 @@ public final class AppearanceLoader {
                     // to embedded, else the model's own default.
                     Texture tex = skinTex != null ? skinTex
                             : (texturePath != null ? new Texture(texturePath) : null);
-                    localRenderer.getPlayerRenderer().setModel(fLoaded.data, tex);
+                    localRenderer.getPlayerRenderer().setModel(fLoaded.data, tex,
+                            fLoaded.animations);
                     System.out.println("[appearance] custom model applied");
                 } else if (fSkin != null) {
                     // Skin only: default model with the uploaded skin.

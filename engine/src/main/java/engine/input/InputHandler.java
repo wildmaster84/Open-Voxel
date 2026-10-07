@@ -159,6 +159,13 @@ public class InputHandler {
 
     public Hit getHoverHit() { return hoverHit; }
 
+    /** Local arm swing + network relay hook for left/right clicks. */
+    private void swingInteract() {
+        engine.rendering.Renderer r = voxelEngine.getRenderer();
+        if (r != null) r.getPlayerRenderer().triggerSwing();
+        voxelEngine.fireInteract();
+    }
+
     public Hit pickBlockFromCamera() {
         Vector3f eye = new Vector3f(camera.getPosition()).add(0f, EYE_HEIGHT, 0f);
 
@@ -488,6 +495,8 @@ public class InputHandler {
                 leftWasDown = leftDown;
                 return;
             }
+            // Interact arm swing: every in-world click, hit or miss (MC feel).
+            swingInteract();
             Hit hit = pickBlockFromCamera();
             if (hit != null) {
                 voxelEngine.getEventManager().fire(new ClickEvent(ClickType.LEFT, hit.x, hit.y, hit.z));
@@ -512,6 +521,7 @@ public class InputHandler {
                 rightWasDown = rightDown;
                 return;
             }
+            swingInteract();
             Hit hit = pickBlockFromCamera();
             if (hit != null) {
                 // Fire for ANY hit — the handler decides: doors toggle on the
@@ -567,6 +577,10 @@ public class InputHandler {
     public boolean isJumpPressed() {
         if (paused) return false;
         return GLFW.glfwGetKey(window, GLFW.GLFW_KEY_SPACE) == GLFW.GLFW_PRESS;
+    }
+
+    public boolean isSprintPressed() {
+        return sprintPressed;
     }
 
     public boolean isCrouchPressed() {

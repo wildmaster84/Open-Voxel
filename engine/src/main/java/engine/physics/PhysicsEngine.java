@@ -59,6 +59,9 @@ public class PhysicsEngine {
         return isOnGround && !jumpedThisTick && velocityY <= 1e-4f;
     }
 
+    /** True while the player rests on a solid surface (animation airborne flag). */
+    public boolean isOnGround() { return isOnGround; }
+
     // ------------------------------------------------------------------
     // Vertical: gravity / swimming + Y sweep. Called once per game tick.
     // ------------------------------------------------------------------

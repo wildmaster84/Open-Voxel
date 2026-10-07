@@ -28,7 +28,7 @@ public class ChatScreen extends Screen {
     protected void build(float w, float h) {
         float fieldH = 22f;
         float margin = 6f;
-        field = add(new TextField(margin, h - fieldH - 46f, w - margin * 2f, fieldH, ""));
+        field = add(new TextField(margin, h - fieldH - 6f, w - margin * 2f, fieldH, ""));
         field.setFocused(true);
         field.maxLength(256);
     }

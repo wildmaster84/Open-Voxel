@@ -17,6 +17,7 @@ final class ModelBuilder {
     private final List<Float> verts = new ArrayList<>();
     private final List<ModelData.Part> parts = new ArrayList<>();
     private String partName = "";
+    private String partUuid;
     private float pivotX, pivotY, pivotZ;
     private int partStart;
     private boolean partOpen = false;
@@ -26,17 +27,23 @@ final class ModelBuilder {
     }
 
     void beginPart(String name, float px, float py, float pz) {
+        beginPart(name, null, px, py, pz);
+    }
+
+    /** Custom models pass the BlockBench group uuid for animation binding. */
+    void beginPart(String name, String uuid, float px, float py, float pz) {
         closePart();
         this.partName = name;
+        this.partUuid = uuid;
         this.pivotX = px; this.pivotY = py; this.pivotZ = pz;
-        this.partStart = verts.size() / 5;
+        this.partStart = verts.size() / 6;
         this.partOpen = true;
     }
 
     private void closePart() {
         if (!partOpen) return;
-        parts.add(new ModelData.Part(ModelData.normalizeName(partName),
-                pivotX, pivotY, pivotZ, partStart, verts.size() / 5 - partStart));
+        parts.add(new ModelData.Part(ModelData.normalizeName(partName), partUuid,
+                pivotX, pivotY, pivotZ, partStart, verts.size() / 6 - partStart));
         partOpen = false;
     }
 
@@ -67,14 +74,50 @@ final class ModelBuilder {
 
     ModelData build() {
         closePart();
+        normalizeLimbNames(parts);
         float[] v = new float[verts.size()];
         for (int i = 0; i < v.length; i++) v[i] = verts.get(i);
         return new ModelData(v, parts, texW, texH);
     }
 
-    /** One face as two triangles. axis 0 = y const, 1 = z const, 2 = x const. */
+    /** BlockBench/MC bipeds are authored in an x-mirrored space (anatomical
+     *  "left" at +x) that MC itself cancels with a GL mirror. We render
+     *  unmirrored (front = -z, so anatomical left is -x), which left part
+     *  names contradicting their side — the source of every "wrong arm" /
+     *  inverted-pose bug. When a limb pair's pivots contradict their names,
+     *  swap the names so animation code can target real anatomy. Geometry,
+     *  UVs, and animation uuid bindings are untouched — only the label moves. */
+    private static void normalizeLimbNames(List<ModelData.Part> parts) {
+        swapIfMirrored(parts, "arm_l", "arm_r");
+        swapIfMirrored(parts, "leg_l", "leg_r");
+    }
+
+    private static void swapIfMirrored(List<ModelData.Part> parts, String left, String right) {
+        int li = -1, ri = -1;
+        for (int i = 0; i < parts.size(); i++) {
+            if (parts.get(i).name.equals(left)) li = i;
+            else if (parts.get(i).name.equals(right)) ri = i;
+        }
+        if (li < 0 || ri < 0) return;
+        ModelData.Part l = parts.get(li), r = parts.get(ri);
+        // Anatomical left sits at -x. Already-correct or degenerate pairs
+        // (either pivot exactly 0) stay untouched.
+        if (l.px < 0 && r.px > 0) return;
+        if (!(l.px > 0 && r.px < 0)) return;
+        parts.set(li, new ModelData.Part(right, l.uuid, l.px, l.py, l.pz, l.startVertex, l.vertexCount));
+        parts.set(ri, new ModelData.Part(left, r.uuid, r.px, r.py, r.pz, r.startVertex, r.vertexCount));
+    }
+
+    /** One face as two triangles. axis 0 = y const, 1 = z const, 2 = x const.
+     *  shade follows ChunkMesher.FACE_SHADE (MC directional values). */
     private void face(float x0, float y0, float z0, float x1, float y1, float z1,
                       float u, float vv, float w, float h, int axis) {
+        float shade;
+        switch (axis) {
+            case 0:  shade = (y0 > y1) ? 1.0f : 0.5f; break; // top / bottom
+            case 1:  shade = (z0 < z1) ? 0.6f : 0.6f; break; // front/back N-S
+            default: shade = 0.8f; break;                    // sides E-W
+        }
         // STB flips vertically on load: GL v for image row r (top=0) is
         // (texH - r) / texH.
         float u0 = u / texW, u1 = (u + w) / texW;
@@ -95,15 +138,16 @@ final class ModelBuilder {
                 break;
         }
         // c[0]=bottom-left, c[1]=bottom-right, c[2]=top-right, c[3]=top-left
-        vert(c[3], u0, v0);
-        vert(c[0], u0, v1);
-        vert(c[1], u1, v1);
-        vert(c[3], u0, v0);
-        vert(c[1], u1, v1);
-        vert(c[2], u1, v0);
+        vert(c[3], u0, v0, shade);
+        vert(c[0], u0, v1, shade);
+        vert(c[1], u1, v1, shade);
+        vert(c[3], u0, v0, shade);
+        vert(c[1], u1, v1, shade);
+        vert(c[2], u1, v0, shade);
     }
 
-    private void vert(float[] p, float u, float vv) {
+    private void vert(float[] p, float u, float vv, float shade) {
         verts.add(p[0]); verts.add(p[1]); verts.add(p[2]); verts.add(u); verts.add(vv);
+        verts.add(shade);
     }
 }

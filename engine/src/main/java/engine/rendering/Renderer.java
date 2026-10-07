@@ -85,6 +85,9 @@ public class Renderer {
     }
     private java.util.function.BiConsumer<org.joml.Matrix4f, org.joml.Matrix4f> extraRenderHook;
     private float walkPhase = 0f, walkAmount = 0f, lastWalkPX = 0f, lastWalkPZ = 0f;
+    /** Local player body pose (PlayerRenderer.POSE_*), set per tick by VoxelEngine. */
+    private volatile int localPose = engine.character.PlayerRenderer.POSE_NORMAL;
+    public void setLocalPose(int pose) { this.localPose = pose; }
     private boolean walkInit = false;
     // Head tracks the camera within a margin; the body only catches up when
     // the margin is exceeded or the player is walking (MC-style yaw split).
@@ -485,7 +488,7 @@ public class Renderer {
         // F5: render own body in third person (debug player model).
         if (camera.isThirdPerson()) {
             playerRenderer.render(camera.getPosition(), playerBodyYaw, playerHeadYaw, camera.getPitch(),
-                    walkPhase, walkAmount, projection, view);
+                    walkPhase, walkAmount, localPose, projection, view);
         }
         // Remote players (game client hooks this in on world join).
         if (extraRenderHook != null) extraRenderHook.accept(projection, view);
