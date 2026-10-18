@@ -1,0 +1,16 @@
+[
+  {
+    "name": "book",
+    "texture": "textures/items/book.png",
+    "maxStack": 16,
+    "tags": ["book"],
+    "behavior": { "type": "none" }
+  },
+  {
+    "name": "potion",
+    "texture": "textures/items/potion.png",
+    "maxStack": 16,
+    "tags": ["potion"],
+    "behavior": { "type": "none" }
+  }
+]

@@ -1,5 +1,5 @@
-import engine.character.CustomModel;
-import engine.character.ModelData;
+import net.openvoxel.engine.character.CustomModel;
+import net.openvoxel.engine.character.ModelData;
 import java.nio.file.Files;
 import java.nio.file.Path;
 

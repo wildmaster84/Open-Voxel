@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+
+	<parent>
+		<groupId>net.openvoxel</groupId>
+		<artifactId>openvoxel-parent</artifactId>
+		<version>0.0.8-Debug</version>
+	</parent>
+
+	<artifactId>openvoxel-builder</artifactId>
+	<name>OpenVoxel UI Builder</name>
+	<description>Visual UI designer for the engine's Screen/Widget system.
+		Renders the real widgets (pure engine app) and exports Java Screen
+		subclasses.</description>
+
+	<dependencies>
+		<dependency>
+			<groupId>net.openvoxel</groupId>
+			<artifactId>openvoxel-engine</artifactId>
+			<version>${project.version}</version>
+		</dependency>
+		<!-- Builder-internal only: project files (.uibuild.json). The exported
+		     Java code has NO runtime dependency on this. -->
+		<dependency>
+			<groupId>org.json</groupId>
+			<artifactId>json</artifactId>
+			<version>20240303</version>
+		</dependency>
+	</dependencies>
+
+	<build>
+		<plugins>
+			<plugin>
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>exec-maven-plugin</artifactId>
+				<version>3.5.0</version>
+				<configuration>
+					<mainClass>net.openvoxel.builder.BuilderMain</mainClass>
+				</configuration>
+			</plugin>
+		</plugins>
+	</build>
+</project>

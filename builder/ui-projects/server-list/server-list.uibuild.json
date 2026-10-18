@@ -1,0 +1,397 @@
+{
+  "gridSize": 4,
+  "designH": 480,
+  "backdrop": "",
+  "designW": 854,
+  "name": "server-list",
+  "widgets": [
+    {
+      "visible": true,
+      "children": [
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true,
+              "w": 86.8,
+              "anchor": "tl",
+              "x": 6.2,
+              "h": 18,
+              "y": 22.5,
+              "id": "nameLabel1",
+              "type": "label",
+              "props": {
+                "textScale": ".8",
+                "text": "OpenVoxel Server",
+                "color": "TEXT",
+                "center": "false"
+              }
+            },
+            {
+              "visible": true,
+              "w": 99.2,
+              "anchor": "tl",
+              "x": 6.2,
+              "h": 18,
+              "y": 42.5,
+              "id": "addrLabel1",
+              "type": "label",
+              "props": {
+                "textScale": "1",
+                "text": "play.open-voxel.net",
+                "color": "TEXT_DIM",
+                "align": "left",
+                "center": "false"
+              }
+            },
+            {
+              "visible": true,
+              "w": 65,
+              "anchor": "tl",
+              "x": 275,
+              "h": 18,
+              "y": 43.5,
+              "id": "playersLabel1",
+              "type": "label",
+              "props": {
+                "textScale": "0.8",
+                "text": "12/10000",
+                "color": "GREEN",
+                "align": "right",
+                "center": "false"
+              }
+            },
+            {
+              "visible": true,
+              "w": 14.88,
+              "anchor": "tl",
+              "x": 315,
+              "h": 15,
+              "y": 4,
+              "id": "ping1",
+              "type": "pingbars",
+              "props": {
+                "color": "GREEN",
+                "level": "5"
+              }
+            }
+          ],
+          "w": 310,
+          "anchor": "tl",
+          "x": 0,
+          "h": 56,
+          "y": 0,
+          "id": "row1",
+          "type": "panel",
+          "props": {
+            "border": "BORDER",
+            "bg": "PANEL",
+            "borderWidth": "1.2"
+          }
+        },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true,
+              "w": 86.8,
+              "anchor": "tl",
+              "x": 6.2,
+              "h": 18,
+              "y": 22.5,
+              "id": "nameLabel2",
+              "type": "label",
+              "props": {
+                "textScale": ".8",
+                "text": "Community Server",
+                "color": "TEXT",
+                "center": "false"
+              }
+            },
+            {
+              "visible": true,
+              "w": 99.2,
+              "anchor": "tl",
+              "x": 6.2,
+              "h": 18,
+              "y": 42.5,
+              "id": "addrLabel2",
+              "type": "label",
+              "props": {
+                "textScale": "1",
+                "text": "mc.example.org:25565",
+                "color": "TEXT_DIM",
+                "center": "false"
+              }
+            },
+            {
+              "visible": true,
+              "w": 65,
+              "anchor": "tl",
+              "x": 275,
+              "h": 18,
+              "y": 43.5,
+              "id": "playersLabel2",
+              "type": "label",
+              "props": {
+                "textScale": "0.8",
+                "text": "Offline",
+                "color": "TEXT_DIM",
+                "align": "right",
+                "center": "false"
+              }
+            },
+            {
+              "visible": true,
+              "w": 14.88,
+              "anchor": "tl",
+              "x": 315,
+              "h": 15,
+              "y": 4,
+              "id": "ping2",
+              "type": "pingbars",
+              "props": {
+                "color": "red",
+                "level": "0"
+              }
+            }
+          ],
+          "w": 310,
+          "anchor": "tl",
+          "x": 0,
+          "h": 56,
+          "y": 0,
+          "id": "row2",
+          "type": "panel",
+          "props": {
+            "border": "BORDER",
+            "bg": "PANEL",
+            "borderWidth": "1.2"
+          }
+        },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true,
+              "w": 86.8,
+              "anchor": "tl",
+              "x": 6.2,
+              "h": 18,
+              "y": 22.5,
+              "id": "nameLabel3",
+              "type": "label",
+              "props": {
+                "textScale": "0.8",
+                "text": "Test World",
+                "color": "TEXT",
+                "align": "left",
+                "center": "false"
+              }
+            },
+            {
+              "visible": true,
+              "w": 99.2,
+              "anchor": "tl",
+              "x": 6.2,
+              "h": 18,
+              "y": 42.5,
+              "id": "addrLabel3",
+              "type": "label",
+              "props": {
+                "textScale": "1",
+                "text": "localhost",
+                "color": "TEXT_DIM",
+                "align": "left",
+                "center": "false"
+              }
+            },
+            {
+              "visible": true,
+              "w": 65,
+              "anchor": "tl",
+              "x": 275,
+              "h": 18,
+              "y": 43.5,
+              "id": "playersLabel3",
+              "type": "label",
+              "props": {
+                "textScale": "0.8",
+                "text": "0/20",
+                "color": "GREEN",
+                "align": "right",
+                "center": "false"
+              }
+            },
+            {
+              "visible": true,
+              "w": 14.88,
+              "anchor": "tl",
+              "x": 315,
+              "h": 15,
+              "y": 8,
+              "id": "ping3",
+              "type": "pingbars",
+              "props": {
+                "color": "#E6CC33",
+                "level": "3"
+              }
+            }
+          ],
+          "w": 310,
+          "anchor": "tl",
+          "x": 0,
+          "h": 56,
+          "y": 0,
+          "id": "row3",
+          "type": "panel",
+          "props": {
+            "border": "BORDER",
+            "bg": "PANEL",
+            "borderWidth": "1.2"
+          }
+        }
+      ],
+      "w": 344,
+      "anchor": "tl",
+      "x": 256,
+      "h": 344,
+      "y": 24,
+      "id": "serverList",
+      "type": "scrollbox",
+      "props": {"spacing": "6"}
+    },
+    {
+      "visible": true,
+      "children": [
+        {
+          "visible": true,
+          "w": 36,
+          "anchor": "tl",
+          "x": 178,
+          "h": 36,
+          "y": 382,
+          "id": "addBtn",
+          "type": "button",
+          "props": {
+            "hover": "HOVER",
+            "action": "",
+            "textScale": "1",
+            "text": "+",
+            "bg": "PANEL"
+          }
+        },
+        {
+          "visible": true,
+          "w": 90,
+          "anchor": "tl",
+          "x": 224,
+          "h": 36,
+          "y": 382,
+          "id": "deleteBtn",
+          "type": "button",
+          "props": {
+            "hover": "HOVER",
+            "action": "",
+            "textScale": "1",
+            "text": "Delete",
+            "bg": "PANEL"
+          }
+        },
+        {
+          "visible": true,
+          "w": 90,
+          "anchor": "tl",
+          "x": 324,
+          "h": 36,
+          "y": 382,
+          "id": "joinBtn",
+          "type": "button",
+          "props": {
+            "hover": "HOVER",
+            "action": "",
+            "textScale": "1",
+            "text": "Join",
+            "bg": "PANEL"
+          }
+        },
+        {
+          "visible": true,
+          "w": 140,
+          "anchor": "tl",
+          "x": 538,
+          "h": 36,
+          "y": 382,
+          "id": "backBtn",
+          "type": "button",
+          "props": {
+            "hover": "HOVER",
+            "action": "",
+            "textScale": "1",
+            "text": "Back",
+            "bg": "PANEL"
+          }
+        },
+        {
+          "visible": true,
+          "w": 300,
+          "anchor": "tl",
+          "x": 177,
+          "h": 34,
+          "y": 434,
+          "id": "ipField",
+          "type": "textfield",
+          "props": {
+            "maxLength": "64",
+            "placeholder": "IP address",
+            "text": ""
+          }
+        },
+        {
+          "visible": true,
+          "w": 90,
+          "anchor": "tl",
+          "x": 488,
+          "h": 34,
+          "y": 432,
+          "id": "portField",
+          "type": "textfield",
+          "props": {
+            "maxLength": "5",
+            "placeholder": "Port",
+            "text": "25565"
+          }
+        },
+        {
+          "visible": true,
+          "w": 90,
+          "anchor": "tl",
+          "x": 588,
+          "h": 34,
+          "y": 432,
+          "id": "connectBtn",
+          "type": "button",
+          "props": {
+            "hover": "HOVER",
+            "action": "",
+            "textScale": "1",
+            "text": "Connect",
+            "bg": "PANEL"
+          }
+        }
+      ],
+      "w": 520,
+      "anchor": "tl",
+      "x": 167,
+      "h": 104,
+      "y": 372,
+      "id": "bottomBar",
+      "type": "panel",
+      "props": {
+        "border": "BORDER",
+        "bg": "#00000000",
+        "borderWidth": "0"
+      }
+    }
+  ]
+}

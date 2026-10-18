@@ -1,0 +1,124 @@
+{
+  "gridSize": 4,
+  "designH": 480,
+  "backdrop": "backdrop.png",
+  "designW": 854,
+  "name": "untitled",
+  "widgets": [{
+    "visible": true,
+    "children": [
+      {
+        "visible": true,
+        "w": 152,
+        "anchor": "c",
+        "x": 351,
+        "h": 63.65,
+        "y": 120,
+        "id": "image1",
+        "type": "image",
+        "props": {"src": "logo.png"}
+      },
+      {
+        "visible": true,
+        "children": [
+          {
+            "visible": true,
+            "w": 150,
+            "anchor": "tl",
+            "x": 0,
+            "h": 26,
+            "y": 0,
+            "id": "button1",
+            "type": "button",
+            "props": {
+              "hover": "HOVER",
+              "action": "",
+              "textScale": "0.8",
+              "text": "Resume",
+              "bg": "PANEL"
+            }
+          },
+          {
+            "visible": true,
+            "w": 40,
+            "anchor": "tl",
+            "x": 0,
+            "h": 40,
+            "y": 0,
+            "id": "spacer1",
+            "type": "spacer",
+            "slotWeight": 1,
+            "props": {}
+          },
+          {
+            "visible": true,
+            "w": 200,
+            "anchor": "tl",
+            "x": 0,
+            "h": 26,
+            "y": 0,
+            "id": "button2",
+            "type": "button",
+            "props": {
+              "hover": "HOVER",
+              "action": "",
+              "textScale": "0.8",
+              "text": "Main Menu",
+              "bg": "PANEL"
+            }
+          },
+          {
+            "visible": true,
+            "w": 40,
+            "anchor": "tl",
+            "x": 0,
+            "h": 40,
+            "y": 0,
+            "id": "spacer2",
+            "type": "spacer",
+            "slotWeight": 1,
+            "slotPad": 30,
+            "props": {}
+          },
+          {
+            "visible": true,
+            "w": 200,
+            "anchor": "tl",
+            "x": 0,
+            "h": 26,
+            "y": 0,
+            "id": "button3",
+            "type": "button",
+            "props": {
+              "hover": "HOVER",
+              "action": "",
+              "textScale": "0.8",
+              "text": "Exit",
+              "bg": "PANEL"
+            }
+          }
+        ],
+        "w": 168,
+        "anchor": "c",
+        "x": 343,
+        "h": 156,
+        "y": 192,
+        "id": "vbox1",
+        "type": "vbox",
+        "props": {}
+      }
+    ],
+    "w": 232,
+    "anchor": "c",
+    "x": 311,
+    "h": 248,
+    "y": 116,
+    "id": "panel1",
+    "type": "panel",
+    "props": {
+      "border": "BORDER",
+      "bg": "PANEL",
+      "borderWidth": "2"
+    }
+  }]
+}

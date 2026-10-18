@@ -1,0 +1,288 @@
+package net.openvoxel.client;
+
+import net.openvoxel.client.net.ClientInventory;
+import net.openvoxel.client.net.NetClient;
+import net.openvoxel.engine.VoxelEngine;
+import net.openvoxel.engine.entity.PlayerEntity;
+import net.openvoxel.engine.item.ItemStack;
+import net.openvoxel.engine.net.Protocol;
+import net.openvoxel.engine.ui.GLUIRenderer;
+import net.openvoxel.engine.ui.UIManager;
+import net.openvoxel.engine.ui.widgets.ItemSlot;
+import net.openvoxel.engine.ui.widgets.Screen;
+import org.lwjgl.glfw.GLFW;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Phase 6: binds the {@code slotId} design-time metadata on {@link ItemSlot}s
+ * to the live inventories (local player + the open container window).
+ *
+ * Address grammar (a plain string set in the builder / exported code):
+ *   "player:N"     storage slot N of the local player (wire slot N while no
+ *                  window is open; containerSize+N inside a container window)
+ *   "container:N"  slot N of the open container window (wire slot N; unbound
+ *                  -- inert -- while no window is open)
+ *   "main_hand" / "off_hand"  the player's hand stacks (reserved wire ids)
+ * Slots with no slotId stay fully manual (the binder never touches them).
+ *
+ * A bound screen only needs two things: attach() in the constructor and
+ * detach() from onClose(); everything else (content refresh, click routing,
+ * cursor-stack rendering, container open/close) is driven from here:
+ *  - ClientMain.install(this binder) on join, uninstall() on disconnect;
+ *  - frame() from the engine frame hook every frame: re-pulls stacks into
+ *    bound slots (cheap; also re-discovers widgets after a screen rebuild)
+ *    and draws the cursor stack under the mouse.
+ * No client-side prediction: clicks only send SLOT_CLICK; the server's
+ * INVENTORY_SYNC echo is what changes the visuals (ClientInventory).
+ */
+public final class InventoryBinder {
+
+    // ------------------------------------------------------------------
+    // Pure mapping (unit-testable, no GL / engine state)
+    // ------------------------------------------------------------------
+
+    /** slotId -> wire slot index for the CURRENT window state, or -1 when
+     *  the address cannot be served right now (bad grammar, no window open,
+     *  container index past the mirrored window). Hand ids pass through as
+     *  the reserved wire constants. */
+    public static int wireSlot(String slotId, int openWindowId, int containerSize) {
+        if (slotId == null) return -1;
+        String s = slotId.trim();
+        if (s.equals("main_hand")) return Protocol.SLOT_MAIN_HAND;
+        if (s.equals("off_hand")) return Protocol.SLOT_OFF_HAND;
+        if (s.startsWith("player:")) {
+            int n = parseIndex(s.substring(7));
+            if (n < 0) return -1;
+            return openWindowId == 0 ? n : containerSize + n;
+        }
+        if (s.startsWith("container:")) {
+            int n = parseIndex(s.substring(10));
+            if (n < 0) return -1;
+            if (openWindowId == 0) return -1;      // no window: nothing to click
+            return n < containerSize ? n : -1;      // past the mirror: invalid
+        }
+        return -1;
+    }
+
+    /** Small strict non-negative int parse (no exceptions as control flow,
+     *  capped length so it cannot overflow). */
+    private static int parseIndex(String s) {
+        if (s.isEmpty() || s.length() > 5) return -1;
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            n = n * 10 + (c - '0');
+        }
+        return n;
+    }
+
+    // ------------------------------------------------------------------
+    // Static registry / net wiring
+    // ------------------------------------------------------------------
+
+    private static final List<InventoryBinder> ACTIVE = new ArrayList<>();
+    private static NetClient boundNet;
+    private static ContainerScreen containerScreen;
+
+    /** Installs the single ClientInventory listener. Call on every join:
+     *  the NetClient (and its ClientInventory) is recreated per session. */
+    public static void install(NetClient net) {
+        boundNet = net;
+        if (net == null) return;
+        net.getClientInventory().setListener(new ClientInventory.Listener() {
+            @Override public void onInventoryChanged() {
+                refreshAll();
+            }
+            @Override public void onContainerOpened(int windowId, String title, int size) {
+                openContainerScreen(windowId, title, size);
+            }
+            @Override public void onContainerClosed(int windowId) {
+                popContainerScreen();
+            }
+        });
+    }
+
+    /** Called on disconnect so clicks/cursor reads no longer see a dead session. */
+    public static void uninstall() {
+        boundNet = null;
+    }
+
+    private static ClientInventory inv() {
+        return boundNet != null ? boundNet.getClientInventory() : null;
+    }
+
+    // ------------------------------------------------------------------
+    // Per-screen binding
+    // ------------------------------------------------------------------
+
+    private final Screen screen;
+
+    private InventoryBinder(Screen screen) {
+        this.screen = screen;
+    }
+
+    /** Attach to a screen; from then on its slotId'd ItemSlots are live.
+     *  The screen MUST call detach() from onClose(). */
+    public static InventoryBinder attach(Screen screen) {
+        InventoryBinder b = new InventoryBinder(screen);
+        ACTIVE.add(b);
+        return b;
+    }
+
+    public void detach() {
+        ACTIVE.remove(this);
+    }
+
+    private static void refreshAll() {
+        for (int i = 0; i < ACTIVE.size(); i++) ACTIVE.get(i).refresh();
+    }
+
+    /** Re-scan the screen (screens rebuild their widgets on resize) and pull
+     *  the live stacks into every bound slot. Runs every frame while open. */
+    private void refresh() {
+        ClientInventory inv = inv();
+        VoxelEngine eng = VoxelEngine.getEngine();
+        PlayerEntity me = eng != null ? eng.getLocalPlayer() : null;
+        for (ItemSlot slot : screen.widgetsOf(ItemSlot.class)) {
+            String id = slot.slotId();
+            if (id == null) continue; // manual slot: never touched
+            slot.clickHandler(this::onSlotClick);
+            slot.stack(stackFor(id, me, inv));
+        }
+    }
+
+    private void onSlotClick(ItemSlot slot, int button) {
+        ClientInventory inv = inv();
+        if (inv == null) return;
+        int wire = wireSlot(slot.slotId(), inv.openWindowId(), inv.openContainerSize());
+        if (wire < 0) return;
+        int action;
+        if (isShiftDown()) {
+            action = Protocol.CLICK_SHIFT;
+        } else if (button == 0) {
+            action = Protocol.CLICK_LEFT;
+        } else if (button == 1) {
+            action = Protocol.CLICK_RIGHT;
+        } else {
+            return;
+        }
+        NetClient n = boundNet;
+        if (n != null && n.isRunning()) {
+            n.sendSlotClick(inv.openWindowId(), wire, action);
+        }
+    }
+
+    /** slotId -> live stack right now (null = render the slot empty). The
+     *  player half reads the local player entity (always current); the
+     *  container half reads the server mirror. */
+    private static ItemStack stackFor(String slotId, PlayerEntity me, ClientInventory inv) {
+        String s = slotId.trim();
+        if (s.equals("main_hand")) return me != null ? me.mainHand() : null;
+        if (s.equals("off_hand")) return me != null ? me.offHand() : null;
+        if (s.startsWith("player:")) {
+            int n = parseIndex(s.substring(7));
+            if (n < 0 || me == null || n >= me.inventory().size()) return null;
+            return me.inventory().get(n);
+        }
+        if (s.startsWith("container:")) {
+            int n = parseIndex(s.substring(10));
+            if (n < 0 || inv == null) return null;
+            return inv.containerSlot(n);
+        }
+        return null;
+    }
+
+    private static boolean isShiftDown() {
+        long win = UIManager.get().getWindow();
+        if (win == 0) return false;
+        return GLFW.glfwGetKey(win, GLFW.GLFW_KEY_LEFT_SHIFT) == GLFW.GLFW_PRESS
+            || GLFW.glfwGetKey(win, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
+    }
+
+    // ------------------------------------------------------------------
+    // Frame hook: refresh + cursor stack
+    // ------------------------------------------------------------------
+
+    /** Called every frame from ClientMain's frame hook (render thread,
+     *  after the UI pass): keeps bound slots current and draws the stack
+     *  held on the cursor. */
+    public static void frame() {
+        if (!ACTIVE.isEmpty()) refreshAll();
+        renderCursorStack();
+    }
+
+    private static void renderCursorStack() {
+        if (ACTIVE.isEmpty()) return; // only while a bound screen is open
+        ClientInventory inv = inv();
+        if (inv == null) return;
+        ItemStack cursor = inv.cursorStack();
+        if (cursor == null) return;
+        long win = UIManager.get().getWindow();
+        if (win == 0) return;
+        int[] w = new int[1], h = new int[1];
+        GLFW.glfwGetFramebufferSize(win, w, h);
+        double[] mx = new double[1], my = new double[1];
+        GLFW.glfwGetCursorPos(win, mx, my);
+        float cx = (float) mx[0], cy = (float) my[0];
+        GLUIRenderer.setup2DRendering(w[0], h[0]);
+        float size = 32f;
+        ItemSlot.drawStackIcon(cursor, cx, cy, size);
+        if (cursor.count() > 1) {
+            String s = String.valueOf(cursor.count());
+            float scale = 0.7f;
+            float tw = GLUIRenderer.getTextWidth(s) * scale;
+            float th = GLUIRenderer.getFontHeight() * scale;
+            float tx = cx + size / 2f - tw - 2;
+            float ty = cy + size / 2f - th;
+            GLUIRenderer.drawText(s, tx + 1, ty + 1, scale, 0f, 0f, 0f, 0.9f);
+            GLUIRenderer.drawText(s, tx, ty, scale, 1f, 1f, 1f, 1f);
+        }
+        GLUIRenderer.restore3DRendering();
+    }
+
+    // ------------------------------------------------------------------
+    // Container window screens (default runtime UI; a builder export can
+    // replace createContainerScreen later)
+    // ------------------------------------------------------------------
+
+    private static void openContainerScreen(int windowId, String title, int size) {
+        VoxelEngine eng = VoxelEngine.getEngine();
+        if (eng == null || eng.getCamera() == null) return; // between worlds
+        if (containerScreen != null) {
+            // server replaced the window without closing; drop the old screen
+            // (its onClose sees a different windowId and does not send close)
+            ContainerScreen old = containerScreen;
+            containerScreen = null;
+            old.close();
+        }
+        containerScreen = new ContainerScreen(eng.getCamera(), windowId, title, size);
+        UIManager.get().openGUI(containerScreen);
+    }
+
+    private static void popContainerScreen() {
+        ContainerScreen cs = containerScreen;
+        containerScreen = null;
+        // pops the GUI; its onClose sees windowId already 0 -> no resend
+        if (cs != null) cs.close();
+    }
+
+    /** Called from ContainerScreen.onClose for any close path (ESC, server
+     *  close, disconnect sweep) so the static reference never leaks. */
+    static void containerScreenClosed(ContainerScreen screen) {
+        if (containerScreen == screen) containerScreen = null;
+    }
+
+    /** User-initiated close: tell the server to close the window, but only
+     *  if that exact window is still the one mirrored as open (server-initiated
+     *  closes and window replacement must not send anything). */
+    static void closeWindowIfOpen(int windowId) {
+        NetClient n = boundNet;
+        if (n == null || !n.isRunning()) return;
+        if (n.getClientInventory().openWindowId() == windowId) {
+            n.sendContainerClose(windowId);
+        }
+    }
+}
