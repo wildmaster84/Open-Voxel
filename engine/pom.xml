@@ -5,9 +5,9 @@
 
     <modelVersion>4.0.0</modelVersion>
     <parent>
-        <groupId>io.openvoxel</groupId>
+        <groupId>net.openvoxel</groupId>
         <artifactId>openvoxel-parent</artifactId>
-        <version>0.0.8-Alpha</version>
+        <version>0.0.8-Debug</version>
     </parent>
 
     <artifactId>openvoxel-engine</artifactId>
@@ -91,5 +91,21 @@
                 </configuration>
             </plugin>
         </plugins>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <!-- Structure JSONs live at the repo root for the tree-gen tooling;
+                 they ship inside the jar so the game never depends on the
+                 launch directory. A structures/ dir next to the launch dir
+                 still overrides these (StructureRegistry dev reload). -->
+            <resource>
+                <directory>${project.basedir}/../structures</directory>
+                <targetPath>structures</targetPath>
+                <includes>
+                    <include>*.json</include>
+                </includes>
+            </resource>
+        </resources>
     </build>
 </project>

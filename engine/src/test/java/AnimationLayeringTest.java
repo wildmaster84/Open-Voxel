@@ -1,6 +1,6 @@
-import engine.character.CustomModel;
-import engine.character.ModelAnimation;
-import engine.character.PlayerRenderer;
+import net.openvoxel.engine.character.CustomModel;
+import net.openvoxel.engine.character.ModelAnimation;
+import net.openvoxel.engine.character.PlayerRenderer;
 
 import java.lang.reflect.Field;
 import java.util.List;

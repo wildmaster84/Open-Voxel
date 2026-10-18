@@ -4,9 +4,9 @@
          http://maven.apache.org/xsd/maven-4.0.0.xsd">
 
     <modelVersion>4.0.0</modelVersion>
-    <groupId>io.openvoxel</groupId>
+    <groupId>net.openvoxel</groupId>
     <artifactId>openvoxel-parent</artifactId>
-    <version>0.0.8-Alpha</version>
+    <version>0.0.8-Debug</version>
     <packaging>pom</packaging>
     <name>Open-Voxel</name>
     <description>MIT-licensed Java voxel game engine</description>
@@ -22,6 +22,7 @@
     <modules>
         <module>engine</module>
         <module>client</module>
+	<module>builder</module>
     </modules>
 
     <properties>
@@ -107,10 +108,21 @@
                 <version>1.10.5</version>
             </dependency>
             <dependency>
-                <groupId>io.openvoxel</groupId>
+                <groupId>net.openvoxel</groupId>
                 <artifactId>openvoxel-engine</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
+
+  <distributionManagement>
+    <repository>
+      <id>reposilite</id>
+      <url>http://network.rushhosting.net:30006/releases</url>
+    </repository>
+    <snapshotRepository>
+      <id>reposilite</id>
+      <url>http://network.rushhosting.net:30006/snapshots</url>
+    </snapshotRepository>
+  </distributionManagement>
 </project>

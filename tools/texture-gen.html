@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Open-Voxel Texture Generator</title>
+<style>
+  :root {
+    --bg: #0d1420; --panel: #131c2e; --panel2: #182238; --line: #243350;
+    --text: #d8e1f0; --dim: #8494b3; --accent: #5dbb74; --accent2: #4a9edd;
+    --warn: #e0b34c; --bad: #e06c5c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.5 "Segoe UI", system-ui, sans-serif; padding: 24px;
+  }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--dim); margin-bottom: 20px; }
+  .sub a { color: var(--accent2); }
+  .row { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 16px;
+  }
+  .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 20px; }
+  label { display: block; font-size: 11px; color: var(--dim); text-transform: uppercase;
+          letter-spacing: .06em; margin-bottom: 4px; }
+  select, input[type=text] {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 7px 10px; font: inherit; min-width: 170px;
+  }
+  button {
+    background: var(--accent); color: #0a1409; border: 0; border-radius: 6px;
+    padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button.ghost { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+  button:hover { filter: brightness(1.1); }
+  .check label { display: inline; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--text); margin: 0; }
+  .check { display: flex; align-items: center; padding-bottom: 9px; }
+  canvas { image-rendering: pixelated; display: block; border-radius: 6px; }
+  .prev-big { width: 320px; height: 320px; background: #000; }
+  .prev-tile { width: 224px; height: 224px; background: #000; }
+  .prev-iso { width: 260px; height: 210px; }
+  .ptitle { font-size: 12px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 10px; }
+  #checks { margin-top: 12px; font-size: 13px; }
+  .ok { color: var(--accent); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  #swatches { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
+  #swatches div { width: 22px; height: 22px; border-radius: 4px; border: 1px solid rgba(255,255,255,.15); }
+  .rules { max-width: 300px; font-size: 13px; color: var(--dim); }
+  .rules h2 { font-size: 13px; color: var(--text); margin: 12px 0 4px; }
+  .rules ul { padding-left: 18px; }
+  .rules li { margin-bottom: 3px; }
+</style>
+</head>
+<body>
+<h1>Open-Voxel <span>Texture Generator</span></h1>
+<p class="sub">Procedural block textures following <b>docs/texture-guidelines.md</b> — chunky clusters, our palette, flat-lit, original silhouettes. Everything is generated locally; exported PNGs drop straight into <code>textures/blocks/</code>.</p>
+
+<div class="panel controls">
+  <div><label>Texture</label><select id="type"></select></div>
+  <div id="accentWrap" style="display:none"><label>Ore mineral</label><select id="accent"></select></div>
+  <div><label>Seed</label><input type="text" id="seed" value="openvoxel"></div>
+  <button class="ghost" id="reseed" title="Random seed">&#x21bb; New seed</button>
+  <div class="check"><input type="checkbox" id="gray"> <label for="gray">Grayscale value check</label></div>
+  <button id="dl">Download PNG</button>
+  <button class="ghost" id="dlAll">Download full set (.zip)</button>
+</div>
+
+<div class="row">
+  <div class="panel">
+    <div class="ptitle">Texture (16&times;16)</div>
+    <canvas id="preview" class="prev-big" width="320" height="320"></canvas>
+    <div id="checks"></div>
+    <div id="swatches"></div>
+  </div>
+  <div class="panel">
+    <div class="ptitle">Tiling test (4&times;4)</div>
+    <canvas id="tiling" class="prev-tile" width="128" height="128"></canvas>
+  </div>
+  <div class="panel">
+    <div class="ptitle">Cube preview (engine face shading, approx.)</div>
+    <canvas id="iso" class="prev-iso" width="260" height="210"></canvas>
+  </div>
+  <div class="panel rules">
+    <div class="ptitle">Rules baked in</div>
+    <h2>Clean over noisy</h2>
+    <ul><li>Fine LOW-contrast grain for base; no high-contrast speckle</li>
+        <li>Details are shaped stamps: blades, pebbles, facets</li>
+        <li>Even spread &mdash; no clumps, no dead zones</li></ul>
+    <h2>Our palette</h2>
+    <ul><li>Cool deep greens, red-brown earth, blue-gray stone</li>
+        <li>4&ndash;8 colors per texture, hue-shifted ramps</li></ul>
+    <h2>Original silhouettes</h2>
+    <ul><li>Planks: vertical wide boards (not MC's 4 horizontal)</li>
+        <li>Ores: angular crystal shards (not round blobs)</li>
+        <li>Logs: square growth rings (not MC's round rings)</li></ul>
+    <h2>Flat-lit</h2>
+    <ul><li>No baked gradients, AO, or highlights &mdash; the engine shades faces</li></ul>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+// ---------- seeded PRNG ----------
+function hashSeed(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ---------- color helpers ----------
+function hsl(h, s, l) {
+  h = ((h % 360) + 360) % 360; s /= 100; l /= 100;
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
+  let r, g, b;
+  if (h < 60) { r = c; g = x; b = 0; } else if (h < 120) { r = x; g = c; b = 0; }
+  else if (h < 180) { r = 0; g = c; b = x; } else if (h < 240) { r = 0; g = x; b = c; }
+  else if (h < 300) { r = x; g = 0; b = c; } else { r = c; g = 0; b = x; }
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+
+// ---------- cluster noise (the anti-speckle core) ----------
+// Random values on a coarse cell grid; texels sample it, so features are
+// (16/cells)-texel clusters. cells=4 -> 4-texel clusters.
+function makeNoise(rng, cells, smooth) {
+  const g = new Float32Array(cells * cells);
+  for (let i = 0; i < g.length; i++) g[i] = rng();
+  return function (x, y) {
+    const fx = (x / 16) * cells, fy = (y / 16) * cells;
+    const x0 = Math.floor(fx) % cells, y0 = Math.floor(fy) % cells;
+    if (!smooth) return g[y0 * cells + x0];
+    const x1 = (x0 + 1) % cells, y1 = (y0 + 1) % cells;
+    let tx = fx - Math.floor(fx), ty = fy - Math.floor(fy);
+    tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+    const v00 = g[y0 * cells + x0], v10 = g[y0 * cells + x1];
+    const v01 = g[y1 * cells + x0], v11 = g[y1 * cells + x1];
+    const top = v00 + (v10 - v00) * tx, bot = v01 + (v11 - v01) * tx;
+    return top + (bot - top) * ty;
+  };
+}
+
+// ---------- pixel buffer ----------
+function buf() { return new ImageData(16, 16); }
+function px(img, x, y, c, a) {
+  const i = (y * 16 + x) * 4;
+  img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2];
+  img.data[i + 3] = a === undefined ? 255 : a;
+}
+function fillNoise(img, noise, pal, jitter, rng) {
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    let v = noise(x, y) + (jitter && rng ? (rng() - 0.5) * jitter : 0);
+    const idx = Math.max(0, Math.min(pal.length - 1, Math.floor(v * pal.length)));
+    px(img, x, y, pal[idx]);
+  }
+}
+
+// ---------- palettes (docs/texture-guidelines.md anchors) ----------
+// Ramps run dark -> light with SMALL value steps: base variation stays
+// subtle, and only sparse accents reach the extreme tones.
+const PAL = {
+  grass:   [[115,40,27],[110,43,31],[106,46,35],[102,44,40],[98,42,45]].map(c => hsl(...c)),
+  dirt:    [[20,30,24],[18,32,28],[16,34,32],[14,32,37],[12,30,42]].map(c => hsl(...c)),
+  stone:   [[216,9,34],[214,10,39],[212,10,44],[210,9,49],[208,8,54]].map(c => hsl(...c)),
+  bedrock: [[220,5,13],[215,6,21],[225,4,29],[210,8,39]].map(c => hsl(...c)),
+  sand:    [[46,32,64],[44,34,68],[42,36,72],[38,34,79]].map(c => hsl(...c)),
+  bark:    [[28,18,22],[26,22,28],[30,16,34],[24,20,41]].map(c => hsl(...c)),
+  rings:   [[36,28,42],[38,30,52],[40,32,60],[30,24,33]].map(c => hsl(...c)),
+  planks:  [[34,26,40],[36,28,47],[38,26,53],[32,24,35]].map(c => hsl(...c)),
+  leaves:  [[118,42,16],[114,44,20],[110,46,24],[106,44,29],[102,40,34]].map(c => hsl(...c)),
+  water:   [[212,55,40],[210,56,44],[208,57,48],[204,54,55]].map(c => hsl(...c)),
+};
+const ORES = {
+  coal:   { name: "Coal",   file: "coal_ore.png",   col: hsl(220, 4, 16), hi: hsl(220, 5, 30) },
+  copper: { name: "Copper", file: "copper_ore.png", col: hsl(18, 65, 46), hi: hsl(24, 70, 62) },
+  iron:   { name: "Iron",   file: "iron_ore.png",   col: hsl(28, 24, 55), hi: hsl(34, 30, 70) },
+  gold:   { name: "Gold",   file: "gold_ore.png",   col: hsl(45, 85, 50), hi: hsl(50, 90, 66) },
+  gem:    { name: "Gem",    file: "gem_ore.png",    col: hsl(185, 70, 48), hi: hsl(180, 75, 64) },
+};
+
+// ---------- generators ----------
+// Each returns { frames: [ImageData], file: "name.png" }.
+// Frames > 1 => vertical strip animation (water convention).
+
+// Crafted-texture architecture:
+//   1. baseGrain — per-texel pick between 2-3 CLOSE tones. Fine low-contrast
+//      grain is what makes pixel art read as material, not plastic. (The
+//      "no speckle" rule bans HIGH-contrast 1px noise, not this.)
+//   2. stamps — shaped detail sprites (blade, pebble, facet) placed on a
+//      jittered grid: even spread, no clumps, no dead zones, off the
+//      tile border.
+function baseGrain(img, rng, tones) {
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++)
+    px(img, x, y, tones[Math.floor(rng() * tones.length)]);
+}
+// One anchor per cell, jittered, clamped to [1,14] so 2x2 stamps stay
+// inside and clear of the outer border ring.
+function stamps(rng, cell, chance) {
+  const pts = [];
+  for (let cy = 0; cy < 16; cy += cell)
+    for (let cx = 0; cx < 16; cx += cell) {
+      if (rng() > chance) continue;
+      pts.push([Math.min(14, cx + 1 + Math.floor(rng() * Math.max(1, cell - 2))),
+                Math.min(14, cy + 1 + Math.floor(rng() * Math.max(1, cell - 2)))]);
+    }
+  return pts;
+}
+
+function genDirt(rng) {
+  const img = buf();
+  baseGrain(img, rng, [PAL.dirt[1], PAL.dirt[2], PAL.dirt[2], PAL.dirt[3]]);
+  // pebbles: dark 2x2 body, single light corner texel (material facet)
+  for (const [x, y] of stamps(rng, 4, 0.5)) {
+    px(img, x, y, PAL.dirt[0]); px(img, x + 1, y, PAL.dirt[0]); px(img, x, y + 1, PAL.dirt[0]);
+    px(img, x + 1, y + 1, PAL.dirt[4]);
+  }
+  // occasional light sandy fleck pairs
+  for (const [x, y] of stamps(rng, 8, 0.5)) {
+    px(img, x, y, PAL.dirt[4]); px(img, x + 1, y, PAL.dirt[4]);
+  }
+  return { frames: [img], file: "dirt.png" };
+}
+
+function genGrassTop(rng) {
+  const img = buf();
+  baseGrain(img, rng, [PAL.grass[1], PAL.grass[2], PAL.grass[2], PAL.grass[3]]);
+  // blades: vertical pair, light tip over dark base
+  for (const [x, y] of stamps(rng, 4, 0.55)) {
+    px(img, x, y, PAL.grass[0]);
+    px(img, x, y - 1 >= 1 ? y - 1 : y + 1, PAL.grass[4]);
+  }
+  // a couple of small trampled patches
+  for (const [x, y] of stamps(rng, 8, 0.5)) {
+    px(img, x, y, PAL.grass[0]); px(img, x + 1, y, PAL.grass[0]); px(img, x, y + 1, PAL.grass[1]);
+  }
+  return { frames: [img], file: "grass_top.png" };
+}
+
+function genGrassSide(rng) {
+  const img = genDirt(rng).frames[0];
+  // chunky scalloped lip: depth varies in 2-4 texel runs along x
+  const run = makeNoise(rng, 4, false);
+  let y = 0;
+  while (y < 16) {
+    const len = 2 + Math.floor(rng() * 3);
+    const depth = 2 + Math.floor(run(len, 0) * 3); // 2-4
+    for (let x = y; x < Math.min(16, y + len); x++) {
+      for (let dy = 0; dy < depth; dy++) {
+        const c = PAL.grass[Math.min(PAL.grass.length - 1, 1 + Math.floor(rng() * 3))];
+        px(img, x, dy, dy === depth - 1 ? PAL.grass[0] : c); // dark root edge
+      }
+    }
+    y += len;
+  }
+  return { frames: [img], file: "grass_side.png" };
+}
+
+function genStone(rng) {
+  const img = buf();
+  baseGrain(img, rng, [PAL.stone[1], PAL.stone[2], PAL.stone[2], PAL.stone[3]]);
+  // chisel facets: L-tromino shadow + single light texel, evenly spread
+  for (const [x, y] of stamps(rng, 5, 0.6)) {
+    px(img, x, y, PAL.stone[0]); px(img, x + 1, y, PAL.stone[0]); px(img, x, y + 1, PAL.stone[0]);
+    px(img, x + 1, y + 1, PAL.stone[4]);
+  }
+  return { frames: [img], file: "stone.png" };
+}
+
+function genBedrock(rng) {
+  const img = buf();
+  // interlocking angular SHARDS, not blob noise: triangles in 4 rotations
+  // over a dark base, with a light edge texel along the hypotenuse
+  baseGrain(img, rng, [PAL.bedrock[0], PAL.bedrock[0], PAL.bedrock[1]]);
+  for (const [x, y] of stamps(rng, 5, 0.75)) {
+    const s = 2 + Math.floor(rng() * 3);          // size 2-4
+    const rot = Math.floor(rng() * 4);
+    const tone = PAL.bedrock[1 + Math.floor(rng() * 3)];
+    for (let dy = 0; dy <= s; dy++) for (let dx = 0; dx <= s - dy; dx++) {
+      let px2 = x, py2 = y;
+      if (rot === 0) { px2 = x + dx; py2 = y + dy; }
+      if (rot === 1) { px2 = x - dx; py2 = y + dy; }
+      if (rot === 2) { px2 = x + dx; py2 = y - dy; }
+      if (rot === 3) { px2 = x - dx; py2 = y - dy; }
+      if (px2 < 0 || px2 > 15 || py2 < 0 || py2 > 15) continue;
+      px(img, px2, py2, dx + dy === s ? PAL.bedrock[3] : tone); // bright rim
+    }
+  }
+  return { frames: [img], file: "bedrock.png" };
+}
+
+function genSand(rng) {
+  const img = buf();
+  baseGrain(img, rng, [PAL.sand[1], PAL.sand[2], PAL.sand[2], PAL.sand[3]]);
+  // wind ripples: short horizontal runs at uneven rows
+  const rows = [3, 8, 12];
+  for (const r0 of rows) {
+    const ry = r0 + Math.floor(rng() * 2);
+    const x0 = 1 + Math.floor(rng() * 9), len = 3 + Math.floor(rng() * 4);
+    for (let x = x0; x < Math.min(15, x0 + len); x++) px(img, x, ry, PAL.sand[0]);
+  }
+  // a couple of pebble pairs
+  for (const [x, y] of stamps(rng, 8, 0.5)) {
+    px(img, x, y, PAL.sand[3]); px(img, x + 1, y, PAL.sand[3]);
+  }
+  return { frames: [img], file: "sand.png" };
+}
+
+function genLogSide(rng) {
+  const img = buf();
+  // vertical-streak grain: tone picked per column, jittered per texel,
+  // so the texture FLOWS vertically like bark
+  const colTone = [];
+  for (let x = 0; x < 16; x++) colTone[x] = 1 + Math.floor(rng() * 3);
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    let t = colTone[x];
+    if (rng() < 0.18) t = Math.max(1, Math.min(3, t + (rng() < 0.5 ? -1 : 1)));
+    px(img, x, y, PAL.bark[t]);
+  }
+  // broken ridge fissures: staggered dark vertical segments, NOT
+  // ruler-straight full-height lines
+  const nRidges = 3 + Math.floor(rng() * 2);
+  for (let i = 0; i < nRidges; i++) {
+    const cx = 1 + Math.floor(rng() * 14);
+    let y = Math.floor(rng() * 4);
+    while (y < 16) {
+      const len = 2 + Math.floor(rng() * 4);
+      for (let dy = 0; dy < len && y + dy < 16; dy++)
+        px(img, cx + (rng() < 0.2 ? 1 : 0), y + dy, PAL.bark[0]);
+      y += len + 1 + Math.floor(rng() * 3); // gap between segment pieces
+    }
+  }
+  // knot: small concentric square ring, not a blob
+  const kx = 2 + Math.floor(rng() * 11), ky = 3 + Math.floor(rng() * 9);
+  px(img, kx, ky, PAL.bark[0]); px(img, kx + 1, ky, PAL.bark[0]); px(img, kx + 2, ky, PAL.bark[0]);
+  px(img, kx, ky + 1, PAL.bark[0]); px(img, kx + 1, ky + 1, PAL.bark[3]); px(img, kx + 2, ky + 1, PAL.bark[0]);
+  px(img, kx, ky + 2, PAL.bark[0]); px(img, kx + 1, ky + 2, PAL.bark[0]); px(img, kx + 2, ky + 2, PAL.bark[0]);
+  return { frames: [img], file: "oak_log.png" };
+}
+
+function genLogTop(rng) {
+  const img = buf();
+  // SQUARE growth rings (chebyshev distance) around an off-center heart —
+  // deliberately not MC's round rings. Outer 1-texel bark ring.
+  const cx = 6 + Math.floor(rng() * 5), cy = 6 + Math.floor(rng() * 5);
+  // coherent per-ring wobble so rings stay readable, not per-texel noise
+  const wobble = [];
+  for (let d = 0; d < 9; d++) wobble[d] = rng() < 0.3 ? 1 : 0;
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    if (x === 0 || y === 0 || x === 15 || y === 15) { px(img, x, y, PAL.bark[1]); continue; }
+    const d = Math.max(Math.abs(x - cx), Math.abs(y - cy));
+    const ring = (d + wobble[Math.min(8, d)]) % 3;
+    px(img, x, y, d <= 1 ? PAL.rings[3] : PAL.rings[ring]);
+  }
+  return { frames: [img], file: "oak_log_top.png" };
+}
+
+function genLeaves(rng) {
+  const img = buf();
+  // calm dark shadow base
+  baseGrain(img, rng, [PAL.leaves[0], PAL.leaves[1], PAL.leaves[1]]);
+  // a few BOLD rounded leaf blobs on top: 3x3/4x4 minus corners,
+  // light rim on one consistent side, sparse highlights
+  for (const [x, y] of stamps(rng, 6, 0.8)) {
+    const s = 1 + Math.floor(rng() * 2); // radius 1-2
+    for (let dy = -s; dy <= s; dy++) for (let dx = -s; dx <= s; dx++) {
+      if (Math.abs(dx) === s && Math.abs(dy) === s) continue; // rounded
+      const bx = x + dx, by = y + dy;
+      if (bx < 0 || bx > 15 || by < 0 || by > 15) continue;
+      let tone = PAL.leaves[2];
+      if (dy === -s || (dx === -s && dy <= 0)) tone = PAL.leaves[3]; // rim
+      px(img, bx, by, tone);
+    }
+    if (rng() < 0.5) px(img, x - s, y - s >= 0 ? y - s : y, PAL.leaves[4]); // sparkle
+  }
+  // chunky 2x2 notches (holes), a handful only
+  const n = 2 + Math.floor(rng() * 3);
+  for (let i = 0; i < n; i++) {
+    const cx = Math.floor(rng() * 15), cy = Math.floor(rng() * 15);
+    px(img, cx, cy, [0, 0, 0], 0); px(img, cx + 1, cy, [0, 0, 0], 0);
+    px(img, cx, cy + 1, [0, 0, 0], 0); px(img, cx + 1, cy + 1, [0, 0, 0], 0);
+  }
+  return { frames: [img], file: "oak_leaves.png" };
+}
+
+function genPlanks(rng) {
+  const img = buf();
+  // THREE WIDE VERTICAL boards (5/5/6) — not MC's 4 horizontal boards.
+  const widths = [5, 5, 6];
+  let x0 = 0;
+  for (let b = 0; b < 3; b++) {
+    const base = 1 + Math.floor(rng() * 2); // per-board tone offset
+    // fine grain within the board between two close tones
+    for (let y = 0; y < 16; y++) for (let x = x0; x < x0 + widths[b]; x++)
+      px(img, x, y, PAL.planks[Math.min(PAL.planks.length - 1, base + (rng() < 0.5 ? 0 : 1))]);
+    // staggered short seam marks on the join (peg/nail suggestion)
+    if (b < 2) {
+      const jx = x0 + widths[b];
+      for (let y = 0; y < 16; y++) px(img, jx - 1, y, PAL.planks[3]);
+      const sy = 2 + Math.floor(rng() * 11);
+      px(img, jx - 1, sy, PAL.planks[0]); px(img, jx - 1, sy + 1, PAL.planks[0]);
+    }
+    x0 += widths[b];
+  }
+  return { frames: [img], file: "oak_planks.png" };
+}
+
+function genOre(rng, accentKey) {
+  const img = genStone(rng).frames[0];
+  const ore = ORES[accentKey];
+  // angular crystal shards: blocky diamonds |dx|+|dy| <= r — not MC blobs
+  const n = 3 + Math.floor(rng() * 3);
+  for (let i = 0; i < n; i++) {
+    const cx = 2 + Math.floor(rng() * 12), cy = 2 + Math.floor(rng() * 12);
+    const r = 1 + Math.floor(rng() * 2); // radius 1-2
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      if (Math.abs(dx) + Math.abs(dy) > r) continue;
+      const x = cx + dx, y = cy + dy;
+      if (x < 0 || x > 15 || y < 0 || y > 15) continue;
+      px(img, x, y, Math.abs(dx) + Math.abs(dy) === r && dx < 0 ? ore.hi : ore.col);
+    }
+  }
+  return { frames: [img], file: ore.file };
+}
+
+function genCobble(rng) {
+  const img = buf();
+  // octagonal STONES with internal grain and a consistent rim, set in a
+  // dark mortar base — not a voronoi mosaic
+  baseGrain(img, rng, [PAL.stone[0], PAL.bedrock[1]]);
+  for (const [x, y] of stamps(rng, 8, 0.9)) {
+    const r = 2 + Math.floor(rng() * 2); // radius 2-3
+    const tone = 2 + Math.floor(rng() * 3);
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      if (Math.abs(dx) + Math.abs(dy) > r + 1) continue; // octagon
+      const bx = x + dx, by = y + dy;
+      if (bx < 0 || bx > 15 || by < 0 || by > 15) continue;
+      let c = PAL.stone[tone];
+      if (rng() < 0.2) c = PAL.stone[Math.max(1, tone - 1)]; // internal grain
+      if (dy === -r || (dx === -r && dy < 0)) c = PAL.stone[4]; // rim, consistent side
+      px(img, bx, by, c);
+    }
+  }
+  return { frames: [img], file: "cobblestone.png" };
+}
+
+function genWater(rng) {
+  // 16-frame strip. Water is CHURN, not translation: 2-3 eddies, each a
+  // rotating spiral (sin of angle + radius + time phase). Pixels brighten
+  // and darken in place as arms sweep past — nothing slides globally.
+  // Phase = 2*pi*f/16 makes the loop mathematically seamless.
+  // Liquids carry translucency in the PNG alpha.
+  const frames = [];
+  const eddies = [];
+  const n = 2 + Math.floor(rng() * 2);
+  for (let i = 0; i < n; i++) eddies.push({
+    cx: 3 + rng() * 10, cy: 3 + rng() * 10,
+    arms: 1 + Math.floor(rng() * 2),        // spiral arms
+    dir: rng() < 0.5 ? 1 : -1,              // rotation direction
+    speed: 1 + Math.floor(rng() * 2),       // phase multiplier
+    fall: 0.6 + rng() * 0.6,                // radial tightness
+  });
+  for (let f = 0; f < 16; f++) {
+    const phase = (2 * Math.PI * f) / 16;
+    const img = buf();
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+      let v = 0;
+      for (const e of eddies) {
+        let dx = x - e.cx, dy = y - e.cy;
+        // wrap-around deltas: 16-periodic eddy field, so spirals continue
+        // across tile borders. Integer arm counts keep sin continuous at
+        // the angle branch cut and at the wrap fold.
+        if (dx > 8) dx -= 16; else if (dx < -8) dx += 16;
+        if (dy > 8) dy -= 16; else if (dy < -8) dy += 16;
+        const r = Math.sqrt(dx * dx + dy * dy);
+        const theta = Math.atan2(dy, dx);
+        v += Math.sin(theta * e.arms + r * e.fall + phase * e.speed * e.dir)
+             / (1 + r * 0.35);
+      }
+      let idx;
+      if (v > 0.55) idx = 3; else if (v > 0.15) idx = 2; else if (v > -0.35) idx = 1; else idx = 0;
+      px(img, x, y, PAL.water[idx], idx === 3 ? 225 : 190);
+    }
+    frames.push(img);
+  }
+  return { frames, file: "water_still.png", semi: true };
+}
+
+function genWaterFlow(rng) {
+  // Flowing variant: same churn, but eddies are stretched on the diagonal
+  // and a directional current wave runs through it.
+  const frames = [];
+  const eddies = [];
+  for (let i = 0; i < 3; i++) eddies.push({
+    cx: 3 + rng() * 10, cy: 3 + rng() * 10,
+    arms: 1, dir: rng() < 0.5 ? 1 : -1,
+    speed: 1 + Math.floor(rng() * 2), fall: 0.8 + rng() * 0.5,
+  });
+  const currentDir = rng() < 0.5 ? 1 : -1;
+  for (let f = 0; f < 16; f++) {
+    const phase = (2 * Math.PI * f) / 16;
+    const img = buf();
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+      let v = 0;
+      for (const e of eddies) {
+        let dx = x - e.cx, dy = y - e.cy;
+        if (dx > 8) dx -= 16; else if (dx < -8) dx += 16;
+        if (dy > 8) dy -= 16; else if (dy < -8) dy += 16;
+        dx *= 0.6; dy *= 1.2; // stretched = directional
+        const r = Math.sqrt(dx * dx + dy * dy);
+        const theta = Math.atan2(dy, dx);
+        v += Math.sin(theta * e.arms + r * e.fall + phase * e.speed * e.dir)
+             / (1 + r * 0.35);
+      }
+      // tile-periodic current (integer x/y coefficients, period 16)
+      v += 0.5 * Math.sin((2 * Math.PI * (2 * x + y)) / 16 + phase * 2 * currentDir);
+      let idx;
+      if (v > 0.6) idx = 3; else if (v > 0.18) idx = 2; else if (v > -0.3) idx = 1; else idx = 0;
+      px(img, x, y, PAL.water[idx], idx === 3 ? 230 : idx === 2 ? 210 : 185);
+    }
+    frames.push(img);
+  }
+  return { frames, file: "water_flow.png", semi: true };
+}
+
+const TYPES = [
+  ["grass_top",  "Grass top",            r => genGrassTop(r)],
+  ["grass_side", "Grass side",           r => genGrassSide(r)],
+  ["dirt",       "Dirt",                 r => genDirt(r)],
+  ["stone",      "Stone",                r => genStone(r)],
+  ["bedrock",    "Bedrock",              r => genBedrock(r)],
+  ["sand",       "Sand",                 r => genSand(r)],
+  ["log_side",   "Log bark (side)",      r => genLogSide(r)],
+  ["log_top",    "Log end grain (top)",  r => genLogTop(r)],
+  ["leaves",     "Leaves",               r => genLeaves(r)],
+  ["planks",     "Planks",               r => genPlanks(r)],
+  ["ore",        "Ore (crystals)",       r => genOre(r, ui.accent.value)],
+  ["cobble",     "Cobblestone",          r => genCobble(r)],
+  ["water",      "Water still (16-frame)", r => genWater(r)],
+  ["water_flow", "Water flow (16-frame)",  r => genWaterFlow(r)],
+];
+
+// ---------- UI ----------
+const ui = {
+  type: document.getElementById("type"),
+  accent: document.getElementById("accent"),
+  accentWrap: document.getElementById("accentWrap"),
+  seed: document.getElementById("seed"),
+  gray: document.getElementById("gray"),
+  preview: document.getElementById("preview"),
+  tiling: document.getElementById("tiling"),
+  iso: document.getElementById("iso"),
+  checks: document.getElementById("checks"),
+  swatches: document.getElementById("swatches"),
+};
+for (const [id, label] of TYPES) {
+  const o = document.createElement("option"); o.value = id; o.textContent = label;
+  ui.type.appendChild(o);
+}
+for (const k in ORES) {
+  const o = document.createElement("option"); o.value = k; o.textContent = ORES[k].name;
+  ui.accent.appendChild(o);
+}
+
+let current = null;   // { frames, file }
+let animTimer = null, animFrame = 0;
+
+function rngNow(extra) {
+  return mulberry32(hashSeed(ui.seed.value + "|" + ui.type.value + (extra || "")));
+}
+
+function generate() {
+  const gen = TYPES.find(t => t[0] === ui.type.value)[2];
+  current = gen(rngNow());
+  animFrame = 0;
+  if (animTimer) { clearInterval(animTimer); animTimer = null; }
+  if (current.frames.length > 1) {
+    animTimer = setInterval(() => { animFrame = (animFrame + 1) % current.frames.length; render(); }, 400);
+  }
+  render();
+  runChecks();
+}
+
+function masterCanvas() {
+  const f = current.frames[animFrame];
+  const c = document.createElement("canvas"); c.width = 16; c.height = 16;
+  const src = document.createElement("canvas"); src.width = 16; src.height = 16;
+  src.getContext("2d").putImageData(f, 0, 0);
+  const ctx = c.getContext("2d");
+  ctx.drawImage(src, 0, 0);
+  if (ui.gray.checked) {
+    const d = ctx.getImageData(0, 0, 16, 16);
+    for (let i = 0; i < d.data.length; i += 4) {
+      const l = Math.round(d.data[i] * 0.299 + d.data[i + 1] * 0.587 + d.data[i + 2] * 0.114);
+      d.data[i] = d.data[i + 1] = d.data[i + 2] = l;
+    }
+    ctx.putImageData(d, 0, 0);
+  }
+  return c;
+}
+
+function render() {
+  const m = masterCanvas();
+  // big preview
+  let ctx = ui.preview.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, 320, 320);
+  ctx.drawImage(m, 0, 0, 320, 320);
+  // tiling 4x4 at 32px
+  ctx = ui.tiling.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++)
+    ctx.drawImage(m, x * 32, y * 32, 32, 32);
+  renderIso(m);
+}
+
+// Isometric cube with the engine's directional face shading (approximate):
+// top full, left 0.80, right 0.62.
+function renderIso(m) {
+  const ctx = ui.iso.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, 260, 210);
+  const u = 7, cx = 130, cy = 14;
+  const faces = [
+    { t: [u * 0.866, u * 0.5, -u * 0.866, u * 0.5, cx, cy],                 shade: 0 },
+    { t: [u * 0.866, u * 0.5, 0, u, cx - 16 * 0.866 * u, cy + 8 * u],       shade: 0.20 },
+    { t: [-u * 0.866, u * 0.5, 0, u, cx + 16 * 0.866 * u, cy + 8 * u],      shade: 0.38 },
+  ];
+  for (const f of faces) {
+    ctx.setTransform(...f.t);
+    ctx.drawImage(m, 0, 0);
+    if (f.shade > 0) {
+      ctx.globalCompositeOperation = "source-atop";
+      ctx.fillStyle = "rgba(0,0,0," + f.shade + ")";
+      ctx.fillRect(-1, -1, 18, 18);
+      ctx.globalCompositeOperation = "source-over";
+    }
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+// ---------- guideline checks ----------
+function runChecks() {
+  const colors = new Map();
+  let semi = 0, transparent = 0;
+  for (const f of current.frames) {
+    for (let i = 0; i < f.data.length; i += 4) {
+      const a = f.data[i + 3];
+      if (a === 0) { transparent++; continue; }
+      if (a !== 255) semi++;
+      const key = (f.data[i] << 16) | (f.data[i + 1] << 8) | f.data[i + 2];
+      colors.set(key, (colors.get(key) || 0) + 1);
+    }
+  }
+  const n = colors.size;
+  const msgs = [];
+  if (n < 4) msgs.push(["warn", n + " colors — below the 4–8 target, may look flat"]);
+  else if (n <= 12) msgs.push(["ok", n + " colors — within the 4–12 rule"]);
+  else msgs.push(["bad", n + " colors — over the 12 max, simplify the ramp"]);
+  if (semi > 0) {
+    if (current.semi) msgs.push(["ok", semi + " semi-transparent texels — liquid translucency"]);
+    else msgs.push(["bad", semi + " semi-transparent texels — solids must be 0 or 255"]);
+  }
+  else if (transparent > 0) msgs.push(["ok", transparent + " cutout texels, alpha clean (0/255)"]);
+  else msgs.push(["ok", "alpha clean (opaque)"]);
+  ui.checks.innerHTML = msgs.map(m => "<div class='" + m[0] + "'>" + (m[0] === "ok" ? "✓ " : "⚠ ") + m[1] + "</div>").join("");
+  ui.swatches.innerHTML = "";
+  [...colors.keys()].sort((a, b) => colors.get(b) - colors.get(a)).slice(0, 16).forEach(k => {
+    const d = document.createElement("div");
+    d.style.background = "rgb(" + (k >> 16) + "," + ((k >> 8) & 255) + "," + (k & 255) + ")";
+    ui.swatches.appendChild(d);
+  });
+}
+
+// ---------- export ----------
+function stripCanvas(result) {
+  const h = 16 * result.frames.length;
+  const c = document.createElement("canvas"); c.width = 16; c.height = h;
+  const ctx = c.getContext("2d");
+  result.frames.forEach((f, i) => {
+    const t = document.createElement("canvas"); t.width = 16; t.height = 16;
+    t.getContext("2d").putImageData(f, 0, 0);
+    ctx.drawImage(t, 0, i * 16);
+  });
+  return c;
+}
+function pngBytes(canvas) {
+  const b64 = canvas.toDataURL("image/png").split(",")[1];
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function download(name, blob) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// minimal store-only ZIP (PNGs are already compressed)
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(d) { let c = ~0; for (let i = 0; i < d.length; i++) c = CRC_TABLE[(c ^ d[i]) & 255] ^ (c >>> 8); return (~c) >>> 0; }
+function makeZip(files) {
+  const enc = new TextEncoder();
+  const chunks = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), crc = crc32(f.data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true);
+    lh.setUint16(8, 0, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, f.data.length, true); lh.setUint32(22, f.data.length, true);
+    lh.setUint16(26, name.length, true);
+    chunks.push(new Uint8Array(lh.buffer), name, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, f.data.length, true); ch.setUint32(24, f.data.length, true);
+    ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + f.data.length;
+  }
+  const cdSize = central.reduce((s, c) => s + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...chunks, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+
+document.getElementById("dl").addEventListener("click", () => {
+  const blob = new Blob([pngBytes(stripCanvas(current))], { type: "image/png" });
+  download(current.file, blob);
+});
+document.getElementById("dlAll").addEventListener("click", () => {
+  const files = [];
+  for (const [id, , gen] of TYPES) {
+    if (id === "ore") {
+      for (const k in ORES) {
+        const r = genOre(mulberry32(hashSeed(ui.seed.value + "|ore|" + k)), k);
+        files.push({ name: r.file, data: pngBytes(stripCanvas(r)) });
+      }
+    } else {
+      const r = gen(mulberry32(hashSeed(ui.seed.value + "|" + id)));
+      files.push({ name: r.file, data: pngBytes(stripCanvas(r)) });
+    }
+  }
+  download("openvoxel_textures_" + ui.seed.value + ".zip", makeZip(files));
+});
+document.getElementById("reseed").addEventListener("click", () => {
+  ui.seed.value = Math.random().toString(36).slice(2, 10);
+  generate();
+});
+ui.type.addEventListener("change", () => {
+  ui.accentWrap.style.display = ui.type.value === "ore" ? "" : "none";
+  generate();
+});
+ui.accent.addEventListener("change", generate);
+ui.seed.addEventListener("input", generate);
+ui.gray.addEventListener("change", render);
+
+generate();
+</script>
+</body>
+</html>

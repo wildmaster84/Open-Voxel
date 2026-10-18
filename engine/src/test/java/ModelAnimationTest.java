@@ -1,5 +1,5 @@
-import engine.character.CustomModel;
-import engine.character.ModelAnimation;
+import net.openvoxel.engine.character.CustomModel;
+import net.openvoxel.engine.character.ModelAnimation;
 
 /**
  * Headless test: a .bbmodel with a bone animation parses, the track binds
