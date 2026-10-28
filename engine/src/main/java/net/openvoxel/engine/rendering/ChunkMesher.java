@@ -25,7 +25,7 @@ import java.util.Map;
  * factor as a uniform, so the time of day never forces a remesh.
  */
 public final class ChunkMesher {
-    private static final int FLOATS_PER_VERTEX = 8; // x,y,z,u,v,ao,skylight,blockLight
+    private static final int FLOATS_PER_VERTEX = 9; // x,y,z,u,v,layer,ao,skylight,blockLight
 
     /** Fixed directional face shading (MC values): baked into the AO channel
      *  so the vertex format and shader stay unchanged. Interior/cross quads
@@ -155,8 +155,8 @@ public final class ChunkMesher {
                             if (tex == null) continue;
                             int cullFace = model.noCull ? -1 : faceForQuad(model, q);
                             if (cullFace >= 0 && !shouldDrawFace(type, state, cullFace, world, cx, cz, chunk, x, y, z)) continue;
-                            Batch b = batchMap.computeIfAbsent(tex, k -> new Batch());
-                            emitModelQuad(b, model.quads[q], x, y, z, wx, wy, wz, cullFace, topOffset, type);
+                            Batch b = batchMap.computeIfAbsent(tex.batchKey(), k -> new Batch());
+                            emitModelQuad(b, model.quads[q], x, y, z, wx, wy, wz, cullFace, topOffset, type, tex);
                         }
                     } else {
                         // CUBE: six faces, one quad each, culled against the
@@ -189,8 +189,8 @@ public final class ChunkMesher {
                             }
                             Texture tex = type.getTextureForFace(face >= 0 ? face : 0, state);
                             if (tex == null) continue;
-                            Batch b = batchMap.computeIfAbsent(tex, k -> new Batch());
-                            emitQuad(b, type, state, quads[q], face, x, y, z, wx, wy, wz, topOffset);
+                            Batch b = batchMap.computeIfAbsent(tex.batchKey(), k -> new Batch());
+                            emitQuad(b, type, state, quads[q], face, x, y, z, wx, wy, wz, topOffset, tex);
                         }
                     }
                 }
@@ -332,7 +332,8 @@ public final class ChunkMesher {
     /** lx0/ly0/lz0: chunk-local vertex offset (0..16). wx/wy/wz: world block
      *  coords, used ONLY for light/AO sampling (ints, exact at any distance). */
     private void emitQuad(Batch b, BlockType type, long state, float[] verts, int face,
-                          float lx0, float ly0, float lz0, int wx, int wy, int wz, float topOffset) {
+                          float lx0, float ly0, float lz0, int wx, int wy, int wz, float topOffset,
+                          Texture tex) {
         // Interior quads (slab underside at mid-height, stair step riser,
         // door panel edge) arrive with face < 0. Classify their facing from
         // the block's own geometry (see interiorFace): light comes from the
@@ -373,6 +374,7 @@ public final class ChunkMesher {
                 swapUv = true; // bark: top/bottom/left/right, grain must run along Z
             }
         }
+        float layer = layerOf(tex);
 
         b.ensure(6 * FLOATS_PER_VERTEX);
         for (int v = 0; v < 6; v++) {
@@ -392,6 +394,7 @@ public final class ChunkMesher {
             b.data[b.size++] = verts[src + 2] + lz0;
             b.data[b.size++] = u;
             b.data[b.size++] = vv;
+            b.data[b.size++] = layer;
             b.data[b.size++] = ao;
             b.data[b.size++] = skylight;
             b.data[b.size++] = blockLight;
@@ -450,7 +453,7 @@ public final class ChunkMesher {
      */
     private void emitModelQuad(Batch b, float[] verts, float lx0, float ly0, float lz0,
                                int wx, int wy, int wz,
-                               int cullFace, float topOffset, BlockType type) {
+                               int cullFace, float topOffset, BlockType type, Texture tex) {
         int gx = wx, gy = wy, gz = wz;
         if (cullFace >= 0) {
             int[] nrm = FaceDirection.get(cullFace);
@@ -464,6 +467,7 @@ public final class ChunkMesher {
         // no-cull quads stay flat.
         boolean useAO = cullFace >= 0 && type.renderLayer() != RenderLayer.TRANSLUCENT;
         float shade = faceShade(cullFace);
+        float layer = layerOf(tex);
 
         b.ensure(6 * FLOATS_PER_VERTEX);
         for (int v = 0; v < 6; v++) {
@@ -475,6 +479,7 @@ public final class ChunkMesher {
             b.data[b.size++] = verts[src + 2] + lz0;
             b.data[b.size++] = verts[src + 3];
             b.data[b.size++] = verts[src + 4];
+            b.data[b.size++] = layer;
             b.data[b.size++] = ao;
             b.data[b.size++] = skylight;
             b.data[b.size++] = blockLight;
@@ -483,6 +488,19 @@ public final class ChunkMesher {
 
     private static boolean isLiquidAt(World world, int x, int y, int z) {
         return BlockType.fromId(BlockState.typeId(world.getState(x, y, z))).isLiquid();
+    }
+
+    /** Texture-array layer for a face vertex; animated textures emit their
+     *  base layer and the shader adds the current-frame offset. Warns once
+     *  per texture if a face texture never joined the array (it would sample
+     *  the wrong layer — every block texture is expected to be registered). */
+    private static float layerOf(Texture tex) {
+        int layer = tex.arrayLayerIndex();
+        if (layer < 0) {
+            System.err.println("[mesher] face texture not in the texture array: " + tex);
+            return 0f;
+        }
+        return layer;
     }
 
     private static long neighborState(World world, int cx, int cz, Chunk chunk, int x, int y, int z, int face) {

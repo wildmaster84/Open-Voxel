@@ -250,6 +250,7 @@ public class Renderer {
     }
 
     public void render(InputHandler input) {
+        BlockTextureArray.ensureReady(); // create array + push dirty layers
         RenderStats.beginFrame(); // diagnostic profiler
         long t0 = System.nanoTime();
         // floor (not int-cast) so -0.5 maps to chunk -1, not 0
@@ -313,6 +314,7 @@ public class Renderer {
             ChunkMesh oldMesh = meshCache.remove(pm.key);
             if (oldMesh != null) oldMesh.delete();
 
+            long tUp0 = System.nanoTime();
             ChunkMesh mesh = new ChunkMesh();
             for (Map.Entry<Texture, float[]> e : pm.result.opaque.entrySet()) {
                 mesh.addOpaque(e.getKey(), e.getValue());
@@ -321,6 +323,8 @@ public class Renderer {
                 mesh.addTranslucent(e.getKey(), e.getValue());
             }
             mesh.setBounds(pm.result.minY, pm.result.maxY);
+            RenderStats.drainUpMs += (System.nanoTime() - tUp0) / 1_000_000f;
+            RenderStats.drainUploads++;
             meshCache.put(pm.key, mesh);
 
             // Forward: if a neighbor's skylight changed after this mesh was

@@ -444,7 +444,9 @@ public enum BlockType {
     }
 
     private static Texture texture(String path) {
-        return new Texture(path);
+        Texture t = new Texture(path);
+        t.initArrayLayers(1); // chunk-shader batching: one shared-array layer
+        return t;
     }
 
     /**
@@ -459,14 +461,22 @@ public enum BlockType {
     }
 
     private static Texture texture(String path, boolean animated) {
-        if (animated) return new AnimatedTexture(path, 0.2f);
-        return new Texture(path);
+        if (animated) {
+            AnimatedTexture t = new AnimatedTexture(path, 0.2f);
+            t.initArrayLayers(t.frameCount()); // one layer per animation frame
+            return t;
+        }
+        Texture t = new Texture(path);
+        t.initArrayLayers(1);
+        return t;
     }
 
     /** Animated texture with explicit playback: frame time in seconds and
      *  pingPong (0..N-1..1) vs linear loop. Pass null to auto-detect. */
     private static Texture texture(String path, float frameSeconds, Boolean pingPong) {
-        return new AnimatedTexture(path, frameSeconds, pingPong);
+        AnimatedTexture t = new AnimatedTexture(path, frameSeconds, pingPong);
+        t.initArrayLayers(t.frameCount());
+        return t;
     }
 
     private static final BlockType[] ID_LOOKUP;

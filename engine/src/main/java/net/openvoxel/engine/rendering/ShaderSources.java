@@ -21,10 +21,12 @@ public final class ShaderSources {
         "#version 330 core\n" +
         "layout(location = 0) in vec3 position;\n" +
         "layout(location = 1) in vec2 texCoord;\n" +
-        "layout(location = 2) in float ao;\n" +
-        "layout(location = 3) in float skylight;\n" +
-        "layout(location = 4) in float blockLight;\n" +
+        "layout(location = 2) in float texLayer;\n" +
+        "layout(location = 3) in float ao;\n" +
+        "layout(location = 4) in float skylight;\n" +
+        "layout(location = 5) in float blockLight;\n" +
         "out vec2 vTexCoord;\n" +
+        "out float vLayer;\n" +
         "out float vAO;\n" +
         "out float vSkylight;\n" +
         "out float vBlockLight;\n" +
@@ -34,6 +36,7 @@ public final class ShaderSources {
         "void main() {\n" +
         "  gl_Position = projection * view * model * vec4(position, 1.0);\n" +
         "  vTexCoord = texCoord;\n" +
+        "  vLayer = texLayer;\n" +
         "  vAO = ao;\n" +
         "  vSkylight = skylight;\n" +
         "  vBlockLight = blockLight;\n" +
@@ -41,17 +44,16 @@ public final class ShaderSources {
     public static final String CHUNK_FRAG =
         "#version 330 core\n" +
         "in vec2 vTexCoord;\n" +
+        "in float vLayer;\n" +
         "in float vAO;\n" +
         "in float vSkylight;\n" +
         "in float vBlockLight;\n" +
         "out vec4 FragColor;\n" +
-        "uniform sampler2D blockTexture;\n" +
+        "uniform sampler2DArray blockTexture;\n" +
         "uniform float uFrameOffset;\n" +
-        "uniform float uFrameScale;\n" +
         "uniform float uDayFactor;\n" +
         "void main() {\n" +
-        "  vec2 coord = vec2(vTexCoord.x, vTexCoord.y * uFrameScale + uFrameOffset);\n" +
-        "  vec4 tex = texture(blockTexture, coord);\n" +
+        "  vec4 tex = texture(blockTexture, vec3(vTexCoord.xy, vLayer + uFrameOffset));\n" +
         "  if (tex.a <= 0.1) discard;\n" +
         "  float ao = clamp(vAO, 0.0, 1.0);\n" +
         // skylight is baked day-independent; day factor is applied here.

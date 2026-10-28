@@ -6,9 +6,11 @@ import java.util.Map;
 
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL42;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.glfw.GLFW;
 
@@ -254,6 +256,49 @@ public final class OpenGLGfx implements Gfx {
             stBoundTex[unit] = handle;
             net.openvoxel.engine.rendering.RenderStats.texBinds++; // diagnostic
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, (int) handle);
+        }
+    }
+
+    // ---- 2D texture arrays (block batching) ----
+
+    /** Currently-bound GL_TEXTURE_2D_ARRAY on the active unit (separate GL
+     *  bind target from GL_TEXTURE_2D — both can be bound at once). */
+    private long stBoundArrayTex = -1;
+
+    @Override
+    public long createTextureArray(int layers, int width, int height) {
+        int id = GL11.glGenTextures();
+        GL11.glBindTexture(GL30.GL_TEXTURE_2D_ARRAY, id);
+        // Immutable storage: fixed layer count, immutable like the block
+        // tiles it holds. NEAREST + no mipmaps (matches block textures);
+        // wrap stays GL default REPEAT — liquid tops intentionally sample
+        // V slightly below 0 and rely on the wrap, same as standalone tiles.
+        GL42.glTexStorage3D(GL30.GL_TEXTURE_2D_ARRAY, 1, GL11.GL_RGBA8, width, height, layers);
+        GL11.glTexParameteri(GL30.GL_TEXTURE_2D_ARRAY, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+        GL11.glTexParameteri(GL30.GL_TEXTURE_2D_ARRAY, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+        GL11.glBindTexture(GL30.GL_TEXTURE_2D_ARRAY, 0);
+        stBoundArrayTex = 0;
+        return id;
+    }
+
+    @Override
+    public void uploadTextureArrayLayer(long handle, int layer, ByteBuffer rgbaPixels, int width, int height) {
+        bindTextureArray(handle, 0);
+        GL12.glTexSubImage3D(GL30.GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer,
+                width, height, 1, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, rgbaPixels);
+        bindTextureArray(0, 0);
+    }
+
+    @Override
+    public void bindTextureArray(long handle, int unit) {
+        if (stActiveUnit != unit) {
+            stActiveUnit = unit;
+            GL13.glActiveTexture(GL13.GL_TEXTURE0 + unit);
+        }
+        if (stBoundArrayTex != handle) {
+            stBoundArrayTex = handle;
+            net.openvoxel.engine.rendering.RenderStats.arrayBinds++;
+            GL11.glBindTexture(GL30.GL_TEXTURE_2D_ARRAY, (int) handle);
         }
     }
 

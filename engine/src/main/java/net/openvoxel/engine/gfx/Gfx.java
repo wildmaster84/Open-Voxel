@@ -90,6 +90,17 @@ public interface Gfx {
     void bindTexture(long handle, int unit);
     void deleteTexture(long handle);
 
+    // ---- 2D texture arrays (block batching) ----
+    /** Allocates an immutable RGBA8 texture array of `layers` layers, each
+     *  width x height. Returns a backend handle. */
+    long createTextureArray(int layers, int width, int height);
+    /** Uploads width*height RGBA8 pixels (one layer tile) into `layer`.
+     *  Pixels must already be in GL row order (bottom-up). */
+    void uploadTextureArrayLayer(long handle, int layer, ByteBuffer rgbaPixels, int width, int height);
+    /** Binds a texture array to a sampler unit (0..). Independent of the
+     *  2D-texture binding on the same unit — GL keeps per-target state. */
+    void bindTextureArray(long handle, int unit);
+
     // ---- meshes ----
     /** Creates an empty mesh. attribSizes are floats per vertex attribute,
      *  in order (e.g. {3,2,1,1,1} = pos, uv, ao, sky, block); the layout is

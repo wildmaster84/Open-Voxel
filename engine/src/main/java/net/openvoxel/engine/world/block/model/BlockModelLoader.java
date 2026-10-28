@@ -342,7 +342,20 @@ public final class BlockModelLoader {
             Texture t = textures.get(r);
             if (t != null) return t;
             if (r.endsWith(".png")) {
-                try { return new Texture(r); } catch (Exception e) { return null; }
+                try {
+                    Texture mt = new Texture(r);
+                    // Chunk-shader batching: model textures join the shared
+                    // array so their faces merge into the chunk's single
+                    // static draw. Only 16x16 tiles fit the array layers.
+                    if (mt.getWidth() == 16 && mt.getHeight() == 16) {
+                        mt.initArrayLayers(1);
+                    } else {
+                        System.err.println("[BlockModelLoader] non-16x16 model texture"
+                                + " cannot join the texture array (renders wrong): " + r
+                                + " " + mt.getWidth() + "x" + mt.getHeight());
+                    }
+                    return mt;
+                } catch (Exception e) { return null; }
             }
         }
         return null;
