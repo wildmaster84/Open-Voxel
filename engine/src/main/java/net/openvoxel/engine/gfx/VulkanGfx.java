@@ -287,6 +287,10 @@ public final class VulkanGfx implements Gfx {
     private float polyUnits;
     private VkProgram currentProgram;
     private final long[] boundTexture = new long[4];
+    /** Scratch key for pipeline cache lookups (render thread only); keys
+     *  stored in the pipelines map are separate, never-mutated instances. */
+    private final PipeKey scratchKey = new PipeKey(new int[0],
+            false, false, false, false, false, false, false, 0f);
 
     // ---- resources ----
     private final Map<Long, VkTexture> textures = new HashMap<>();
@@ -1410,27 +1414,137 @@ public final class VulkanGfx implements Gfx {
         if (unit >= 0 && unit < boundTexture.length) boundTexture[unit] = handle;
     }
 
-    // ---- 2D texture arrays: GL-only for now (block batching). The Vulkan
-    // path falls back to per-texture batches if this ever throws at draw
-    // time; implementing layered VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-    // arrays is future work. ----
+    // ---- 2D texture arrays (block batching). Same handle space and VkTexture
+    // bookkeeping as 2D textures: the image just has arrayLayers > 1 and the
+    // view is VK_IMAGE_VIEW_TYPE_2D_ARRAY, so the existing sampler descriptor
+    // set plumbing binds arrays with zero changes — the shader's
+    // sampler2DArray picks the layer per-vertex. All array binds arrive on
+    // unit 0, exactly like 2D binds. ----
 
     @Override
     public long createTextureArray(int layers, int width, int height) {
-        throw new UnsupportedOperationException(
-                "texture arrays not yet implemented in the Vulkan backend");
+        long[] imem = new long[1];
+        long[] iview = new long[1];
+        long image = createImage2DArray(width, height, layers, imem, iview);
+        DescPool[] pool = new DescPool[1];
+        long set = allocDescriptorSet(samplerLayout, true, pool);
+        if (set != 0) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkDescriptorImageInfo.Buffer ii = VkDescriptorImageInfo.calloc(1, stack);
+                ii.get(0).sampler(samplerNearest) // block tiles: NEAREST, same as GL
+                        .imageView(iview[0])
+                        .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(1, stack);
+                writes.get(0).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+                        .dstSet(set).dstBinding(0).dstArrayElement(0)
+                        .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                        .descriptorCount(1).pImageInfo(ii);
+                vkUpdateDescriptorSets(device, writes, null);
+            }
+        }
+        long handle = texCounter++;
+        textures.put(handle, new VkTexture(image, imem[0], iview[0], set, pool[0]));
+        return handle;
     }
 
     @Override
     public void uploadTextureArrayLayer(long handle, int layer, java.nio.ByteBuffer rgbaPixels, int width, int height) {
-        throw new UnsupportedOperationException(
-                "texture arrays not yet implemented in the Vulkan backend");
+        VkTexture t = textures.get(handle);
+        if (t == null) return;
+        long size = (long) width * height * 4;
+        long[] smem = new long[1];
+        ByteBuffer[] smap = new ByteBuffer[1];
+        long[] saddr = new long[1];
+        long staging = createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                smem, smap, saddr);
+        {
+            // Do not consume the caller's buffer position (see
+            // createTextureRGBANow — callers free with memAddress(buffer),
+            // which includes position).
+            smap[0].put(rgbaPixels.duplicate());
+        }
+        VkCommandBuffer cmd = beginOneOff();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+            barrier.get(0).sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+                    .srcAccessMask(0).dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
+                    .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(t.image)
+                    // Per-layer layouts are tracked independently, so
+                    // UNDEFINED is valid for this layer even if other layers
+                    // are already SHADER_READ.
+                    .subresourceRange(VkImageSubresourceRange.calloc(stack)
+                            .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).baseMipLevel(0)
+                            .levelCount(1).baseArrayLayer(layer).layerCount(1));
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+            VkBufferImageCopy.Buffer copies = VkBufferImageCopy.calloc(1, stack);
+            copies.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0)
+                    .imageSubresource(VkImageSubresourceLayers.calloc(stack)
+                            .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0)
+                            .baseArrayLayer(layer).layerCount(1))
+                    .imageOffset(org.lwjgl.vulkan.VkOffset3D.calloc(stack).set(0, 0, 0))
+                    .imageExtent(VkExtent3D.calloc(stack).set(width, height, 1));
+            vkCmdCopyBufferToImage(cmd, staging, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);
+            barrier.get(0).srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT)
+                    .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, null, barrier);
+        }
+        endOneOff(cmd);
+        vkUnmapMemory(device, smem[0]);
+        vkDestroyBuffer(device, staging, null);
+        vkFreeMemory(device, smem[0], null);
     }
 
     @Override
     public void bindTextureArray(long handle, int unit) {
-        throw new UnsupportedOperationException(
-                "texture arrays not yet implemented in the Vulkan backend");
+        // Identical to bindTexture: array and 2D binds share unit 0, and the
+        // draw path resolves whatever handle is bound there.
+        if (unit >= 0 && unit < boundTexture.length) boundTexture[unit] = handle;
+    }
+
+    /** Like createImage2D but with arrayLayers > 1 and a 2D_ARRAY view. */
+    private long createImage2DArray(int w, int h, int layers, long[] memOut, long[] viewOut) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageCreateInfo ci = VkImageCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+                    .imageType(VK_IMAGE_TYPE_2D).format(VK_FORMAT_R8G8B8A8_UNORM)
+                    .extent(VkExtent3D.calloc(stack).set(w, h, 1))
+                    .mipLevels(1).arrayLayers(layers).samples(VK_SAMPLE_COUNT_1_BIT)
+                    .tiling(VK_IMAGE_TILING_OPTIMAL)
+                    .usage(VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
+                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
+                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+            LongBuffer ph = stack.mallocLong(1);
+            check(vkCreateImage(device, ci, null, ph), "vkCreateImage (array)");
+            long image = ph.get(0);
+            VkMemoryRequirements mr = VkMemoryRequirements.malloc(stack);
+            vkGetImageMemoryRequirements(device, image, mr);
+            int type = findMemoryType(mr.memoryTypeBits(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            VkMemoryAllocateInfo mai = VkMemoryAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
+                    .allocationSize(mr.size()).memoryTypeIndex(type);
+            check(vkAllocateMemory(device, mai, null, ph), "vkAllocateMemory (array)");
+            memOut[0] = ph.get(0);
+            check(vkBindImageMemory(device, image, memOut[0], 0), "vkBindImageMemory (array)");
+            VkImageViewCreateInfo vi = VkImageViewCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                    .image(image).viewType(VK_IMAGE_VIEW_TYPE_2D_ARRAY)
+                    .format(VK_FORMAT_R8G8B8A8_UNORM)
+                    .subresourceRange(VkImageSubresourceRange.calloc(stack)
+                            .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).baseMipLevel(0)
+                            .levelCount(1).baseArrayLayer(0).layerCount(layers));
+            check(vkCreateImageView(device, vi, null, ph), "vkCreateImageView (array)");
+            viewOut[0] = ph.get(0);
+            return image;
+        }
     }
 
     @Override
@@ -1461,6 +1575,15 @@ public final class VulkanGfx implements Gfx {
     public void uploadMeshData(GfxMesh meshHandle, FloatBuffer data, int floatCount) {
         VkMesh m = (VkMesh) meshHandle;
         long bytes = (long) floatCount * 4;
+        if (bytes <= 0) {
+            // Zero-vertex upload (e.g. an empty cloud rebuild in clear
+            // weather). GL treats a 0-byte glBufferData as a no-op, but a
+            // 0-size VkBuffer reports no valid memory types and allocation
+            // fails ("no memory type with properties 6"). Mark the mesh
+            // empty — draws already skip count <= 0.
+            m.floatCounts[0] = m.floatCounts[1] = 0;
+            return;
+        }
         if (m.dynamic) {
             // Bump-allocate into this slot's arena. Unlike GL (where a draw
             // executes against the data uploaded just before it), Vulkan
@@ -1493,7 +1616,7 @@ public final class VulkanGfx implements Gfx {
         long buf = createBuffer(newCap,
                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem, null, null);
-        uploadBufferOneOff(buf, data, bytes);
+        uploadBufferAsync(buf, data, bytes);
         long ob = m.buffers[0], om = m.memory[0];
         if (ob != 0) {
             queueDelete(() -> {
@@ -1510,9 +1633,16 @@ public final class VulkanGfx implements Gfx {
     }
 
     /** Stages `data` (bytes long) into a host-visible buffer and copies it
-     *  into `dst` with a one-off submit, fenced so the staging buffer can be
-     *  freed before returning. */
-    private void uploadBufferOneOff(long dst, FloatBuffer data, long bytes) {
+     *  into `dst` with a one-off submit — WITHOUT waiting on the fence.
+     *  Queue submission order guarantees the copy executes before the
+     *  current frame's command buffer, so every draw recorded after this
+     *  upload sees the copied data. Staging buffer, command buffer and
+     *  fence are freed via queueDelete: the slot's delete queue runs a full
+     *  frame later, after that frame's fence has been waited — the copy has
+     *  long completed by then. Waiting here instead cost a full GPU
+     *  round-trip per upload (~1ms), which is the 3-4ms drain burst when
+     *  several chunk meshes upload in one frame. */
+    private void uploadBufferAsync(long dst, FloatBuffer data, long bytes) {
         long[] smem = new long[1];
         ByteBuffer[] smap = new ByteBuffer[1];
         long[] saddr = new long[1];
@@ -1535,10 +1665,29 @@ public final class VulkanGfx implements Gfx {
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, null, barrier, null);
         }
-        endOneOff(cmd);
-        vkUnmapMemory(device, smem[0]);
-        vkDestroyBuffer(device, staging, null);
-        vkFreeMemory(device, smem[0], null);
+        check(vkEndCommandBuffer(cmd), "end async copy cmd");
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkSubmitInfo si = VkSubmitInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
+                    .pCommandBuffers(stack.pointers(cmd));
+            LongBuffer pf = stack.mallocLong(1);
+            VkFenceCreateInfo fci = VkFenceCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+            check(vkCreateFence(device, fci, null, pf), "async copy fence");
+            long fence = pf.get(0);
+            check(vkQueueSubmit(queue, si, fence), "async copy submit");
+            long sBuf = staging, sMem = smem[0], f = fence;
+            VkCommandBuffer c = cmd;
+            queueDelete(() -> {
+                vkWaitForFences(device, new long[]{f}, true, -1L); // returns instantly: copy ran before the frame that gated this delete queue
+                vkDestroyFence(device, f, null);
+                try (MemoryStack st = MemoryStack.stackPush()) {
+                    vkFreeCommandBuffers(device, commandPool, st.pointers(c));
+                }
+                vkDestroyBuffer(device, sBuf, null);
+                vkFreeMemory(device, sMem, null);
+            });
+        }
     }
 
     /** Grows a slot's dynamic-mesh arena. The old buffer stays alive via
@@ -1603,10 +1752,13 @@ public final class VulkanGfx implements Gfx {
         if (count <= 0 || firstVertex < 0 || firstVertex + count > total) return;
         if (!passActive) clear(true, true);
         if (p.hasUbo && p.dirty) snapshotUniforms(p);
-        PipeKey key = new PipeKey(m.attribs, asLines, blendOn, depthTestOn, depthWriteOn,
+        scratchKey.set(m.attribs, asLines, blendOn, depthTestOn, depthWriteOn,
                 lequal, cullOn, polyOn, polyUnits);
-        Long pipelineBoxed = p.pipelines.get(key);
-        long pipeline = pipelineBoxed == null ? createPipeline(p, key) : pipelineBoxed;
+        Long pipelineBoxed = p.pipelines.get(scratchKey);
+        long pipeline = pipelineBoxed == null
+                ? createPipeline(p, new PipeKey(m.attribs, asLines, blendOn, depthTestOn,
+                        depthWriteOn, lequal, cullOn, polyOn, polyUnits))
+                : pipelineBoxed;
         VkCommandBuffer cmd = cmds[slot];
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         if (p.hasUbo) {
@@ -1670,9 +1822,20 @@ public final class VulkanGfx implements Gfx {
     }
 
     private static final class PipeKey {
-        final int[] attribs;
-        final boolean lines, blend, depthTest, depthWrite, lequal, cull, polyOn;
-        final float polyUnits;
+        int[] attribs;
+        boolean lines, blend, depthTest, depthWrite, lequal, cull, polyOn;
+        float polyUnits;
+        /** Fields are non-final so a single scratch instance can serve all
+         *  lookups (one PipeKey per drawMesh call was ~100+ allocations per
+         *  frame of pure garbage); keys STORED in the pipelines map are
+         *  never mutated after construction. */
+        void set(int[] attribs, boolean lines, boolean blend, boolean depthTest,
+                 boolean depthWrite, boolean lequal, boolean cull, boolean polyOn, float polyUnits) {
+            this.attribs = attribs; this.lines = lines; this.blend = blend;
+            this.depthTest = depthTest; this.depthWrite = depthWrite;
+            this.lequal = lequal; this.cull = cull; this.polyOn = polyOn;
+            this.polyUnits = polyUnits;
+        }
         PipeKey(int[] attribs, boolean lines, boolean blend, boolean depthTest,
                 boolean depthWrite, boolean lequal, boolean cull, boolean polyOn, float polyUnits) {
             this.attribs = attribs;
@@ -1715,6 +1878,11 @@ public final class VulkanGfx implements Gfx {
     }
 
     private long createPipeline(VkProgram p, PipeKey key) {
+        net.openvoxel.engine.rendering.RenderStats.log("PIPELINE-CREATED attribs="
+                + java.util.Arrays.toString(key.attribs) + " lines=" + key.lines
+                + " blend=" + key.blend + " depthTest=" + key.depthTest
+                + " depthWrite=" + key.depthWrite + " lequal=" + key.lequal
+                + " cull=" + key.cull + " poly=" + key.polyOn + "/" + key.polyUnits);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
             stages.get(0).sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
