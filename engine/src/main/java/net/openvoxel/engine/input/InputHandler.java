@@ -16,7 +16,6 @@ import net.openvoxel.engine.physics.PhysicsEngine;
 import net.openvoxel.engine.physics.PhysicsEngine.AABB;
 
 import org.lwjgl.glfw.GLFW;
-import org.lwjgl.opengl.GL30;
 import org.joml.Vector3f;
 
 public class InputHandler {
@@ -39,6 +38,11 @@ public class InputHandler {
     /** Client-set factory for the I-key menu (builder-designed screens live
      *  in the client module; the engine can't reference them directly). */
     private java.util.function.Supplier<net.openvoxel.engine.gui.GUI> customInventory;
+
+    /** Rebindable action key (Settings-owned; movement stays fixed). */
+    private static int key(String action) {
+        return net.openvoxel.engine.Settings.get().bind(action);
+    }
 
     public void setCustomInventory(java.util.function.Supplier<net.openvoxel.engine.gui.GUI> factory) {
         this.customInventory = factory;
@@ -77,6 +81,15 @@ public class InputHandler {
     PauseMenu pauseMenu;
     PlayerInventory inventoryMenu;
 
+    /** Fired on every in-world key press edge. The client wires this to
+     *  KEY_PRESS so the server can post PlayerKeyPressEvent. */
+    public static volatile java.util.function.Consumer<Key> keyPressHook;
+
+    /** Fired on each in-world mouse wheel notch (+1 = next slot,
+     *  -1 = previous). The client wires this to the hotbar wheel
+     *  selection (SLOT_CLICK / CLICK_HOTBAR). */
+    public static volatile java.util.function.IntConsumer hotbarScrollHook;
+
     public InputHandler(long window, Camera camera, PhysicsEngine physics, VoxelEngine voxelEngine) {
         this.voxelEngine = voxelEngine;
         this.window = window;
@@ -85,6 +98,35 @@ public class InputHandler {
         camera.setInput(this);
 
         GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_DISABLED);
+        // Discrete key presses are reported to the server (v13) so plugins
+        // can bind keys. PRESS edges only, and only in-world — a GUI that
+        // captures typing (chat, inventory search) swallows the key.
+        GLFW.glfwSetKeyCallback(window, (win, key, scancode, action, mods) -> {
+            // Preserve the engine's GUI key routing (chat, text fields) --
+            // GLFW allows ONE key callback per window; this replaces the
+            // one VoxelEngine installed, so it must forward the same events.
+            if (action == GLFW.GLFW_PRESS && UIManager.get().hasActiveGUIs()) {
+                UIManager.get().onKeyPress(key);
+            }
+            if (action != GLFW.GLFW_PRESS) return;
+            if (UIManager.get().hasActiveGUIs()) return;
+            java.util.function.Consumer<Key> hook = keyPressHook;
+            if (hook != null) hook.accept(Key.fromCode(key));
+        });
+        // Wheel: GUIs get scroll events (preserving VoxelEngine's menu-mode
+        // routing -- GLFW allows ONE scroll callback per window, so this
+        // replaces the one VoxelEngine installed and must forward to it);
+        // in-world notches drive the hotbar selection.
+        GLFW.glfwSetScrollCallback(window, (win, dx, dy) -> {
+            if (UIManager.get().hasActiveGUIs()) {
+                double[] cx = new double[1], cy = new double[1];
+                GLFW.glfwGetCursorPos(window, cx, cy);
+                UIManager.get().onScroll((int) cx[0], (int) cy[0], dy);
+                return;
+            }
+            java.util.function.IntConsumer hook = hotbarScrollHook;
+            if (hook != null && dy != 0) hook.accept(dy > 0 ? -1 : 1);
+        });
         GLFW.glfwSetCursorPosCallback(window, (win, xpos, ypos) -> {
             if (paused) return;
 
@@ -387,8 +429,8 @@ public class InputHandler {
         // here next frame (edge state reset by the close) and re-opens it.
         if (net.openvoxel.engine.ui.UIManager.get().hasActiveGUIs()) {
             // Still track edges so the release isn't misread as a press later.
-            escWasDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_ESCAPE) == GLFW.GLFW_PRESS;
-            eWasDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_E) == GLFW.GLFW_PRESS;
+        escWasDown = GLFW.glfwGetKey(window, key("pause")) == GLFW.GLFW_PRESS;
+        eWasDown = GLFW.glfwGetKey(window, key("inventory")) == GLFW.GLFW_PRESS;
             leftWasDown = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
             middleWasDown = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_MIDDLE) == GLFW.GLFW_PRESS;
             rightWasDown = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
@@ -446,11 +488,11 @@ public class InputHandler {
         boolean leftDown   = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_LEFT)   == GLFW.GLFW_PRESS;
         boolean middleDown = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_MIDDLE) == GLFW.GLFW_PRESS;
         boolean rightDown  = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_RIGHT)  == GLFW.GLFW_PRESS;
-        boolean escDown    = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_ESCAPE) == GLFW.GLFW_PRESS;
-        boolean eDown      = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_E)       == GLFW.GLFW_PRESS;
-        boolean f3Down     = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_F3)      == GLFW.GLFW_PRESS;
-        boolean tDown      = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_T)       == GLFW.GLFW_PRESS;
-        boolean iDown      = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_I)       == GLFW.GLFW_PRESS;
+        boolean escDown    = GLFW.glfwGetKey(window, key("pause"))        == GLFW.GLFW_PRESS;
+        boolean eDown      = GLFW.glfwGetKey(window, key("inventory"))    == GLFW.GLFW_PRESS;
+        boolean f3Down     = GLFW.glfwGetKey(window, key("debug"))       == GLFW.GLFW_PRESS;
+        boolean tDown      = GLFW.glfwGetKey(window, key("chat"))        == GLFW.GLFW_PRESS;
+        boolean iDown      = GLFW.glfwGetKey(window, key("inventoryMenu")) == GLFW.GLFW_PRESS;
 
         // T: open chat input (MC-style). While a GUI is open the key goes to
         // the GUI's own handler instead — no double-open.
@@ -466,7 +508,7 @@ public class InputHandler {
         }
 
         // R: respawn when dead.
-        boolean rDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_R) == GLFW.GLFW_PRESS;
+        boolean rDown = GLFW.glfwGetKey(window, key("respawn")) == GLFW.GLFW_PRESS;
         if (rDown && !rWasDown && voxelEngine.getLocalPlayer() != null
                 && voxelEngine.getLocalPlayer().dead) {
             voxelEngine.respawnLocalPlayer();
@@ -474,7 +516,7 @@ public class InputHandler {
         rWasDown = rDown;
 
         // F5: third-person view (debug player model).
-        boolean f5Down = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_F5) == GLFW.GLFW_PRESS;
+        boolean f5Down = GLFW.glfwGetKey(window, key("perspective")) == GLFW.GLFW_PRESS;
         if (f5Down && !f5WasDown) {
             camera.toggleThirdPerson();
         }
@@ -569,7 +611,16 @@ public class InputHandler {
         if (eDown && !eWasDown && (now - ePressTime) >= CLICK_COOLDOWN_SEC) {
             ePressTime = now;
             if (!UIManager.get().hasActiveGUIs()) {
-                UIManager.get().openGUI(inventoryMenu);
+                // E is the creative palette — server says who's creative
+                // (GAME_MODE packet). Survival players get their item
+                // inventory instead (same key, like MC).
+                net.openvoxel.engine.entity.PlayerEntity lp = voxelEngine.getLocalPlayer();
+                if (lp != null && lp.gameMode != net.openvoxel.engine.net.Protocol.MODE_CREATIVE) {
+                    if (customInventory != null)
+                        UIManager.get().openGUI(customInventory.get());
+                } else {
+                    UIManager.get().openGUI(inventoryMenu);
+                }
             }
             eWasDown = eDown;
             return;

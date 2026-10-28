@@ -230,8 +230,6 @@ final class BlockSectionStorage {
 
 
     byte[] serialize() {
-        byte version = 3; // v3: 64-bit block states (BlockState)
-
         int palSize = inverse.size();
         int len = data.length;
 
@@ -247,7 +245,7 @@ final class BlockSectionStorage {
         byte[] out = new byte[capacity];
         int pos = 0;
 
-        out[pos++] = version;
+        out[pos++] = (byte) SECTION_VERSION_CURRENT;
         out[pos++] = (byte) (direct ? 1 : 0);
         out[pos++] = (byte) bitsPerBlock;
 
@@ -293,13 +291,57 @@ final class BlockSectionStorage {
              | (((long)arr[pos + 7] & 0xFFL) << 56);
     }
 
-    static BlockSectionStorage deserialize(byte[] arr) {
-        int pos = 0;
+    // ---- section codec registry ----
+    // Wire/save format for sections is version-stamped (first byte of the
+    // blob). Decoders for old versions are FROZEN: a format change adds a new
+    // version + decoder here and never edits an existing one. Chunks loaded
+    // from an old version are marked dirty by the caller (see peekVersion)
+    // so the next save rewrites them in the current format — worlds upgrade
+    // themselves lazily, no bulk migration pass, no updater tool.
 
-        byte version = arr[pos++];
-        if (version < 1 || version > 3)
-            throw new IllegalArgumentException("Unsupported BlockSectionStorage version: " + version);
-        final boolean migrate = (version <= 2); // v1: overloaded bits; v2: 32-bit states
+    /** Version this build WRITES. v3 = 64-bit block states (BlockState). */
+    static final int SECTION_VERSION_CURRENT = 3;
+
+    @FunctionalInterface
+    private interface SectionDecoder {
+        BlockSectionStorage decode(byte[] arr);
+    }
+
+    private static final java.util.Map<Integer, SectionDecoder> DECODERS = new java.util.HashMap<>();
+    static {
+        DECODERS.put(1, BlockSectionStorage::decodeV1); // overloaded-bit layout
+        DECODERS.put(2, BlockSectionStorage::decodeV2); // 32-bit states
+        DECODERS.put(3, BlockSectionStorage::decodeV3); // 64-bit states (current)
+    }
+
+    /** Version stamp of a serialized blob, without decoding it. */
+    static int peekVersion(byte[] arr) {
+        int v = arr[0] & 0xFF;
+        if (!DECODERS.containsKey(v))
+            throw new IllegalArgumentException("Unsupported BlockSectionStorage version: " + v);
+        return v;
+    }
+
+    static BlockSectionStorage deserialize(byte[] arr) {
+        int version = peekVersion(arr);
+        return DECODERS.get(version).decode(arr);
+    }
+
+    // v1: overloaded bit layout (pre-2026-10-04). FROZEN — never edit.
+    private static BlockSectionStorage decodeV1(byte[] arr) {
+        return decodeLegacy(arr, 1);
+    }
+
+    // v2: 32-bit state layout (2026-10-04..05). FROZEN — never edit.
+    private static BlockSectionStorage decodeV2(byte[] arr) {
+        return decodeLegacy(arr, 2);
+    }
+
+    // Shared body of the frozen v1/v2 decoders (both 32-bit palette entries
+    // with a per-version state transform). Also frozen.
+    private static BlockSectionStorage decodeLegacy(byte[] arr, final int version) {
+        int pos = 0;
+        pos++; // version byte, already dispatched
 
         boolean direct = arr[pos++] != 0;
         int bits = arr[pos++] & 0xFF;
@@ -317,9 +359,9 @@ final class BlockSectionStorage {
         s.inverse.ensureCapacity(palSize);
 
         for (int i = 0; i < palSize; i++) {
-            long id = (version == 3) ? readLongLE(arr, pos) : (readIntLE(arr, pos) & 0xFFFFFFFFL);
-            pos += (version == 3) ? 8 : 4;
-            if (migrate) id = (version == 1) ? BlockState.migrateV1((int) id) : BlockState.fromV2((int) id);
+            long id = readIntLE(arr, pos) & 0xFFFFFFFFL;
+            pos += 4;
+            id = (version == 1) ? BlockState.migrateV1((int) id) : BlockState.fromV2((int) id);
             s.palette.put(id, i);
             s.inverse.add(id);
         }
@@ -341,6 +383,55 @@ final class BlockSectionStorage {
         s.data = new long[dataLen];
 
         // Read longs
+        for (int i = 0; i < dataLen; i++) {
+            s.data[i] = readLongLE(arr, pos);
+            pos += 8;
+        }
+
+        return s;
+    }
+
+    // v3: 64-bit states (current). When the format changes again, this
+    // decoder becomes frozen too and a new one is appended above.
+    private static BlockSectionStorage decodeV3(byte[] arr) {
+        int pos = 0;
+        pos++; // version byte, already dispatched
+
+        boolean direct = arr[pos++] != 0;
+        int bits = arr[pos++] & 0xFF;
+
+        int palSize = readShortLE(arr, pos);
+        pos += 2;
+
+        BlockSectionStorage s = new BlockSectionStorage(true);
+        s.direct = direct;
+        s.bitsPerBlock = bits;
+        s.recalcPacking();
+
+        s.palette.clear();
+        s.inverse.clear();
+        s.inverse.ensureCapacity(palSize);
+
+        for (int i = 0; i < palSize; i++) {
+            long id = readLongLE(arr, pos);
+            pos += 8;
+            s.palette.put(id, i);
+            s.inverse.add(id);
+        }
+
+        int dataLen = readIntLE(arr, pos);
+        pos += 4;
+
+        int maxLongs = (int) Math.ceil((double) COUNT / Math.max(1, 64 / Math.max(1, bits)));
+        if (palSize < 0 || palSize > (1 << Math.min(bits, 16))
+                || dataLen < 0 || dataLen > maxLongs
+                || pos + 8L * dataLen > arr.length) {
+            throw new IllegalArgumentException("Corrupt section data: palSize=" + palSize
+                    + " bits=" + bits + " dataLen=" + dataLen + " (max " + maxLongs + ")");
+        }
+
+        s.data = new long[dataLen];
+
         for (int i = 0; i < dataLen; i++) {
             s.data[i] = readLongLE(arr, pos);
             pos += 8;

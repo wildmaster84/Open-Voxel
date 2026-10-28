@@ -3,6 +3,7 @@ package net.openvoxel.builder;
 import net.openvoxel.engine.ui.GLUIRenderer;
 import net.openvoxel.engine.ui.Theme;
 import net.openvoxel.engine.ui.UIManager;
+import net.openvoxel.engine.gfx.GfxFactory;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWErrorCallback;
 import org.lwjgl.opengl.GL;
@@ -17,8 +18,10 @@ import org.lwjgl.system.Callback;
 public final class BuilderMain {
 
     private long window;
+    private static String openOnBoot;
 
     public static void main(String[] args) {
+        if (args.length > 0) openOnBoot = args[0];
         new BuilderMain().run();
     }
 
@@ -29,16 +32,24 @@ public final class BuilderMain {
         // Same profile as the game: default hints (compatibility), resizable.
         GLFW.glfwDefaultWindowHints();
         GLFW.glfwWindowHint(GLFW.GLFW_RESIZABLE, GLFW.GLFW_TRUE);
-        window = GLFW.glfwCreateWindow(1280, 800, "OpenVoxel UI Builder", 0, 0);
+        window = GLFW.glfwCreateWindow(1600, 950, "OpenVoxel UI Builder", 0, 0);
         if (window == 0) throw new IllegalStateException("glfwCreateWindow failed");
 
         GLFW.glfwMakeContextCurrent(window);
         GL.createCapabilities();
         GLFW.glfwSwapInterval(1);
 
+        // The engine's UI now renders through the Gfx backend abstraction
+        // (GLUIRenderer -> Gfx.get()). The builder is GL-only, so no probe /
+        // window-hint dance: creating the backend here picks OpenGLGfx.
+        GfxFactory.create(window);
+
         UIManager.get().setWindow(window);
         installInput();
-        UIManager.get().openGUI(new DesignerScreen(1280, 800));
+        DesignerScreen designer = new DesignerScreen(1600, 950);
+        UIManager.get().openGUI(designer);
+        // optional: open a project straight from the command line
+        if (openOnBoot != null) designer.loadProject(openOnBoot);
 
         long last = System.nanoTime();
         while (!GLFW.glfwWindowShouldClose(window)) {

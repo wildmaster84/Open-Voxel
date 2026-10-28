@@ -1,0 +1,14 @@
+{
+  "id": "dust",
+  "count": 1,
+  "lifetime": [0.6, 1.4],
+  "size": [0.03, 0.06],
+  "shrink": true,
+  "gravity": -0.6,
+  "drag": 0.985,
+  "bounce": 0,
+  "velocity": { "base": [0, 0.4, 0], "spread": [0.25, 0.2, 0.25] },
+  "offset": [0.2, 0.1, 0.2],
+  "color": { "from": "#8a8a8a", "to": "#b8b8b8", "variation": 0.1 },
+  "alpha": [0.75, 0.0]
+}

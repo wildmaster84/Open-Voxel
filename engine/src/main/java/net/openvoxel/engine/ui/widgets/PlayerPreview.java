@@ -6,9 +6,6 @@ import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.GLUIRenderer;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
-import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL11C;
-import org.lwjgl.opengl.GL30;
 
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -124,30 +121,37 @@ public class PlayerPreview extends Widget {
         // rect, depth-clear just it, draw, restore. GL coordinates flip Y.
         // NOTE: use the int[] glGetIntegerv variant -- the IntBuffer variant
         // returns garbage on this JDK/LWJGL combo (verified experimentally).
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+        // The UI batch must not absorb the 3D sub-render's state changes:
+        // flush everything accumulated so far first.
+        GLUIRenderer.flush();
         int[] savedVp = new int[4];
-        GL11C.glGetIntegerv(GL11C.GL_VIEWPORT, savedVp);
+        gfx.getViewport(savedVp);
         int[] savedScissor = new int[4];
-        GL11C.glGetIntegerv(GL11C.GL_SCISSOR_BOX, savedScissor);
-        boolean scissorWas = GL11C.glIsEnabled(GL11C.GL_SCISSOR_TEST);
-        boolean depthWas = GL11C.glIsEnabled(GL11C.GL_DEPTH_TEST);
+        gfx.getScissorBox(savedScissor);
+        boolean scissorWas = gfx.isScissorEnabled();
+        boolean depthWas = gfx.isDepthTestEnabled();
         int winH = savedVp[3];
         // Widget coords are in the current UI space, which may be DESIGN
-        // units inside a ScaleBox: map through the fixed-function modelview
-        // (scale + translate) into true window pixels. GL coords flip Y.
-        float[] mv = new float[16];
-        GL11C.glGetFloatv(GL11.GL_MODELVIEW_MATRIX, mv);
-        float wx0 = x * mv[0] + mv[12], wy0 = y * mv[5] + mv[13];
-        float wx1 = (x + width) * mv[0] + mv[12], wy1 = (y + height) * mv[5] + mv[13];
-        int vx = Math.round(Math.min(wx0, wx1)), vw = Math.round(Math.abs(wx1 - wx0));
-        int vh = Math.round(Math.abs(wy1 - wy0));
-        int vy = Math.round(winH - Math.max(wy0, wy1));
+        // units inside a ScaleBox: map through the UI transform (scale +
+        // translate) into true window pixels. GL coords flip Y.
+        Matrix4f mv = GLUIRenderer.getModelView();
+        // JOML is m<column><row>: translation lives in m30/m31 (NOT m03/m13).
+        float wx0 = x * mv.m00() + mv.m30(), wy0 = y * mv.m11() + mv.m31();
+        float wx1 = (x + width) * mv.m00() + mv.m30(), wy1 = (y + height) * mv.m11() + mv.m31();
+        // Viewport/scissor take PHYSICAL framebuffer pixels; the mapped rect
+        // is window (UI) coordinates. Scale on DPI-scaled displays. winH is
+        // the saved viewport height, which is already physical.
+        float sx = GLUIRenderer.getFbScaleX(), sy = GLUIRenderer.getFbScaleY();
+        int vx = Math.round(Math.min(wx0, wx1) * sx), vw = Math.round(Math.abs(wx1 - wx0) * sx);
+        int vh = Math.round(Math.abs(wy1 - wy0) * sy);
+        int vy = Math.round(winH - Math.max(wy0, wy1) * sy);
         if (vw < 2 || vh < 2) return;
 
-        GL11.glViewport(vx, vy, vw, vh);
-        GL11.glEnable(GL11.GL_SCISSOR_TEST);
-        GL11.glScissor(vx, vy, vw, vh);
-        GL11.glEnable(GL11.GL_DEPTH_TEST);
-        GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
+        gfx.viewport(vx, vy, vw, vh);
+        gfx.setScissor(true, vx, vy, vw, vh);
+        gfx.setDepthTest(true);
+        gfx.clear(false, true);
 
         Matrix4f proj = new Matrix4f().perspective(
                 (float) Math.toRadians(fov), (float) vw / Math.max(1, vh), 0.1f, 100f);
@@ -161,14 +165,13 @@ public class PlayerPreview extends Widget {
         pr.render(new Vector3f(0f, 0f, 0f), yawDeg + spinYaw, 0f, 0f,
                 walkPhase, walk ? (run ? 1f : 0.8f) : 0f, prPose, proj, view);
 
-        GL11.glViewport(savedVp[0], savedVp[1], savedVp[2], savedVp[3]);
+        gfx.viewport(savedVp[0], savedVp[1], savedVp[2], savedVp[3]);
         if (scissorWas) {
-            GL11.glScissor(savedScissor[0], savedScissor[1], savedScissor[2], savedScissor[3]);
+            gfx.setScissor(true, savedScissor[0], savedScissor[1], savedScissor[2], savedScissor[3]);
         } else {
-            GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            gfx.setScissor(false, 0, 0, 0, 0);
         }
-        if (!depthWas) GL11.glDisable(GL11.GL_DEPTH_TEST); // the 2D pass expects it off
-        GL30.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+        if (!depthWas) gfx.setDepthTest(false); // the 2D pass expects it off
     }
 
     /** Resolves (once per prop change) the shared renderer for the configured props. */

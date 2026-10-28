@@ -4,11 +4,12 @@ import net.openvoxel.engine.entity.FallingBlockEntity;
 import net.openvoxel.engine.entity.ItemEntity;
 import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.rendering.Texture;
+import net.openvoxel.engine.rendering.WorldQuads;
 import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.engine.world.block.BlockType;
 import org.joml.Matrix4f;
+import org.joml.Vector3f;
 import org.joml.Vector3d;
-import org.lwjgl.opengl.GL11;
 
 import java.util.Map;
 import java.util.Set;
@@ -90,16 +91,7 @@ public final class ItemDrops {
         Vector3d cam = VoxelEngine.getEngine().getCamera().getPosition();
         double camX = cam.x, camY = cam.y + Camera.EYE_OFFSET, camZ = cam.z;
 
-        // Set up 3D state for immediate-mode drawing (same as FallingBlocks).
-        GL11.glMatrixMode(GL11.GL_PROJECTION);
-        float[] proj = new float[16];
-        projection.get(proj);
-        GL11.glLoadMatrixf(proj);
-        GL11.glMatrixMode(GL11.GL_MODELVIEW);
-        float[] mv = new float[16];
-        view.get(mv);
-        GL11.glLoadMatrixf(mv);
-        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        WorldQuads.begin(projection, view);
 
         for (Tracked t : drops.values()) {
             ItemEntity e = t.entity;
@@ -134,22 +126,31 @@ public final class ItemDrops {
             float brightness = sampleBrightness(world, lightEngine, dayFactor,
                     e.position.x, e.position.y, e.position.z);
 
-            GL11.glPushMatrix();
-            GL11.glTranslatef((float) (e.position.x - camX),
-                    (float) (e.position.y - camY),
-                    (float) (e.position.z - camZ));
+            // NBT-attached particles: a stack whose data carries a "particles"
+            // tag emits its style while the drop exists (stateless call —
+            // the engine rate-limits by dt).
+            net.openvoxel.engine.particles.ParticleEngine.ambientFromNbt(
+                    e.stack().data(), e.position.x, e.position.y + 0.3, e.position.z, dt);
+
             // MC-style idle animation (client-side cosmetic only): a slow
             // spin + gentle bob once the drop is resting.
             float lift = CUBE_HALF;
+            float spin = 0f;
             if (e.landed) {
                 float phase = (e.entityId & 15) * 0.7f; // desync nearby drops
-                GL11.glRotatef(t.age * 90f + phase * 60f, 0f, 1f, 0f);
+                spin = t.age * 90f + phase * 60f;
                 lift += (float) Math.sin(t.age * 2f + phase) * 0.05f;
             }
-            GL11.glTranslatef(0f, lift, 0f);
-            drawStack(e.stack(), CUBE_HALF, QUAD_HALF, brightness);
-            GL11.glPopMatrix();
+            // The old GL stack: translate(pos) * rotateY(spin) * translate(lift).
+            TMP_MAT.identity()
+                    .translate((float) (e.position.x - camX),
+                            (float) (e.position.y - camY),
+                            (float) (e.position.z - camZ))
+                    .rotateY((float) Math.toRadians(spin))
+                    .translate(0f, lift, 0f);
+            drawStack(e.stack(), CUBE_HALF, QUAD_HALF, brightness, TMP_MAT);
         }
+        WorldQuads.end();
     }
 
     // ---- shared stack drawing (ground drops + remote held items) ----
@@ -159,13 +160,14 @@ public final class ItemDrops {
      *  as a flat icon quad. A missing icon texture skips the draw rather
      *  than crashing the frame. Flat items take the stack's RGB color tint
      *  (ItemStack.color, -1 = none) — same rule as ItemSlot.drawStackIcon. */
-    static void drawStack(ItemStack stack, float cubeHalf, float quadHalf, float brightness) {
+    static void drawStack(ItemStack stack, float cubeHalf, float quadHalf, float brightness,
+                          Matrix4f m) {
         BlockType block = stack.material().block();
         if (block != null) {
-            drawMiniCube(block, cubeHalf, brightness);
+            drawMiniCube(block, cubeHalf, brightness, m);
         } else {
             Texture tex = itemTexture(stack.material().texturePath());
-            if (tex != null) drawFlatItem(tex, quadHalf, brightness, stack.color(-1));
+            if (tex != null) drawFlatItem(tex, quadHalf, brightness, stack.color(-1), m);
         }
     }
 
@@ -175,27 +177,28 @@ public final class ItemDrops {
      *  upright (bottom edge -> v=0, matching the chunk mesher — the
      *  falling-block cube this descends from maps them flipped, which a
      *  static mini block can't hide the way a tumbling one does). */
-    static void drawMiniCube(BlockType type, float half, float brightness) {
+    static void drawMiniCube(BlockType type, float half, float brightness, Matrix4f m) {
         float h = half;
         // MC directional face shading: top=1.0, bottom=0.5, N/S=0.6, E/W=0.8
         // (same values ChunkMesher.FACE_SHADE bakes into chunk AO).
-        face(type, 0, brightness, 1.0f, // Top (+Y)
+        face(type, 0, brightness, 1.0f, m, // Top (+Y)
                 -h,  h, -h,   h,  h, -h,   h,  h,  h,  -h,  h,  h);
-        face(type, 1, brightness, 0.5f, // Bottom (-Y)
+        face(type, 1, brightness, 0.5f, m, // Bottom (-Y)
                 -h, -h,  h,   h, -h,  h,   h, -h, -h,  -h, -h, -h);
-        face(type, 4, brightness, 0.6f, // North (-Z)
+        face(type, 4, brightness, 0.6f, m, // North (-Z)
                  h, -h, -h,   h,  h, -h,  -h,  h, -h,  -h, -h, -h);
-        face(type, 5, brightness, 0.6f, // South (+Z)
+        face(type, 5, brightness, 0.6f, m, // South (+Z)
                 -h, -h,  h,  -h,  h,  h,   h,  h,  h,   h, -h,  h);
-        face(type, 2, brightness, 0.8f, // West (-X)
+        face(type, 2, brightness, 0.8f, m, // West (-X)
                 -h, -h, -h,  -h,  h, -h,  -h,  h,  h,  -h, -h,  h);
-        face(type, 3, brightness, 0.8f, // East (+X)
+        face(type, 3, brightness, 0.8f, m, // East (+X)
                  h, -h,  h,   h,  h,  h,   h,  h, -h,   h, -h, -h);
     }
 
     /** One cube face with its own texture bind (face 0..5 per BlockType's
-     *  convention; null texture skips just that face). */
-    private static void face(BlockType type, int faceIdx, float brightness, float shade,
+     *  convention; null texture skips just that face). Corners are local
+     *  space, transformed by m into camera-relative world space. */
+    private static void face(BlockType type, int faceIdx, float brightness, float shade, Matrix4f m,
                              float x1, float y1, float z1,
                              float x2, float y2, float z2,
                              float x3, float y3, float z3,
@@ -203,59 +206,73 @@ public final class ItemDrops {
         Texture tex = type.getTextureForFace(faceIdx);
         if (tex == null) tex = type.getTextureForFace(0);
         if (tex == null) return;
-        tex.bind();
+        corner(m, x1, y1, z1, C, 0);
+        corner(m, x2, y2, z2, C, 3);
+        corner(m, x3, y3, z3, C, 6);
+        corner(m, x4, y4, z4, C, 9);
         float v = brightness * shade;
-        GL11.glColor4f(v, v, v, 1f);
-        GL11.glBegin(GL11.GL_QUADS);
         if (faceIdx <= 1) {
             // Top/bottom: the falling-block cube's mapping (texture top edge
             // toward -Z); rotation on a horizontal face reads fine.
-            GL11.glTexCoord2f(0, 1); GL11.glVertex3f(x1, y1, z1);
-            GL11.glTexCoord2f(0, 0); GL11.glVertex3f(x2, y2, z2);
-            GL11.glTexCoord2f(1, 0); GL11.glVertex3f(x3, y3, z3);
-            GL11.glTexCoord2f(1, 1); GL11.glVertex3f(x4, y4, z4);
+            UV_TB[0] = 0; UV_TB[1] = 1;
+            UV_TB[2] = 0; UV_TB[3] = 0;
+            UV_TB[4] = 1; UV_TB[5] = 0;
+            UV_TB[6] = 1; UV_TB[7] = 1;
         } else {
             // Sides: upright — bottom edge v=0, top edge v=1 (chunk mesher's
             // convention; v=1 samples the image's top row in this engine).
-            GL11.glTexCoord2f(0, 0); GL11.glVertex3f(x1, y1, z1);
-            GL11.glTexCoord2f(0, 1); GL11.glVertex3f(x2, y2, z2);
-            GL11.glTexCoord2f(1, 1); GL11.glVertex3f(x3, y3, z3);
-            GL11.glTexCoord2f(1, 0); GL11.glVertex3f(x4, y4, z4);
+            UV_TB[0] = 0; UV_TB[1] = 0;
+            UV_TB[2] = 0; UV_TB[3] = 1;
+            UV_TB[4] = 1; UV_TB[5] = 1;
+            UV_TB[6] = 1; UV_TB[7] = 0;
         }
-        GL11.glEnd();
+        WorldQuads.quad(tex, C, UV_TB, v, v, v, 1f, false);
     }
 
     /** Flat item icon: a vertical textured card in the local XY plane,
      *  drawn both windings (unmirrored from behind) with alpha cutout —
      *  icons carry transparent edges. rgb < 0 means no color tint. */
-    static void drawFlatItem(Texture tex, float half, float brightness, int rgb) {
-        boolean wasCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
-        if (wasCull) GL11.glDisable(GL11.GL_CULL_FACE);
-        GL11.glEnable(GL11.GL_ALPHA_TEST);
-        GL11.glAlphaFunc(GL11.GL_GREATER, 0.5f);
-        tex.bind();
+    static void drawFlatItem(Texture tex, float half, float brightness, int rgb, Matrix4f m) {
         float r = 1f, g = 1f, b = 1f;
         if (rgb >= 0) {
             r = ((rgb >> 16) & 0xFF) / 255f;
             g = ((rgb >> 8) & 0xFF) / 255f;
             b = (rgb & 0xFF) / 255f;
         }
-        GL11.glColor4f(brightness * r, brightness * g, brightness * b, 1f);
         float h = half;
-        GL11.glBegin(GL11.GL_QUADS);
         // Front (seen from +Z): bottom edge v=0, top edge v=1 — upright.
-        GL11.glTexCoord2f(0, 0); GL11.glVertex3f(-h, -h, 0);
-        GL11.glTexCoord2f(1, 0); GL11.glVertex3f( h, -h, 0);
-        GL11.glTexCoord2f(1, 1); GL11.glVertex3f( h,  h, 0);
-        GL11.glTexCoord2f(0, 1); GL11.glVertex3f(-h,  h, 0);
+        corner(m, -h, -h, 0, C, 0);
+        corner(m,  h, -h, 0, C, 3);
+        corner(m,  h,  h, 0, C, 6);
+        corner(m, -h,  h, 0, C, 9);
+        UV_FLAT[0] = 0; UV_FLAT[1] = 0;
+        UV_FLAT[2] = 1; UV_FLAT[3] = 0;
+        UV_FLAT[4] = 1; UV_FLAT[5] = 1;
+        UV_FLAT[6] = 0; UV_FLAT[7] = 1;
+        WorldQuads.quad(tex, C, UV_FLAT, brightness * r, brightness * g, brightness * b, 1f, true);
         // Back (seen from -Z), UVs swapped so the icon isn't mirrored.
-        GL11.glTexCoord2f(0, 0); GL11.glVertex3f( h, -h, 0);
-        GL11.glTexCoord2f(1, 0); GL11.glVertex3f(-h, -h, 0);
-        GL11.glTexCoord2f(1, 1); GL11.glVertex3f(-h,  h, 0);
-        GL11.glTexCoord2f(0, 1); GL11.glVertex3f( h,  h, 0);
-        GL11.glEnd();
-        GL11.glDisable(GL11.GL_ALPHA_TEST);
-        if (wasCull) GL11.glEnable(GL11.GL_CULL_FACE);
+        corner(m,  h, -h, 0, C, 0);
+        corner(m, -h, -h, 0, C, 3);
+        corner(m, -h,  h, 0, C, 6);
+        corner(m,  h,  h, 0, C, 9);
+        WorldQuads.quad(tex, C, UV_FLAT, brightness * r, brightness * g, brightness * b, 1f, true);
+    }
+
+    // ---- shared scratch (render thread only) ----
+    private static final Matrix4f TMP_MAT = new Matrix4f();
+    private static final Vector3f TMP_VEC = new Vector3f();
+    private static final float[] C = new float[12];
+    private static final float[] UV_TB = new float[8];
+    private static final float[] UV_FLAT = new float[8];
+
+    /** Transforms one local-space corner into camera-relative world
+     *  space — the JOML replacement for the old GL matrix stack. */
+    private static void corner(Matrix4f m, float x, float y, float z, float[] out, int i) {
+        TMP_VEC.set(x, y, z);
+        m.transformPosition(TMP_VEC);
+        out[i] = TMP_VEC.x;
+        out[i + 1] = TMP_VEC.y;
+        out[i + 2] = TMP_VEC.z;
     }
 
     /** FallingBlocks' light formula, shared by the drop + held-item passes:

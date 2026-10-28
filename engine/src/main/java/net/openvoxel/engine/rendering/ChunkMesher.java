@@ -57,12 +57,19 @@ public final class ChunkMesher {
         /** Chunk blockVersion at mesh start; renderer drops meshes built from
          *  older block data than what's now in the chunk (stale in-flight meshes). */
         public final int blockVersionAtBuild;
+        /** Chunk-local Y bounds of all emitted geometry; lets the renderer's
+         *  frustum test reject empty vertical spans (caves, sky) cheaply. */
+        public final float minY;
+        public final float maxY;
         Result(Map<Texture, float[]> opaque, Map<Texture, float[]> translucent,
-               int[] neighborLightVersions, int blockVersionAtBuild) {
+               int[] neighborLightVersions, int blockVersionAtBuild,
+               float minY, float maxY) {
             this.opaque = opaque;
             this.translucent = translucent;
             System.arraycopy(neighborLightVersions, 0, this.neighborLightVersions, 0, 4);
             this.blockVersionAtBuild = blockVersionAtBuild;
+            this.minY = minY;
+            this.maxY = maxY;
         }
     }
 
@@ -194,7 +201,25 @@ public final class ChunkMesher {
         for (Map.Entry<Texture, Batch> e : opaque.entrySet()) o.put(e.getKey(), e.getValue().toArray());
         Map<Texture, float[]> t = new HashMap<>(trans.size());
         for (Map.Entry<Texture, Batch> e : trans.entrySet()) t.put(e.getKey(), e.getValue().toArray());
-        return new Result(o, t, neighborLightVersions, blockVersionAtBuild);
+        // Y bounds across all batches (stride 8: y is float 1). One linear
+        // scan per chunk — negligible next to the meshing itself.
+        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+        for (float[] arr : o.values()) {
+            for (int i = 1; i < arr.length; i += FLOATS_PER_VERTEX) {
+                float y = arr[i];
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+        for (float[] arr : t.values()) {
+            for (int i = 1; i < arr.length; i += FLOATS_PER_VERTEX) {
+                float y = arr[i];
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+        if (minY > maxY) { minY = 0f; maxY = 0f; } // fully empty chunk
+        return new Result(o, t, neighborLightVersions, blockVersionAtBuild, minY, maxY);
     }
 
     // ---- face culling (property-driven) ----

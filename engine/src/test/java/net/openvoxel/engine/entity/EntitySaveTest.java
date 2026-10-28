@@ -37,7 +37,7 @@ public final class EntitySaveTest {
         check("username", "Steve".equals(r.username));
 
         // Inventory + hands round-trip through entities.dat.
-        net.openvoxel.engine.item.ItemLoader.loadDefaults();
+        net.openvoxel.engine.item.TestItems.ensure();
         net.openvoxel.engine.item.ItemLoader.registerBlockItems();
         PlayerEntity p2 = new PlayerEntity();
         p2.uuid = "uuid-inv";

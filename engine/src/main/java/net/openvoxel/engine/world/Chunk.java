@@ -286,8 +286,18 @@ public class Chunk {
         return AIR_SECTION_BYTES;
     }
 
+    /** Chunk-blob format version this build writes. History:
+     *  v1: sections + trailing block entities (current layout).
+     *  v0 (implicit): pre-stamp blobs — sections only, EOF-tolerant entity
+     *      tail. Detected on read (see read()); never written again. */
+    static final int FORMAT_VER = 1;
+
     public void write(java.io.DataOutput out) throws java.io.IOException {
-        out.writeInt(SECTION_COUNT);
+        // Version stamp packed with the section count in one i32: high u16
+        // = format version, low u16 = SECTION_COUNT. A legacy blob starts
+        // with a bare i32 SECTION_COUNT (= 0x00000010), whose high u16 reads
+        // as 0 — that is the v0 signature. No peeking needed on read.
+        out.writeInt((FORMAT_VER << 16) | SECTION_COUNT);
         for (int i = 0; i < SECTION_COUNT; i++) {
             byte[] secBytes = (sections[i] != null) ? sections[i].serialize() : airSectionBytes();
             out.writeInt(secBytes.length);
@@ -304,14 +314,26 @@ public class Chunk {
     }
 
     public void read(java.io.DataInput in) throws java.io.IOException {
-        int count = in.readInt();
+        int head = in.readInt();
+        int ver = head >>> 16;
+        int count = head & 0xFFFF;
+        if (ver > FORMAT_VER) {
+            throw new IOException("Chunk format version " + ver + " is newer than this build ("
+                    + FORMAT_VER + ") — update the game");
+        }
         if (count != SECTION_COUNT) {
             throw new IOException("Mismatched section count: " + count + " (expected " + SECTION_COUNT + ")");
         }
+        // ver == 0 means a legacy (pre-stamp) blob: same layout as v1 below,
+        // so the only difference is that it must be re-saved to upgrade.
+        boolean needsUpgrade = (ver < FORMAT_VER);
         for (int i = 0; i < SECTION_COUNT; i++) {
             int len = in.readInt();
             byte[] secBytes = new byte[len];
             in.readFully(secBytes);
+            if (BlockSectionStorage.peekVersion(secBytes) < BlockSectionStorage.SECTION_VERSION_CURRENT) {
+                needsUpgrade = true;
+            }
             sections[i] = BlockSectionStorage.deserialize(secBytes);
         }
         try {
@@ -331,6 +353,11 @@ public class Chunk {
             }
         } catch (java.io.EOFException oldSave) {
             // Pre-block-entity save format: the blob ends after the sections.
+            needsUpgrade = true;
         }
+        // Self-upgrade: anything loaded from an older format is marked dirty
+        // so the next save rewrites it in the current format. Worlds migrate
+        // lazily as chunks are visited — no bulk pass, no updater tool.
+        if (needsUpgrade) markDirty();
     }
 }

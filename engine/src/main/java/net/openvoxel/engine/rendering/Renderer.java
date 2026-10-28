@@ -11,7 +11,6 @@ import net.openvoxel.engine.world.block.BlockType;
 
 import org.joml.Matrix4f;
 import org.joml.FrustumIntersection;
-import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.FloatBuffer;
@@ -27,12 +26,9 @@ public class Renderer {
     private ShaderProgram skyShader;
     private ShaderProgram overlayShader;
 
-    private int vaoId;
-    private int skyVao = 0, skyVbo = 0, overlayVao = 0, overlayVbo = 0;
+    private net.openvoxel.engine.gfx.GfxMesh skyMesh;
+    private net.openvoxel.engine.gfx.GfxMesh overlayMesh;
 
-    private int uProjection, uView, uModel, uBlockTexture, uDayFactor;
-    private int uSkyProjection, uSkyView, uSkyTime, uSkySunDir, uSkyMoonDir, uSkyStars;
-    private int uOverlayStrength, uOverlayColor;
 
     private final FloatBuffer matBuffer = MemoryUtil.memAllocFloat(16);
 
@@ -112,9 +108,18 @@ public class Renderer {
 
     public void toggleChunkBorders() { showChunkBorders = !showChunkBorders; }
 
-    private float timeOfDay01 = 0f;
     private volatile float currentDayFactor = 1f; // updated each frame for external queries
-    private static final float DAY_LENGTH_SEC = 4f * 60f;
+    // Clouds: drifting quads at CLOUD_Y in a hash grid. The mesh is rebuilt
+    // only when the cover bucket or camera anchor cell changes (cheap).
+    private net.openvoxel.engine.gfx.GfxMesh cloudMesh;
+    private ShaderProgram cloudShader;
+    private int cloudCoverBucket = -1, cloudAnchorX, cloudAnchorZ;
+    private double cloudDrift;
+    private int cloudVertexCount;
+    private static final int CLOUD_CELL = 24;      // blocks per cloud cell
+    private static final int CLOUD_RADIUS = 14;    // cells in each direction
+    private static final float CLOUD_Y = 192f;
+    private static final float CLOUD_WIND = 1.2f;  // blocks/s drift (+X)
 
     private static final class PendingMesh {
         final long key;
@@ -151,71 +156,19 @@ public class Renderer {
     }
 
     private void setupGL() {
-        GL30.glClearColor(0.6f,0.6f,0.6f,1.0f);
-        GL30.glEnable(GL30.GL_DEPTH_TEST);
-
-        vaoId = GL30.glGenVertexArrays();
-        GL30.glBindVertexArray(vaoId);
-        GL30.glBindVertexArray(0);
+        net.openvoxel.engine.gfx.Gfx.get().setClearColor(0.6f, 0.6f, 0.6f, 1.0f);
+        net.openvoxel.engine.gfx.Gfx.get().setDepthTest(true);
     }
 
     private void setupShaders() {
-        String vertexSrc =
-            "#version 330 core\n" +
-            "layout(location = 0) in vec3 position;\n" +
-            "layout(location = 1) in vec2 texCoord;\n" +
-            "layout(location = 2) in float ao;\n" +
-            "layout(location = 3) in float skylight;\n" +
-            "layout(location = 4) in float blockLight;\n" +
-            "out vec2 vTexCoord;\n" +
-            "out float vAO;\n" +
-            "out float vSkylight;\n" +
-            "out float vBlockLight;\n" +
-            "uniform mat4 projection;\n" +
-            "uniform mat4 view;\n" +
-            "uniform mat4 model;\n" +
-            "void main() {\n" +
-            "  gl_Position = projection * view * model * vec4(position, 1.0);\n" +
-            "  vTexCoord = texCoord;\n" +
-            "  vAO = ao;\n" +
-            "  vSkylight = skylight;\n" +
-            "  vBlockLight = blockLight;\n" +
-            "}";
-        String fragmentSrc =
-            "#version 330 core\n" +
-            "in vec2 vTexCoord;\n" +
-            "in float vAO;\n" +
-            "in float vSkylight;\n" +
-            "in float vBlockLight;\n" +
-            "out vec4 FragColor;\n" +
-            "uniform sampler2D blockTexture;\n" +
-            "uniform float uFrameOffset;\n" +
-            "uniform float uFrameScale;\n" +
-            "uniform float uDayFactor;\n" +
-            "void main() {\n" +
-            "  vec2 coord = vec2(vTexCoord.x, vTexCoord.y * uFrameScale + uFrameOffset);\n" +
-            "  vec4 tex = texture(blockTexture, coord);\n" +
-            "  if (tex.a <= 0.1) discard;\n" +
-            "  float ao = clamp(vAO, 0.0, 1.0);\n" +
-            // skylight is baked day-independent; day factor is applied here.
-            "  float brightness = max(vSkylight * (0.2 + 0.8 * uDayFactor), vBlockLight) * ao;\n" +
-            "  brightness = max(brightness, 0.12);\n" +
-            "  FragColor = vec4(tex.rgb * brightness, tex.a);\n" +
-            "}";
-
-        shader = new ShaderProgram(vertexSrc, fragmentSrc);
+        shader = new ShaderProgram(ShaderSources.CHUNK_VERT, ShaderSources.CHUNK_FRAG);
+        cloudShader = new ShaderProgram(ShaderSources.CLOUD_VERT, ShaderSources.CLOUD_FRAG);
     }
 
     private void cacheUniforms() {
         shader.use();
-        int prog = shader.getProgramId();
-        uProjection   = GL30.glGetUniformLocation(prog, "projection");
-        uView         = GL30.glGetUniformLocation(prog, "view");
-        uModel        = GL30.glGetUniformLocation(prog, "model");
-        uBlockTexture = GL30.glGetUniformLocation(prog, "blockTexture");
-        uDayFactor    = GL30.glGetUniformLocation(prog, "uDayFactor");
-        if (uBlockTexture >= 0) GL30.glUniform1i(uBlockTexture, 0);
-        GL30.glUseProgram(0);
+        shader.uniform1i("blockTexture", 0);
+        net.openvoxel.engine.gfx.Gfx.get().useProgram(null);
     }
 
     private void setupSkybox() {
@@ -228,82 +181,27 @@ public class Renderer {
            -1,-1,-1,  1, 1,-1, -1, 1,-1,  -1,-1,-1,  1,-1,-1,  1, 1,-1
         };
 
-        String vsrc =
-            "#version 330 core\n" +
-            "layout(location=0) in vec3 aPos;\n" +
-            "out vec3 vDir;\n" +
-            "uniform mat4 projection;\n" +
-            "uniform mat4 view;\n" +
-            "void main(){\n" +
-            "  vDir = aPos;\n" +
-            "  mat4 viewNoTrans = mat4(mat3(view));\n" +
-            "  vec4 pos = projection * viewNoTrans * vec4(aPos, 1.0);\n" +
-            "  gl_Position = vec4(pos.xy, pos.w, pos.w);\n" +
-            "}";
-        String fsrc =
-            "#version 330 core\n" +
-            "in vec3 vDir;\n" +
-            "out vec4 FragColor;\n" +
-            "uniform float uTime;\n" +
-            "uniform vec3 uSunDir;\n" +
-            "uniform vec3 uMoonDir;\n" +
-            "uniform float uStars;\n" +
-            "float dayAmount(float t){ float c = cos(6.2831853 * (fract(t) - 0.25)); return clamp((c+1.0)*0.5, 0.0, 1.0); }\n" +
-            "float hash(vec3 p){ p = fract(p * 0.3183099 + vec3(0.1,0.2,0.3)); p += dot(p, p.yzx + 19.19); return fract(p.x * p.y * p.z * 93.533); }\n" +
-            "float disc(vec3 dir, vec3 dirC, float r){ float d = acos(clamp(dot(dir, dirC), -1.0, 1.0)); float edge = 0.003; return smoothstep(r, r - edge, d); }\n" +
-            "void main(){ vec3 dir = normalize(vDir); float y = clamp(dir.y*0.5+0.5, 0.0, 1.0); vec3 dayTop=vec3(0.45,0.70,1.00), dayHor=vec3(0.85,0.92,1.00); vec3 nTop=vec3(0.02,0.04,0.10), nHor=vec3(0.06,0.08,0.16); float dAmt = dayAmount(uTime); vec3 top = mix(nTop, dayTop, dAmt); vec3 hor = mix(nHor, dayHor, dAmt); vec3 col = mix(hor, top, pow(y, 1.2)); float sunMask = disc(dir, normalize(uSunDir), radians(2.8)); vec3 sunCol = vec3(1.0, 0.95, 0.82); col += sunCol * sunMask * dAmt * 2.0; float moonMask = disc(dir, normalize(uMoonDir), radians(2.1)); vec3 moonCol = vec3(0.95); col += moonCol * moonMask * (1.0 - dAmt) * 0.8; float starSeed = hash(floor(dir * 512.0)); float starOn = step(0.9975, starSeed); float tw = 0.5 + 0.5 * sin(6.28318 * (starSeed * 23.17 + uTime * 120.0)); float horizonFade = smoothstep(0.0, 0.25, y); float starVis = (1.0 - dAmt) * horizonFade; col += vec3(1.0) * starOn * tw * starVis * uStars; FragColor = vec4(col, 1.0); }";
+        skyShader = new ShaderProgram(ShaderSources.SKY_VERT, ShaderSources.SKY_FRAG);
 
-        skyShader = new ShaderProgram(vsrc, fsrc);
-        int prog = skyShader.getProgramId();
-        uSkyProjection = GL30.glGetUniformLocation(prog, "projection");
-        uSkyView       = GL30.glGetUniformLocation(prog, "view");
-        uSkyTime       = GL30.glGetUniformLocation(prog, "uTime");
-        uSkySunDir  = GL30.glGetUniformLocation(prog, "uSunDir");
-        uSkyMoonDir = GL30.glGetUniformLocation(prog, "uMoonDir");
-        uSkyStars   = GL30.glGetUniformLocation(prog, "uStars");
-
-        skyVao = GL30.glGenVertexArrays();
-        skyVbo = GL30.glGenBuffers();
-        GL30.glBindVertexArray(skyVao);
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, skyVbo);
-
+        skyMesh = net.openvoxel.engine.gfx.Gfx.get().createMesh(new int[]{3}, false);
         FloatBuffer buf = MemoryUtil.memAllocFloat(verts.length);
         buf.put(verts).flip();
-        GL30.glBufferData(GL30.GL_ARRAY_BUFFER, buf, GL30.GL_STATIC_DRAW);
+        net.openvoxel.engine.gfx.Gfx.get().uploadMeshData(skyMesh, buf, verts.length);
         MemoryUtil.memFree(buf);
-
-        GL30.glEnableVertexAttribArray(0);
-        GL30.glVertexAttribPointer(0, 3, GL30.GL_FLOAT, false, 3 * Float.BYTES, 0L);
-
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-        GL30.glBindVertexArray(0);
     }
 
     private void setupUnderwaterOverlay() {
         float[] verts = { -1f, -1f,   3f, -1f,   -1f, 3f };
-        overlayVao = GL30.glGenVertexArrays();
-        overlayVbo = GL30.glGenBuffers();
-        GL30.glBindVertexArray(overlayVao);
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, overlayVbo);
+        overlayMesh = net.openvoxel.engine.gfx.Gfx.get().createMesh(new int[]{2}, false);
         java.nio.FloatBuffer fb = org.lwjgl.BufferUtils.createFloatBuffer(verts.length);
         fb.put(verts).flip();
-        GL30.glBufferData(GL30.GL_ARRAY_BUFFER, fb, GL30.GL_STATIC_DRAW);
-        GL30.glEnableVertexAttribArray(0);
-        GL30.glVertexAttribPointer(0, 2, GL30.GL_FLOAT, false, 2 * Float.BYTES, 0L);
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-        GL30.glBindVertexArray(0);
+        net.openvoxel.engine.gfx.Gfx.get().uploadMeshData(overlayMesh, fb, verts.length);
 
-        String v = "#version 330 core\nlayout(location=0) in vec2 aPos;\nvoid main(){ gl_Position = vec4(aPos, 0.0, 1.0); }";
-        String f = "#version 330 core\nout vec4 FragColor;\nuniform vec3 uColor;\nuniform float uStrength;\nvoid main(){ FragColor = vec4(uColor, uStrength); }";
-
-        overlayShader = new ShaderProgram(v, f);
-        int prog = overlayShader.getProgramId();
-        uOverlayColor    = GL30.glGetUniformLocation(prog, "uColor");
-        uOverlayStrength = GL30.glGetUniformLocation(prog, "uStrength");
+        overlayShader = new ShaderProgram(ShaderSources.OVERLAY_VERT, ShaderSources.OVERLAY_FRAG);
     }
 
     public void tick(float dt) {
-        timeOfDay01 = (timeOfDay01 + (dt / DAY_LENGTH_SEC)) % 1.0f;
+        SkyState.tick(dt);
 
         // Walk cycle for the player model: phase advances with horizontal
         // speed, amount eases toward 1 while moving and 0 when still.
@@ -344,15 +242,22 @@ public class Renderer {
                 }
             });
         }
+
+        net.openvoxel.engine.particles.ParticleEngine.tick(world, currentDayFactor, dt);
+        // Ambient weather column around the camera (server-driven state;
+        // see particles.Weather).
+        net.openvoxel.engine.particles.Weather.emitAround(camera, world, currentDayFactor, dt);
     }
 
     public void render(InputHandler input) {
+        RenderStats.beginFrame(); // diagnostic profiler
+        long t0 = System.nanoTime();
         // floor (not int-cast) so -0.5 maps to chunk -1, not 0
         int cameraChunkX = (int) Math.floor(camera.getPosition().x) >> 4;
         int cameraChunkZ = (int) Math.floor(camera.getPosition().z) >> 4;
         int renderRadius = camera.getRenderDistance();
 
-        GL30.glClear(GL30.GL_COLOR_BUFFER_BIT | GL30.GL_DEPTH_BUFFER_BIT);
+        net.openvoxel.engine.gfx.Gfx.get().clear(true, true);
 
         // Skybox first: it writes no depth, so opaque terrain draws over it
         // and translucent faces blend over it. (Drawing it last made the sky
@@ -365,13 +270,13 @@ public class Renderer {
         Matrix4f view = camera.getViewMatrix();
 
         matBuffer.clear(); projection.get(matBuffer);
-        GL30.glUniformMatrix4fv(uProjection, false, matBuffer);
+        shader.uniformMatrix4("projection", matBuffer);
 
         matBuffer.clear(); view.get(matBuffer);
-        GL30.glUniformMatrix4fv(uView, false, matBuffer);
+        shader.uniformMatrix4("view", matBuffer);
 
         matBuffer.clear(); tmpModel.identity().get(matBuffer);
-        GL30.glUniformMatrix4fv(uModel, false, matBuffer);
+        shader.uniformMatrix4("model", matBuffer);
 
         // Frustum culling: skip chunks entirely outside the view. At high
         // render distances the draw-call count (one per texture batch per
@@ -379,20 +284,25 @@ public class Renderer {
         FrustumIntersection frustum = tmpFrustum;
         frustum.set(projection.mul(view, tmpProjView));
 
-        float day = dayAmount(timeOfDay01);
-        currentDayFactor = day;
-        if (uDayFactor >= 0) GL30.glUniform1f(uDayFactor, day);
-
-
-        GL30.glBindVertexArray(vaoId);
+        float day = dayAmount(SkyState.timeOfDay01());
+        float overcast = SkyState.cloudCover();
+        // Overcast darkens the world (MC-style storm light), on top of the
+        // day/night factor. Falling blocks/particles read currentDayFactor.
+        float effDay = day * (1f - 0.35f * overcast);
+        currentDayFactor = effDay;
+        shader.uniform1f("uDayFactor", effDay);
+        RenderStats.ms[RenderStats.SKY] = (System.nanoTime() - t0) / 1_000_000f;
 
         // Upload finished meshes (built on worker threads last frame).
+        long tDrain0 = System.nanoTime();
+        int invalidated = 0;
         int uploads = 0;
         while (uploads < MAX_UPLOADS_PER_FRAME) {
             // Player edits first — never wait behind generation meshes.
             PendingMesh pm = pendingEditUpdates.poll();
             if (pm == null) pm = pendingUpdates.poll();
             if (pm == null) break;
+            uploads++;
 
             // Drop stale meshes: a newer block edit (or a later generation
             // mesh) superseded this one while it was in flight.
@@ -410,8 +320,8 @@ public class Renderer {
             for (Map.Entry<Texture, float[]> e : pm.result.translucent.entrySet()) {
                 mesh.addTranslucent(e.getKey(), e.getValue());
             }
+            mesh.setBounds(pm.result.minY, pm.result.maxY);
             meshCache.put(pm.key, mesh);
-            uploads++;
 
             // Forward: if a neighbor's skylight changed after this mesh was
             // built, the border vertices baked stale light — remesh once.
@@ -420,6 +330,7 @@ public class Renderer {
                 int seen = pm.result.neighborLightVersions[i];
                 if ((nb == null && seen != -1) || (nb != null && nb.skylightVersion() != seen)) {
                     invalidateChunk(pm.cx, pm.cz);
+                    invalidated++;
                     break;
                 }
             }
@@ -435,12 +346,17 @@ public class Renderer {
                 if (rec == null) continue;
                 if (rec[OPP[i]] != selfVersion) {
                     invalidateChunk(pm.cx + NB[i][0], pm.cz + NB[i][1]);
+                    invalidated++;
                 }
             }
         }
-
+        long tDrain1 = System.nanoTime();
+        RenderStats.ms[RenderStats.DRAIN] = (tDrain1 - tDrain0) / 1_000_000f;
+        RenderStats.genQueue = pendingUpdates.size() + pendingEditUpdates.size();
+        RenderStats.genInvalidated = invalidated;
         int buildsThisFrame = 0;
         int[][] offsets = getOffsetsSortedByDistance(renderRadius);
+        long tDrawAccum = 0; // diagnostic: time inside drawMeshIfVisible
 
         for (int i = 0; i < offsets.length; i++) {
             int dx = offsets[i][0], dz = offsets[i][1];
@@ -471,14 +387,31 @@ public class Renderer {
             }
 
             if (mesh != null) {
+                long tD0 = System.nanoTime();
                 drawMeshIfVisible(mesh, cx, cz, frustum, ChunkMesh::drawOpaque);
+                tDrawAccum += System.nanoTime() - tD0;
             }
         }
+        long tScan1 = System.nanoTime();
+        RenderStats.ms[RenderStats.SCAN] = (tScan1 - tDrain1 - tDrawAccum) / 1_000_000f;
+        RenderStats.ms[RenderStats.DRAW] = tDrawAccum / 1_000_000f;
+        RenderStats.genBuilt = buildsThisFrame;
 
-        drawPass(offsets, cameraChunkX, cameraChunkZ, frustum, mesh -> mesh.drawTranslucent());
+        drawPass(offsets, cameraChunkX, cameraChunkZ, frustum, ChunkMesh::drawTranslucent);
+        RenderStats.ms[RenderStats.TRANS] = (System.nanoTime() - tScan1) / 1_000_000f;
+        long tClouds0 = System.nanoTime();
+        net.openvoxel.engine.gfx.Gfx.get().useProgram(null);
 
-        GL30.glBindVertexArray(0);
-        GL30.glUseProgram(0);
+        // Clouds: blended over the sky, depth-tested against terrain so
+        // mountains occlude them; before particles so rain draws on top.
+        drawClouds(projection, view, effDay, overcast);
+        RenderStats.ms[RenderStats.CLOUDS] = (System.nanoTime() - tClouds0) / 1_000_000f;
+        long tPart0 = System.nanoTime();
+
+        // Particles: blended, depth-tested against the world, one batched draw.
+        net.openvoxel.engine.particles.ParticleEngine.render(camera, projection, view);
+        RenderStats.ms[RenderStats.PARTICLES] = (System.nanoTime() - tPart0) / 1_000_000f;
+        long tMisc0 = System.nanoTime();
 
         // Mesh eviction: full-cache sweep, no need to run every frame.
         if ((frameCounter++ & 31) == 0) {
@@ -511,6 +444,8 @@ public class Renderer {
         if (!camera.isThirdPerson() && !net.openvoxel.engine.ui.UIManager.get().hasActiveGUIs()) {
             drawCrosshair();
         }
+        RenderStats.ms[RenderStats.MISC] = (System.nanoTime() - tMisc0) / 1_000_000f;
+        RenderStats.endFrame();
     }
 
     /** MC-style center crosshair: shows exactly where the block pick ray
@@ -536,16 +471,33 @@ public class Renderer {
     private void drawPass(int[][] offsets, int cameraChunkX, int cameraChunkZ,
                           org.joml.FrustumIntersection frustum,
                           java.util.function.Consumer<ChunkMesh> drawer) {
+        // Pass-level translucent state (was per-chunk inside drawTranslucent):
+        // blend for water/glass, depth-write stays ON so the nearest
+        // translucent face wins per pixel, and a small negative polygon
+        // offset so glass faces coplanar with opaque slab/stair faces don't
+        // z-fight.
+        net.openvoxel.engine.gfx.Gfx.get().setBlend(true);
+        net.openvoxel.engine.gfx.Gfx.get().setPolygonOffset(-1f, true);
+        long tDrawAccum = 0; // diagnostic: sweep vs draw split
         for (int i = 0; i < offsets.length; i++) {
             int cx = cameraChunkX + offsets[i][0], cz = cameraChunkZ + offsets[i][1];
+            long tD0 = System.nanoTime();
             ChunkMesh mesh = meshCache.get(pack(cx, cz));
-            if (mesh != null) drawMeshIfVisible(mesh, cx, cz, frustum, drawer);
+            // Translucent pass: most chunks have no translucent geometry at
+            // all — skip them before the frustum test even runs.
+            if (mesh != null && mesh.hasTranslucent())
+                drawMeshIfVisible(mesh, cx, cz, frustum, drawer);
+            tDrawAccum += System.nanoTime() - tD0;
         }
+        net.openvoxel.engine.gfx.Gfx.get().setPolygonOffset(-1f, false);
+        net.openvoxel.engine.gfx.Gfx.get().setBlend(false);
+        RenderStats.transDrawMs = tDrawAccum / 1_000_000f;
     }
 
     private void drawMeshIfVisible(ChunkMesh mesh, int cx, int cz,
                                    org.joml.FrustumIntersection frustum,
                                    java.util.function.Consumer<ChunkMesh> drawer) {
+        RenderStats.chunksTested++;
         // Camera-relative: the view matrix carries no translation, so chunk
         // meshes (chunk-local vertices) are placed by a per-chunk model
         // matrix whose translation is computed in f64 and cast to f32 —
@@ -554,14 +506,20 @@ public class Renderer {
         float relX = (float) (cx * (double) Chunk.SIZE - cam.x);
         float relY = (float) -(cam.y + Camera.EYE_OFFSET); // origin = eye
         float relZ = (float) (cz * (double) Chunk.SIZE - cam.z);
-        if (!frustum.testAab(relX, relY, relZ,
-                relX + Chunk.SIZE, relY + Chunk.HEIGHT, relZ + Chunk.SIZE)) {
+        // Tight Y bounds from the mesher: reject chunks whose geometry spans
+        // only part of the column when the frustum misses that span (caves,
+        // sky, underground chunks seen from the surface).
+        float yLo = relY + mesh.minY();
+        float yHi = relY + mesh.maxY();
+        if (!frustum.testAab(relX, yLo, relZ,
+                relX + Chunk.SIZE, yHi, relZ + Chunk.SIZE)) {
             return;
         }
+        RenderStats.chunksDrawn++;
         matBuffer.clear();
         tmpModel.identity().translation(relX, relY, relZ).get(matBuffer);
-        GL30.glUniformMatrix4fv(uModel, false, matBuffer);
-        mesh.setProgram(shader.getProgramId());
+        shader.uniformMatrix4("model", matBuffer);
+        mesh.setProgram(shader.handle());
         drawer.accept(mesh);
     }
 
@@ -627,16 +585,17 @@ public class Renderer {
         // Was never called before — leaked the outline shader/VBO and the
         // UI font texture + glyph buffer across world re-enters.
         outline.dispose();
+        WorldQuads.dispose();
         playerRenderer.dispose();
         net.openvoxel.engine.ui.GLUIRenderer.cleanup();
 
         if (skyShader != null) skyShader.delete();
-        if (skyVbo != 0) GL30.glDeleteBuffers(skyVbo);
-        if (skyVao != 0) GL30.glDeleteVertexArrays(skyVao);
+        if (skyMesh != null) net.openvoxel.engine.gfx.Gfx.get().deleteMesh(skyMesh);
+        if (cloudShader != null) cloudShader.delete();
+        if (cloudMesh != null) net.openvoxel.engine.gfx.Gfx.get().deleteMesh(cloudMesh);
 
         if (overlayShader != null) overlayShader.delete();
-        if (overlayVbo != 0) GL30.glDeleteBuffers(overlayVbo);
-        if (overlayVao != 0) GL30.glDeleteVertexArrays(overlayVao);
+        if (overlayMesh != null) net.openvoxel.engine.gfx.Gfx.get().deleteMesh(overlayMesh);
 
         shader.delete();
 
@@ -646,7 +605,6 @@ public class Renderer {
 
         clearAllMeshes();
         MemoryUtil.memFree(matBuffer);
-        GL30.glDeleteVertexArrays(vaoId);
         mesherPool.shutdownNow();
         editPool.shutdownNow();
     }
@@ -655,37 +613,119 @@ public class Renderer {
         Matrix4f proj = camera.getProjectionMatrix();
         Matrix4f view = camera.getViewMatrix();
 
-        GL30.glEnable(GL30.GL_DEPTH_TEST);
-        GL30.glDepthMask(false);
-        GL30.glDepthFunc(GL30.GL_LEQUAL);
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+        gfx.setDepthTest(true);
+        gfx.setDepthMask(false);
+        gfx.setDepthFuncLessOrEqual(true);
 
         skyShader.use();
 
         matBuffer.clear(); proj.get(matBuffer);
-        GL30.glUniformMatrix4fv(uSkyProjection, false, matBuffer);
+        skyShader.uniformMatrix4("projection", matBuffer);
 
         matBuffer.clear(); view.get(matBuffer);
-        GL30.glUniformMatrix4fv(uSkyView, false, matBuffer);
+        skyShader.uniformMatrix4("view", matBuffer);
 
-        GL30.glUniform1f(uSkyTime, timeOfDay01);
+        skyShader.uniform1f("uTime", SkyState.timeOfDay01());
+        skyShader.uniform1f("uClouds", SkyState.cloudCover());
 
-        double ang = 2.0 * Math.PI * (timeOfDay01 - 0);
+        double ang = 2.0 * Math.PI * SkyState.timeOfDay01();
         float sy = (float) Math.sin(ang);
         float sz = (float) Math.cos(ang);
 
-        GL30.glUniform3f(uSkySunDir,  0f, sy, sz);
-        GL30.glUniform3f(uSkyMoonDir, 0f, -sy, -sz);
+        skyShader.uniform3f("uSunDir",  0f, sy, sz);
+        skyShader.uniform3f("uMoonDir", 0f, -sy, -sz);
 
-        GL30.glUniform1f(uSkyStars, 5.0f);
+        skyShader.uniform1f("uStars", 5.0f);
 
-        GL30.glBindVertexArray(skyVao);
-        GL30.glDrawArrays(GL30.GL_TRIANGLES, 0, 36);
-        GL30.glBindVertexArray(0);
+        gfx.drawMesh(skyMesh, false);
 
-        GL30.glUseProgram(0);
+        gfx.useProgram(null);
 
-        GL30.glDepthFunc(GL30.GL_LESS);
-        GL30.glDepthMask(true);
+        gfx.setDepthFuncLessOrEqual(false);
+        gfx.setDepthMask(true);
+    }
+
+    /** Stable per-cell hash 0..1 for the cloud pattern. */
+    private static float cloudCellHash(int x, int z) {
+        float s = (float) Math.sin(x * 127.1 + z * 311.7) * 43758.5453f;
+        return s - (float) Math.floor(s);
+    }
+
+    /** Rebuild the cloud layer mesh around the anchor cell. Vertices are in
+     *  CELL space (i*CELL, j*CELL); the model matrix places the anchor. */
+    private void rebuildCloudMesh(int bucket, int ax, int az, double drift) {
+        cloudCoverBucket = bucket;
+        cloudAnchorX = ax;
+        cloudAnchorZ = az;
+        cloudDrift = drift;
+        float cover = bucket / 16f;
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+        if (cloudMesh == null) cloudMesh = gfx.createMesh(new int[]{3, 4}, false);
+        java.util.ArrayList<Float> out = new java.util.ArrayList<>();
+        for (int i = -CLOUD_RADIUS; i <= CLOUD_RADIUS; i++) {
+            for (int j = -CLOUD_RADIUS; j <= CLOUD_RADIUS; j++) {
+                if (cloudCellHash(ax + i, az + j) >= cover) continue;
+                // Per-cloud alpha for softness; quads slightly inset.
+                float a = 0.55f + 0.30f * cloudCellHash(ax + i + 9173, az + j - 7211);
+                float x0 = i * CLOUD_CELL + 1f, z0 = j * CLOUD_CELL + 1f;
+                float x1 = (i + 1) * CLOUD_CELL - 1f, z1 = (j + 1) * CLOUD_CELL - 1f;
+                // Two triangles: pos(3) + color(4), rgb unused (uTint in shader).
+                float[] q = {
+                    x0, 0f, z0, 1f, 1f, 1f, a,  x1, 0f, z0, 1f, 1f, 1f, a,  x1, 0f, z1, 1f, 1f, 1f, a,
+                    x0, 0f, z0, 1f, 1f, 1f, a,  x1, 0f, z1, 1f, 1f, 1f, a,  x0, 0f, z1, 1f, 1f, 1f, a,
+                };
+                for (float v : q) out.add(v);
+            }
+        }
+        float[] verts = new float[out.size()];
+        for (int k = 0; k < verts.length; k++) verts[k] = out.get(k);
+        cloudVertexCount = verts.length;
+        java.nio.FloatBuffer fb = org.lwjgl.BufferUtils.createFloatBuffer(verts.length);
+        fb.put(verts).flip();
+        gfx.uploadMeshData(cloudMesh, fb, verts.length);
+    }
+
+    /** Cloud layer: drifting quads at CLOUD_Y, coverage from SkyState. */
+    private void drawClouds(Matrix4f projection, Matrix4f view, float effDay, float overcast) {
+        float cover = SkyState.cloudCover();
+        if (cover <= 0.01f) return;
+        // Cloud space drifts with the wind; anchor to the camera's cell so
+        // the layer follows the player. Rebuild only on bucket/anchor change.
+        double drift = SkyState.ticks() / 20.0 * CLOUD_WIND;
+        int ax = (int) Math.floor((camera.getPosition().x - drift) / CLOUD_CELL);
+        int az = (int) Math.floor(camera.getPosition().z / CLOUD_CELL);
+        int bucket = Math.round(cover * 16f);
+        if (bucket != cloudCoverBucket || ax != cloudAnchorX || az != cloudAnchorZ) {
+            rebuildCloudMesh(bucket, ax, az, drift);
+        }
+        if (cloudVertexCount == 0) return;
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+        gfx.setDepthTest(true);
+        gfx.setDepthMask(false); // blend over the world, don't occlude particles
+        gfx.setBlend(true);
+        cloudShader.use();
+        matBuffer.clear(); projection.get(matBuffer);
+        cloudShader.uniformMatrix4("projection", matBuffer);
+        matBuffer.clear(); view.get(matBuffer);
+        cloudShader.uniformMatrix4("view", matBuffer);
+        // Anchor: the world position of cloud-space cell (ax, az) right now.
+        matBuffer.clear(); tmpModel.identity()
+                .translate((float) (cloudAnchorX * CLOUD_CELL + cloudDrift), CLOUD_Y,
+                           (float) (cloudAnchorZ * CLOUD_CELL))
+                .get(matBuffer);
+        cloudShader.uniformMatrix4("model", matBuffer);
+        org.joml.Vector3d cp = camera.getPosition();
+        cloudShader.uniform3f("uCamPos", (float) cp.x, (float) cp.y, (float) cp.z);
+        cloudShader.uniform1f("uFogStart", camera.getRenderDistance() * 16f * 1.5f);
+        // Tint: white by day, dark blue-gray at night, gray when overcast.
+        float r = 0.30f + 0.70f * effDay, g = 0.33f + 0.67f * effDay, b = 0.42f + 0.58f * effDay;
+        float gray = 0.75f - 0.20f * overcast;
+        cloudShader.uniform3f("uTint", r * gray, g * gray, b * gray);
+        gfx.drawMesh(cloudMesh, false);
+        gfx.useProgram(null);
+        gfx.setDepthMask(true);
+        gfx.setBlend(false);
     }
 
     /** MC-style hover outline: wireframe of the block's actual collision boxes. */
@@ -1002,21 +1042,19 @@ public class Renderer {
     private void drawUnderwaterOverlay(float strength, float r, float g, float b) {
         if (strength <= 0f) return;
 
-        GL30.glDisable(GL30.GL_DEPTH_TEST);
-        GL30.glEnable(GL30.GL_BLEND);
-        GL30.glBlendFunc(GL30.GL_SRC_ALPHA, GL30.GL_ONE_MINUS_SRC_ALPHA);
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+        gfx.setDepthTest(false);
+        gfx.setBlend(true);
 
         overlayShader.use();
-        GL30.glUniform3f(uOverlayColor, r, g, b);
-        GL30.glUniform1f(uOverlayStrength, Math.min(strength, 0.8f));
+        overlayShader.uniform3f("uColor", r, g, b);
+        overlayShader.uniform1f("uStrength", Math.min(strength, 0.8f));
 
-        GL30.glBindVertexArray(overlayVao);
-        GL30.glDrawArrays(GL30.GL_TRIANGLES, 0, 3);
-        GL30.glBindVertexArray(0);
-        GL30.glUseProgram(0);
+        gfx.drawMesh(overlayMesh, false);
+        gfx.useProgram(null);
 
-        GL30.glDisable(GL30.GL_BLEND);
-        GL30.glEnable(GL30.GL_DEPTH_TEST);
+        gfx.setBlend(false);
+        gfx.setDepthTest(true);
     }
 
     private static long pack(int cx, int cz) { return net.openvoxel.engine.world.ChunkKey.key(cx, cz); }

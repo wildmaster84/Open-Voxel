@@ -211,7 +211,145 @@ public final class InventoryBinder {
      *  held on the cursor. */
     public static void frame() {
         if (!ACTIVE.isEmpty()) refreshAll();
+        pollDropKey();
+        renderTooltip();
         renderCursorStack();
+    }
+
+    // ------------------------------------------------------------------
+    // Drop key (Q): hovered slot in a bound screen, or the main hand
+    // in-world. Q drops one, Ctrl+Q the whole stack (MC convention).
+    // ------------------------------------------------------------------
+
+    private static boolean qWasDown;
+
+    private static void pollDropKey() {
+        long win = UIManager.get().getWindow();
+        if (win == 0) return;
+        boolean qDown = GLFW.glfwGetKey(win, GLFW.GLFW_KEY_Q) == GLFW.GLFW_PRESS;
+        boolean edge = qDown && !qWasDown;
+        qWasDown = qDown;
+        if (!edge) return;
+        ClientInventory inv = inv();
+        NetClient n = boundNet;
+        if (inv == null || n == null || !n.isRunning()) return; // menus / offline
+        int action = isCtrlDown() ? Protocol.CLICK_DROP : Protocol.CLICK_DROP_ONE;
+        if (!ACTIVE.isEmpty()) {
+            for (InventoryBinder b : ACTIVE) {
+                for (ItemSlot slot : b.screen.widgetsOf(ItemSlot.class)) {
+                    String id = slot.slotId();
+                    if (id == null || !slot.isHovered()) continue;
+                    int wire = wireSlot(id, inv.openWindowId(), inv.openContainerSize());
+                    if (wire < 0) return;
+                    n.sendSlotClick(inv.openWindowId(), wire, action);
+                    return;
+                }
+            }
+        } else if (!UIManager.get().hasActiveGUIs()) {
+            // In-world: toss from the main hand (server resolves the hand ref).
+            n.sendSlotClick(0, Protocol.SLOT_MAIN_HAND, action);
+        }
+    }
+
+    private static boolean isCtrlDown() {
+        long win = UIManager.get().getWindow();
+        if (win == 0) return false;
+        return GLFW.glfwGetKey(win, GLFW.GLFW_KEY_LEFT_CONTROL) == GLFW.GLFW_PRESS
+            || GLFW.glfwGetKey(win, GLFW.GLFW_KEY_RIGHT_CONTROL) == GLFW.GLFW_PRESS;
+    }
+
+    // ------------------------------------------------------------------
+    // Hover tooltip: MC-style floating panel with the stack's display name
+    // and lore lines, anchored to the cursor. Drawn before the cursor stack
+    // so the dragged item stays on top; hidden while dragging (MC rule).
+    // ------------------------------------------------------------------
+
+    private static void renderTooltip() {
+        if (ACTIVE.isEmpty()) return; // only while a bound screen is open
+        ClientInventory inv = inv();
+        if (inv == null || inv.cursorStack() != null) return;
+        ItemSlot hovered = null;
+        for (InventoryBinder b : ACTIVE) {
+            for (ItemSlot slot : b.screen.widgetsOf(ItemSlot.class)) {
+                if (slot.isHovered()) { hovered = slot; break; }
+            }
+            if (hovered != null) break;
+        }
+        if (hovered == null) return;
+
+        String name = null;
+        java.util.List<String> lore = java.util.List.of();
+        String rawId = null;
+        if (hovered.getStack() != null) {
+            name = hovered.getStack().displayName();
+            lore = hovered.getStack().lore();
+            rawId = hovered.getStack().material().itemName();
+        } else if (hovered.getItem() != null) { // legacy block-item path
+            String raw = hovered.getItem().name().toLowerCase();
+            StringBuilder sb = new StringBuilder(raw.length());
+            for (String word : raw.split("_")) {
+                if (word.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(' ');
+                sb.append(Character.toUpperCase(word.charAt(0)));
+                if (word.length() > 1) sb.append(word.substring(1));
+            }
+            name = sb.toString();
+            rawId = "block:" + raw;
+        }
+        if (name == null) return; // empty slot
+
+        long win = UIManager.get().getWindow();
+        if (win == 0) return;
+        int[] w = new int[1], h = new int[1];
+        GLFW.glfwGetWindowSize(win, w, h);
+        double[] mx = new double[1], my = new double[1];
+        GLFW.glfwGetCursorPos(win, mx, my);
+
+        float nameScale = 1.25f, loreScale = 1.0f, idScale = 0.9f;
+        float fontH = GLUIRenderer.getFontHeight();
+        float nameH = fontH * nameScale;
+        float loreH = fontH * loreScale;
+        float idH = fontH * idScale;
+        float pad = 11;
+        float tipW = GLUIRenderer.getTextWidth(name) * nameScale;
+        for (String line : lore) {
+            tipW = Math.max(tipW, GLUIRenderer.getTextWidth(line) * loreScale);
+        }
+        if (rawId != null) tipW = Math.max(tipW, GLUIRenderer.getTextWidth(rawId) * idScale);
+        tipW += pad * 2;
+        // drawText's y is the BASELINE: the box must cover ascent above it.
+        float contentH = nameH;
+        if (!lore.isEmpty()) contentH += 8 + lore.size() * (loreH + 5) - 5;
+        if (rawId != null) contentH += 10 + idH; // registry id, MC advanced-tooltip style
+        float tipH = pad * 2 + contentH + 6; // +6: absorbs font ascent drift so the last line stays inside
+
+        // Anchor bottom-right of the cursor; flip/clamp at window edges.
+        float tx = (float) mx[0] + 12;
+        float ty = (float) my[0] + 8;
+        if (tx + tipW > w[0]) tx = (float) mx[0] - tipW - 6;
+        if (ty + tipH > h[0]) ty = h[0] - tipH - 4;
+        if (tx < 0) tx = 4;
+        if (ty < 0) ty = 4;
+
+        GLUIRenderer.setup2DRendering(w[0], h[0]);
+        // MC palette: near-black purple fill, violet border.
+        GLUIRenderer.drawRect(tx, ty, tipW, tipH, 0.06f, 0.0f, 0.09f, 0.94f);
+        GLUIRenderer.drawBorder(tx, ty, tipW, tipH, 1f, 0.31f, 0.10f, 0.63f, 0.9f);
+        float ly = ty + pad + nameH; // first baseline = top pad + ascent
+        GLUIRenderer.drawText(name, tx + pad + 1, ly + 1, nameScale, 0f, 0f, 0f, 0.9f);
+        GLUIRenderer.drawText(name, tx + pad, ly, nameScale, 1f, 1f, 1f, 1f);
+        ly += 8 + loreH;
+        for (String line : lore) {
+            GLUIRenderer.drawText(line, tx + pad, ly, loreScale, 0.66f, 0.66f, 0.66f, 1f);
+            ly += loreH + 5;
+        }
+        if (rawId != null) {
+            // Anchor from the box bottom, not the accumulated cursor: keeps the
+            // line inside the panel even when font metrics drift a little.
+            float idBaseline = ty + tipH - pad - 2;
+            GLUIRenderer.drawText(rawId, tx + pad, idBaseline, idScale, 0.35f, 0.35f, 0.42f, 1f);
+        }
+        GLUIRenderer.restore3DRendering();
     }
 
     private static void renderCursorStack() {
@@ -223,7 +361,7 @@ public final class InventoryBinder {
         long win = UIManager.get().getWindow();
         if (win == 0) return;
         int[] w = new int[1], h = new int[1];
-        GLFW.glfwGetFramebufferSize(win, w, h);
+        GLFW.glfwGetWindowSize(win, w, h);
         double[] mx = new double[1], my = new double[1];
         GLFW.glfwGetCursorPos(win, mx, my);
         float cx = (float) mx[0], cy = (float) my[0];

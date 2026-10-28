@@ -1,0 +1,14 @@
+{
+  "id": "orbit_ring",
+  "count": 1,
+  "lifetime": [0.55, 0.65],
+  "size": [0.06, 0.08],
+  "shrink": true,
+  "gravity": 0,
+  "drag": 1.0,
+  "bounce": 0,
+  "velocity": { "base": [0, 0, 0], "spread": [0, 0, 0] },
+  "offset": [0, 0, 0],
+  "color": { "from": "#ffffff", "variation": 0.05 },
+  "alpha": [1.0, 0.0]
+}

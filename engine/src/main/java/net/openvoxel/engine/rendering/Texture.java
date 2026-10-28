@@ -1,6 +1,5 @@
 package net.openvoxel.engine.rendering;
 
-import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.stb.STBImage;
@@ -23,7 +22,7 @@ public class Texture {
      *  GL_MAX_TEXTURE_SIZE here -- decode runs off the GL thread. */
     private static final int MAX_TEXTURE_DIM = 16384;
 
-    protected int id;
+    protected long id;
     protected int width;
     protected int height;
     protected final String filepath;
@@ -37,6 +36,16 @@ public class Texture {
 
     /** Set -Dopenvoxel.headless=true to skip GL/image loading (tests/tools). */
     private static final boolean HEADLESS = Boolean.getBoolean("openvoxel.headless");
+
+    /** Server-pushed asset cache root (v14). When set, file paths resolve
+     *  from here before falling back to classpath resources. */
+    private static volatile java.io.File assetCacheRoot;
+    /** Handle of the most recently bound texture (batched UI draws that
+     *  rely on the caller having bound first). */
+    public static volatile long lastBound;
+
+    public static void setAssetCacheRoot(java.io.File dir) { assetCacheRoot = dir; }
+    public static java.io.File assetCacheRoot() { return assetCacheRoot; }
 
     public Texture(String filepath) {
         this.filepath = filepath;
@@ -95,8 +104,31 @@ public class Texture {
             height = h.get();
             pendingPixels = image;
             capToMaxTextureSize();
+            computeAverageColor();
         }
     }
+
+    /** Average RGB of the opaque pixels, 0xRRGGBB (particle tints, icons).
+     *  Computed once at decode; absolute buffer reads only — moving the
+     *  stbi buffer's position corrupts the free (see capToMaxTextureSize). */
+    private int avgColor = 0x808080;
+
+    private void computeAverageColor() {
+        if (pendingPixels == null || width <= 0 || height <= 0) return;
+        long rs = 0, gs = 0, bs = 0, n = 0;
+        int pixels = width * height;
+        for (int i = 0; i < pixels; i++) {
+            int off = pendingPixelOffset + i * 4;
+            if ((pendingPixels.get(off + 3) & 0xFF) <= 127) continue;
+            rs += pendingPixels.get(off) & 0xFF;
+            gs += pendingPixels.get(off + 1) & 0xFF;
+            bs += pendingPixels.get(off + 2) & 0xFF;
+            n++;
+        }
+        if (n > 0) avgColor = (int) (((rs / n) << 16) | ((gs / n) << 8) | (bs / n));
+    }
+
+    public int averageColor() { return avgColor; }
 
     /** Crops textures taller than the GL size limit instead of letting
      *  glTexImage2D fail silently (which renders solid black). Animation
@@ -140,18 +172,14 @@ public class Texture {
 
     /** Uploads decoded RGBA pixels to a fresh GL texture. RENDER THREAD ONLY. */
     private void upload(ByteBuffer image) {
-        id = GL30.glGenTextures();
-        GL30.glBindTexture(GL30.GL_TEXTURE_2D, id);
         ByteBuffer view = image;
         if (pendingPixelOffset > 0) {
             view = image.duplicate(); // shares memory, independent position
             view.position(pendingPixelOffset);
             pendingPixelOffset = 0;
         }
-        GL30.glTexImage2D(GL30.GL_TEXTURE_2D, 0, GL30.GL_RGBA, width, height, 0,
-                GL30.GL_RGBA, GL30.GL_UNSIGNED_BYTE, view);
-        GL30.glTexParameteri(GL30.GL_TEXTURE_2D, GL30.GL_TEXTURE_MIN_FILTER, GL30.GL_NEAREST);
-        GL30.glTexParameteri(GL30.GL_TEXTURE_2D, GL30.GL_TEXTURE_MAG_FILTER, GL30.GL_NEAREST);
+        id = net.openvoxel.engine.gfx.Gfx.get()
+                .createTextureRGBA(width, height, view, true);
         STBImage.stbi_image_free(image); // position-0 original: valid base pointer
     }
 
@@ -171,8 +199,34 @@ public class Texture {
 
     private ByteBuffer loadImageFromResource(String resourcePath, IntBuffer w, IntBuffer h, IntBuffer channels) {
         try {
+            // Absolute filesystem paths (e.g. builder-imported images):
+            // load the file directly, before any cache/classpath lookup.
+            java.io.File abs = new java.io.File(resourcePath);
+            if (abs.isAbsolute() && abs.isFile()) {
+                try (InputStream fs = new java.io.FileInputStream(abs)) {
+                    ByteBuffer buffer = readStreamToByteBuffer(fs, 8192);
+                    ByteBuffer image = STBImage.stbi_load_from_memory(buffer, w, h, channels, 4);
+                    java.lang.ref.Reference.reachabilityFence(buffer);
+                    if (image != null) return image;
+                }
+            }
             // Remove leading "./src/main" if present
             String res = resourcePath.replaceFirst("^\\.\\/src\\/main\\/?", "");
+            // Server-pushed assets (v14: plugin item textures/models)
+            // resolve from the disk cache before the classpath.
+            java.io.File cacheRoot = assetCacheRoot;
+            if (cacheRoot != null) {
+                java.io.File cached = new java.io.File(cacheRoot,
+                        res.replace('/', java.io.File.separatorChar));
+                if (cached.isFile()) {
+                    try (InputStream fs = new java.io.FileInputStream(cached)) {
+                        ByteBuffer buffer = readStreamToByteBuffer(fs, 8192);
+                        ByteBuffer image = STBImage.stbi_load_from_memory(buffer, w, h, channels, 4);
+                        java.lang.ref.Reference.reachabilityFence(buffer);
+                        if (image != null) return image;
+                    }
+                }
+            }
             // Try both with and without leading slash
             InputStream stream = Texture.class.getClassLoader().getResourceAsStream(res);
             if (stream == null) {
@@ -209,15 +263,19 @@ public class Texture {
             upload(pendingPixels);
             pendingPixels = null;
         }
-        GL30.glBindTexture(GL30.GL_TEXTURE_2D, id);
+        net.openvoxel.engine.gfx.Gfx.get().bindTexture(id, 0);
+        lastBound = id;
     }
+
+    /** Backend texture handle, for batched UI draws. */
+    public long handle() { return id; }
 
     public int getWidth() { return width; }
     public int getHeight() { return height; }
 
     public void cleanup() {
         if (id != 0) {
-            GL30.glDeleteTextures(id);
+            net.openvoxel.engine.gfx.Gfx.get().deleteTexture(id);
             id = 0;
         }
         // Never-bound or reloaded textures may still hold decoded pixels —

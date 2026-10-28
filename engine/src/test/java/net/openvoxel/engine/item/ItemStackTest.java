@@ -46,9 +46,8 @@ public class ItemStackTest {
         check(src.contentEquals(back), "deep contentEquals");
         check(src.copy().contentEquals(src), "deep copy equal");
 
-        // ---- loader + registry ----
-        int loaded = ItemLoader.loadDefaults();
-        check(loaded >= 2, "loadDefaults registers bundled items (got " + loaded + ")");
+        // ---- registry (v12: items are code-registered, no items.json) ----
+        TestItems.ensure();
         Material book = Material.byName("book");
         check(book != null && book.maxStack() == 16 && book.tags().contains("book"), "book definition");
         check(Material.byId(book.id()) == book, "byId/byName agree");

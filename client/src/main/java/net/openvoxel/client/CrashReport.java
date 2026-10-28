@@ -95,12 +95,19 @@ public final class CrashReport {
         stateSupplier = s;
     }
 
-    /** Call on the render thread with a live GL context (first frame). */
+    /** Call on the render thread at first frame. GL strings only when a GL
+     *  context exists — a raw glGetString on the Vulkan (NO_API) window is
+     *  a native crash, not a catchable exception. */
     public static void captureGlInfo() {
         try {
-            glInfo = org.lwjgl.opengl.GL11.glGetString(org.lwjgl.opengl.GL11.GL_VENDOR)
-                    + " | " + org.lwjgl.opengl.GL11.glGetString(org.lwjgl.opengl.GL11.GL_RENDERER)
-                    + " | " + org.lwjgl.opengl.GL11.glGetString(org.lwjgl.opengl.GL11.GL_VERSION);
+            if (net.openvoxel.engine.gfx.GfxFactory.needsGlContext()) {
+                glInfo = org.lwjgl.opengl.GL11.glGetString(org.lwjgl.opengl.GL11.GL_VENDOR)
+                        + " | " + org.lwjgl.opengl.GL11.glGetString(org.lwjgl.opengl.GL11.GL_RENDERER)
+                        + " | " + org.lwjgl.opengl.GL11.glGetString(org.lwjgl.opengl.GL11.GL_VERSION);
+            } else {
+                net.openvoxel.engine.gfx.Gfx g = net.openvoxel.engine.gfx.Gfx.get();
+                glInfo = g.backendName() + " | " + g.deviceName();
+            }
         } catch (Throwable t) {
             glInfo = "(unavailable: " + t + ")";
         }

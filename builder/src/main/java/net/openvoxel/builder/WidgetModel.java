@@ -15,7 +15,7 @@ import java.util.Map;
  */
 public class WidgetModel {
 
-    public String type; // button | label | panel | textfield | image | checkbox | slider | vbox | hbox | spacer | itemslot | pingbars
+    public String type; // button | label | panel | window | textfield | image | checkbox | slider | vbox | hbox | spacer | itemslot | pingbars
     public String id;
     public float x, y, width, height;
     /** tl tc tr / cl c cr / bl bc br -- which canvas edge the position is relative to. */
@@ -35,7 +35,13 @@ public class WidgetModel {
 
     public boolean isContainer() {
         return type.equals("vbox") || type.equals("hbox")
-                || type.equals("panel") || type.equals("scrollbox");
+                || type.equals("panel") || type.equals("window") || type.equals("scrollbox");
+    }
+
+    /** Canvas containers (Panel, Window): children own panel-relative
+     *  positions that travel and scale with the container. */
+    public boolean isCanvasContainer() {
+        return type.equals("panel") || type.equals("window");
     }
 
     /** Panel canvas children scale with the panel: reposition and resize every
@@ -51,7 +57,7 @@ public class WidgetModel {
             c.y = cNewY;
             c.width = Math.max(4, c.width * rx);
             c.height = Math.max(4, c.height * ry);
-            if (c.type.equals("panel")) {
+            if (c.isCanvasContainer()) {
                 scaleCanvasTree(c, cOldX, cOldY, cNewX, cNewY, rx, ry);
             }
         }
@@ -63,7 +69,7 @@ public class WidgetModel {
         for (WidgetModel c : panel.children) {
             c.x += dx;
             c.y += dy;
-            if (c.type.equals("panel")) translateCanvasTree(c, dx, dy);
+            if (c.isCanvasContainer()) translateCanvasTree(c, dx, dy);
         }
     }
 
@@ -95,6 +101,14 @@ public class WidgetModel {
                 m.props.put("bg", "PANEL");
                 m.props.put("border", "BORDER");
                 m.props.put("borderWidth", "2");
+                break;
+            case "window":
+                m.width = 280; m.height = 200;
+                m.props.put("title", "Window");
+                m.props.put("bg", "PANEL");
+                m.props.put("border", "BORDER");
+                m.props.put("borderWidth", "2");
+                m.props.put("closable", "true");
                 break;
             case "textfield":
                 m.width = 240; m.height = 32;

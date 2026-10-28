@@ -44,6 +44,13 @@ public class CanvasWidget extends Widget {
     private enum Drag { NONE, MOVE, RESIZE }
     private Drag drag = Drag.NONE;
     private int dragHandle = -1;
+    /** Press inside the current selection: drag it, but a click without
+     *  movement still re-selects the topmost widget under the cursor. */
+    private boolean pendingReselect;
+    private boolean pendingMoved;
+    private float pressX, pressY;
+    /** Screen px the mouse must travel before a press counts as a drag. */
+    private static final float DRAG_THRESHOLD = 3f;
     private float grabDX, grabDY;
     private float origX, origY, origW, origH;
 
@@ -224,6 +231,26 @@ public class CanvasWidget extends Widget {
             }
         }
 
+        if (selected != null && freePositioned(selected)) {
+            float[] sb = boundsOf(selected);
+            if (mouseX >= sb[0] && mouseX <= sb[0] + sb[2]
+                    && mouseY >= sb[1] && mouseY <= sb[1] + sb[3]) {
+                // 1.5) press inside the CURRENT selection drags it. This is
+                // what makes duplicate-then-drag work, and lets panels be
+                // dragged even when their children (or a later-in-list
+                // widget) cover them. A click WITHOUT movement falls
+                // through on release and re-selects the topmost widget
+                // under the cursor, so children stay reachable.
+                drag = Drag.MOVE;
+                grabDX = toDesignX(mouseX) - selected.x;
+                grabDY = toDesignY(mouseY) - selected.y;
+                pendingReselect = true;
+                pendingMoved = false;
+                pressX = mouseX; pressY = mouseY;
+                return;
+            }
+        }
+
         // 2) recursive hit test at ARRANGED positions, top-most first
         WidgetModel hit = hitIn(model.widgets, mouseX, mouseY);
         if (hit != null) {
@@ -244,7 +271,7 @@ public class CanvasWidget extends Widget {
     /** Root widgets and panel canvas children own their position; box slot
      *  children are positioned by layout and can't be dragged. */
     private static boolean freePositioned(WidgetModel m) {
-        return m.parent == null || m.parent.type.equals("panel");
+        return m.parent == null || m.parent.isCanvasContainer();
     }
 
     private WidgetModel hitIn(java.util.List<WidgetModel> list, float sx, float sy) {
@@ -317,16 +344,33 @@ public class CanvasWidget extends Widget {
     /** Called every tick by DesignerScreen with absolute mouse state. */
     public void pollDrag(float mouseX, float mouseY, boolean leftDown, boolean shiftHeld) {
         updateTransform();
-        if (!leftDown) { drag = Drag.NONE; return; }
+        if (!leftDown) {
+            boolean wasPendingClick = pendingReselect && !pendingMoved;
+            drag = Drag.NONE;
+            pendingReselect = false;
+            if (wasPendingClick && selected != null) {
+                // clean click inside the selection: re-select the topmost
+                // widget under the cursor (children stay reachable)
+                WidgetModel hit = hitIn(model.widgets, mouseX, mouseY);
+                if (hit != null && hit != selected) select(hit);
+            }
+            return;
+        }
         if (selected == null) return;
         float dx = toDesignX(mouseX), dy = toDesignY(mouseY);
 
         if (drag == Drag.MOVE) {
+            if (pendingReselect && !pendingMoved) {
+                if (Math.abs(mouseX - pressX) < DRAG_THRESHOLD
+                        && Math.abs(mouseY - pressY) < DRAG_THRESHOLD) return;
+                pendingMoved = true;
+                onDragStart.run(); // history commit once real movement begins
+            }
             float nx = dx - grabDX, ny = dy - grabDY;
             if (!shiftHeld) { nx = snap(nx); ny = snap(ny); }
             if (nx != selected.x || ny != selected.y) {
                 // panels carry their canvas children along
-                if (selected.type.equals("panel")) {
+                if (selected.isCanvasContainer()) {
                     WidgetModel.translateCanvasTree(selected, nx - selected.x, ny - selected.y);
                 }
                 selected.x = nx; selected.y = ny;
@@ -365,7 +409,7 @@ public class CanvasWidget extends Widget {
             }
             if (nw >= grid() && nh >= grid()) {
                 // panels scale their canvas children proportionally
-                if (selected.type.equals("panel") && selected.width > 0 && selected.height > 0
+        if (selected.isCanvasContainer() && selected.width > 0 && selected.height > 0
                         && (nw != selected.width || nh != selected.height || nx != selected.x || ny != selected.y)) {
                     WidgetModel.scaleCanvasTree(selected, selected.x, selected.y, nx, ny,
                             nw / selected.width, nh / selected.height);

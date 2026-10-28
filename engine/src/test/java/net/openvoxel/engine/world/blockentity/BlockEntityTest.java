@@ -22,7 +22,7 @@ public class BlockEntityTest {
     }
 
     public static void main(String[] args) throws Exception {
-        ItemLoader.loadDefaults();
+        net.openvoxel.engine.item.TestItems.ensure();
         ItemLoader.registerBlockItems();
 
         // a bookshelf container: 6 slots, books only

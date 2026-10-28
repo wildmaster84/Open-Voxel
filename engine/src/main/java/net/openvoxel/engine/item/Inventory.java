@@ -121,9 +121,14 @@ public final class Inventory {
     /** Replaces contents from NBT written by toNbt(). Size must match. */
     public void fromNbt(NbtCompound nbt) {
         if (nbt == null) return;
-        if (nbt.getInt("size", slots.length) != slots.length)
-            throw new IllegalArgumentException("inventory size mismatch: stored "
-                    + nbt.getInt("size", -1) + " vs " + slots.length);
+        int stored = nbt.getInt("size", slots.length);
+        if (stored != slots.length) {
+            // The UI shapes the inventory size, so a redesign resizes saves.
+            // Grow: old contents keep their slots, new cells start empty.
+            // Shrink: out-of-range slots are dropped (logged, not silent).
+            System.out.println("[inventory] size changed " + stored + " -> " + slots.length
+                    + (stored > slots.length ? "; overflow slots dropped" : "; new slots empty"));
+        }
         for (int i = 0; i < slots.length; i++) slots[i] = null;
         NbtList list = nbt.getList("slots");
         if (list != null) for (int i = 0; i < list.size(); i++) {

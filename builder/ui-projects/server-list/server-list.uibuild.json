@@ -21,9 +21,10 @@
               "id": "nameLabel1",
               "type": "label",
               "props": {
-                "textScale": ".8",
+                "textScale": "0.8",
                 "text": "OpenVoxel Server",
                 "color": "TEXT",
+                "align": "left",
                 "center": "false"
               }
             },
@@ -48,7 +49,7 @@
               "visible": true,
               "w": 65,
               "anchor": "tl",
-              "x": 275,
+              "x": 240,
               "h": 18,
               "y": 43.5,
               "id": "playersLabel1",
@@ -63,9 +64,9 @@
             },
             {
               "visible": true,
-              "w": 14.88,
+              "w": 24,
               "anchor": "tl",
-              "x": 315,
+              "x": 282,
               "h": 15,
               "y": 4,
               "id": "ping1",
@@ -102,9 +103,10 @@
               "id": "nameLabel2",
               "type": "label",
               "props": {
-                "textScale": ".8",
+                "textScale": "0.8",
                 "text": "Community Server",
                 "color": "TEXT",
+                "align": "left",
                 "center": "false"
               }
             },
@@ -121,6 +123,7 @@
                 "textScale": "1",
                 "text": "mc.example.org:25565",
                 "color": "TEXT_DIM",
+                "align": "left",
                 "center": "false"
               }
             },
@@ -128,7 +131,7 @@
               "visible": true,
               "w": 65,
               "anchor": "tl",
-              "x": 275,
+              "x": 240,
               "h": 18,
               "y": 43.5,
               "id": "playersLabel2",
@@ -143,15 +146,15 @@
             },
             {
               "visible": true,
-              "w": 14.88,
+              "w": 24,
               "anchor": "tl",
-              "x": 315,
+              "x": 282,
               "h": 15,
               "y": 4,
               "id": "ping2",
               "type": "pingbars",
               "props": {
-                "color": "red",
+                "color": "#E05A5A",
                 "level": "0"
               }
             }
@@ -210,7 +213,7 @@
               "visible": true,
               "w": 65,
               "anchor": "tl",
-              "x": 275,
+              "x": 240,
               "h": 18,
               "y": 43.5,
               "id": "playersLabel3",
@@ -225,9 +228,9 @@
             },
             {
               "visible": true,
-              "w": 14.88,
+              "w": 24,
               "anchor": "tl",
-              "x": 315,
+              "x": 282,
               "h": 15,
               "y": 8,
               "id": "ping3",
@@ -259,7 +262,9 @@
       "y": 24,
       "id": "serverList",
       "type": "scrollbox",
-      "props": {"spacing": "6"}
+      "props": {
+        "spacing": "6"
+      }
     },
     {
       "visible": true,
@@ -274,8 +279,8 @@
           "id": "addBtn",
           "type": "button",
           "props": {
-            "hover": "HOVER",
             "action": "",
+            "hover": "HOVER",
             "textScale": "1",
             "text": "+",
             "bg": "PANEL"
@@ -291,8 +296,8 @@
           "id": "deleteBtn",
           "type": "button",
           "props": {
-            "hover": "HOVER",
             "action": "",
+            "hover": "HOVER",
             "textScale": "1",
             "text": "Delete",
             "bg": "PANEL"
@@ -308,8 +313,8 @@
           "id": "joinBtn",
           "type": "button",
           "props": {
-            "hover": "HOVER",
             "action": "",
+            "hover": "HOVER",
             "textScale": "1",
             "text": "Join",
             "bg": "PANEL"
@@ -325,8 +330,8 @@
           "id": "backBtn",
           "type": "button",
           "props": {
-            "hover": "HOVER",
             "action": "",
+            "hover": "HOVER",
             "textScale": "1",
             "text": "Back",
             "bg": "PANEL"
@@ -359,7 +364,7 @@
           "props": {
             "maxLength": "5",
             "placeholder": "Port",
-            "text": "25565"
+            "text": ""
           }
         },
         {
@@ -372,8 +377,8 @@
           "id": "connectBtn",
           "type": "button",
           "props": {
-            "hover": "HOVER",
             "action": "",
+            "hover": "HOVER",
             "textScale": "1",
             "text": "Connect",
             "bg": "PANEL"

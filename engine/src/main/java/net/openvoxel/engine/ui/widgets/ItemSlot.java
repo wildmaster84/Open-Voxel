@@ -152,7 +152,7 @@ public class ItemSlot extends Widget {
         GLUIRenderer.drawRect(x, y, width, height, bg[0], bg[1], bg[2], bg[3]);
 
         float[] bc = hovered ? Theme.BLUE : SLOT_BORDER;
-        GLUIRenderer.drawBorder(x, y, width, height, 1.5f, bc[0], bc[1], bc[2], bc[3]);
+        GLUIRenderer.drawBorder(x, y, width, height, 1f, bc[0], bc[1], bc[2], bc[3]);
 
         if (stack != null) {
             float iconSize = Math.min(width, height) - 12;

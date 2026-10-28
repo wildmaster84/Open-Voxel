@@ -79,7 +79,14 @@ public final class DebugOverlay {
             refresh(engine);
         }
 
-        int[] aspect = engine.getCamera() != null ? engine.getCamera().getAspect() : new int[]{1280, 720};
+        // UI space is window coordinates, not the camera's framebuffer size.
+        int[] aspect = new int[]{1280, 720};
+        long win = net.openvoxel.engine.ui.UIManager.get().getWindow();
+        if (win != 0) {
+            int[] w = new int[1], h = new int[1];
+            org.lwjgl.glfw.GLFW.glfwGetWindowSize(win, w, h);
+            aspect[0] = w[0]; aspect[1] = h[0];
+        }
         GLUIRenderer.setup2DRendering(aspect[0], aspect[1]);
 
         float x = 6f, y = 6f;
@@ -134,9 +141,62 @@ public final class DebugOverlay {
             lines.add(String.format("XYZ: %.2f / %.2f / %.2f  (chunk %d, %d)",
                     pos.x, pos.y, pos.z, (int) Math.floor(pos.x) >> 4, (int) Math.floor(pos.z) >> 4));
             lines.add(String.format("Facing: %s   Seed: %d", cam.getFacing(), world.getSeed()));
+        lines.add(String.format("Sky: time %.3f  local %d  server %d  clouds %.2f  weather %d",
+                net.openvoxel.engine.rendering.SkyState.timeOfDay01(),
+                net.openvoxel.engine.rendering.SkyState.ticks(),
+                net.openvoxel.engine.rendering.SkyState.serverTicks(),
+                net.openvoxel.engine.rendering.SkyState.cloudCover(),
+                net.openvoxel.engine.particles.Weather.get()));
             lines.add(String.format("Chunks loaded: %d", world.getChunks().size()));
             if (renderer != null) {
-                lines.add(String.format("Meshes cached: %d   pending: %d",
+        lines.add(String.format("Rend %.2fms | GC %.1fms | sky %.2f drn %.2f scn %.2f drw %.2f trn %.2f cld %.2f prt %.2f mcs %.2f",
+                net.openvoxel.engine.rendering.RenderStats.totalMs,
+                net.openvoxel.engine.rendering.RenderStats.gcMs,
+                net.openvoxel.engine.rendering.RenderStats.emaMs[0],
+                net.openvoxel.engine.rendering.RenderStats.emaMs[1],
+                net.openvoxel.engine.rendering.RenderStats.emaMs[2],
+                net.openvoxel.engine.rendering.RenderStats.emaMs[3],
+                net.openvoxel.engine.rendering.RenderStats.emaMs[4],
+                net.openvoxel.engine.rendering.RenderStats.emaMs[5],
+                net.openvoxel.engine.rendering.RenderStats.emaMs[6],
+                net.openvoxel.engine.rendering.RenderStats.emaMs[7]));
+        lines.add(String.format("Draws %d (trn %d, trnDraw %.2fms) | chunks %d/%d | texBinds %d | uni %d (+%d skipped) | q %d inv %d built %d",
+                net.openvoxel.engine.rendering.RenderStats.drawCalls,
+                net.openvoxel.engine.rendering.RenderStats.transDraws,
+                net.openvoxel.engine.rendering.RenderStats.transDrawMs,
+                net.openvoxel.engine.rendering.RenderStats.chunksDrawn,
+                net.openvoxel.engine.rendering.RenderStats.chunksTested,
+                net.openvoxel.engine.rendering.RenderStats.texBinds,
+                net.openvoxel.engine.rendering.RenderStats.uniIssued,
+                net.openvoxel.engine.rendering.RenderStats.uniSkipped,
+                net.openvoxel.engine.rendering.RenderStats.genQueue,
+                net.openvoxel.engine.rendering.RenderStats.genInvalidated,
+                net.openvoxel.engine.rendering.RenderStats.genBuilt));
+        if (net.openvoxel.engine.rendering.RenderStats.worstTotal > 0) {
+            lines.add(String.format("Worst %.2fms (%df ago): sky %.2f drn %.2f scn %.2f drw %.2f trn %.2f cld %.2f prt %.2f mcs %.2f | GC %.1f | draws %d chunks %d/%d texB %d uni %d q %d inv %d",
+                    net.openvoxel.engine.rendering.RenderStats.worstTotal,
+                    net.openvoxel.engine.rendering.RenderStats.worstAge,
+                    net.openvoxel.engine.rendering.RenderStats.worstSecs[0],
+                    net.openvoxel.engine.rendering.RenderStats.worstSecs[1],
+                    net.openvoxel.engine.rendering.RenderStats.worstSecs[2],
+                    net.openvoxel.engine.rendering.RenderStats.worstSecs[3],
+                    net.openvoxel.engine.rendering.RenderStats.worstSecs[4],
+                    net.openvoxel.engine.rendering.RenderStats.worstSecs[5],
+                    net.openvoxel.engine.rendering.RenderStats.worstSecs[6],
+                    net.openvoxel.engine.rendering.RenderStats.worstSecs[7],
+                    net.openvoxel.engine.rendering.RenderStats.worstGcMs,
+                    net.openvoxel.engine.rendering.RenderStats.worstDrawCalls,
+                    net.openvoxel.engine.rendering.RenderStats.worstChunksDrawn,
+                    net.openvoxel.engine.rendering.RenderStats.worstChunksTested,
+                    net.openvoxel.engine.rendering.RenderStats.worstTexBinds,
+                    net.openvoxel.engine.rendering.RenderStats.worstUniIssued,
+                    net.openvoxel.engine.rendering.RenderStats.worstGenQueue,
+                    net.openvoxel.engine.rendering.RenderStats.worstGenInvalidated)
+                    + String.format(" | trnD %d trnDraw %.2fms",
+                    net.openvoxel.engine.rendering.RenderStats.worstTransDraws,
+                    net.openvoxel.engine.rendering.RenderStats.worstTransDrawMs));
+        }
+        lines.add(String.format("Meshes cached: %d   pending: %d",
                         renderer.getMeshCount(), renderer.getPendingMeshCount()));
             }
             lines.add(String.format("Block height: %d", Chunk.HEIGHT));

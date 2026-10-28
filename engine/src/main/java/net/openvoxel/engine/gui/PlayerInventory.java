@@ -19,6 +19,11 @@ import java.util.List;
  */
 public class PlayerInventory extends GUI {
 
+    /** Fired when the player clicks a block in the palette. The client wires
+     *  this to CREATIVE_SET_HELD so the server grants the main hand; the
+     *  palette itself only updates the first-person visual. */
+    public static volatile java.util.function.Consumer<BlockType> selectionHook;
+
     private static final int ROWS = 4;
     private static final int COLS = 9;
     private static final int SLOTS_PER_PAGE = ROWS * COLS;
@@ -80,7 +85,7 @@ public class PlayerInventory extends GUI {
                 0.12f, 0.12f, 0.12f, 0.98f);
 
         GLUIRenderer.drawBorder(panelX, panelY, PANEL_WIDTH, PANEL_HEIGHT,
-                3.0f, 0.5f, 0.5f, 0.5f, 1.0f);
+                1f, 0.5f, 0.5f, 0.5f, 1.0f);
 
         String title = "Creative Inventory";
         float titleX = panelX + (PANEL_WIDTH - title.length() * 8) / 2;
@@ -127,7 +132,7 @@ public class PlayerInventory extends GUI {
                 GLUIRenderer.drawRect(slotX, slotY, SLOT_SIZE, SLOT_SIZE, r, g, b, a);
 
                 GLUIRenderer.drawBorder(slotX, slotY, SLOT_SIZE, SLOT_SIZE,
-                        1.5f, 0.35f, 0.35f, 0.35f, 1.0f);
+                        1f, 0.35f, 0.35f, 0.35f, 1.0f);
 
                 if (globalIndex < allBlocks.size()) {
                     BlockType bt = allBlocks.get(globalIndex);
@@ -201,10 +206,11 @@ public class PlayerInventory extends GUI {
                 if (GLUIRenderer.isPointInRect(mouseX, mouseY, slotX, slotY, SLOT_SIZE, SLOT_SIZE)) {
                     if (globalIndex < allBlocks.size()) {
                         BlockType selected = allBlocks.get(globalIndex);
-                        AbstractBlock ih = camera.getBlockInHand();
-                        if (ih != null) {
-                        	camera.setBlockInHand(new AbstractBlock(selected));
-                        }
+                        camera.setBlockInHand(new AbstractBlock(selected));
+                        // Server authority: the palette only renders; the grant
+                        // (main hand = the selected block) is the server's call.
+                        java.util.function.Consumer<BlockType> hook = selectionHook;
+                        if (hook != null) hook.accept(selected);
                         // keep GUI open — if you prefer to auto-close, uncomment the next line:
                         // close();
                     }

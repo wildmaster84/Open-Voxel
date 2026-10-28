@@ -130,7 +130,54 @@ public class VoxelEngine {
 	public VoxelEngine(int vsync, int renderDistance) {
 		this.vsync = vsync;
 		this.renderDistance = renderDistance;
+		// Settings own the distance once attached; the launch-profile value
+		// only seeds them (see Settings.attach). Unattached (standalone
+		// engine) keeps the constructor value.
+		if (Settings.get().isAttached()) {
+			this.renderDistance = Settings.get().renderDistance;
+		}
 		engine = this;
+	}
+
+	/** Server view-distance cap (from HELLO_ACK). The effective distance is
+	 *  min(settings request, server cap) — a client can never see further
+	 *  than the server streams. Integer.MAX_VALUE = no server / not joined. */
+	private int serverViewDistanceCap = Integer.MAX_VALUE;
+
+	public void setServerViewDistanceCap(int cap) {
+		this.serverViewDistanceCap = cap;
+		applyRenderDistance();
+	}
+
+	public int getServerViewDistanceCap() {
+		return serverViewDistanceCap;
+	}
+
+	/** Recompute the live camera distance from Settings + server cap. */
+	public void applyRenderDistance() {
+		int effective = effectiveRenderDistance();
+		if (camera == null) {
+			renderDistance = effective;
+		} else {
+			camera.setRenderDistance(effective);
+		}
+		// The server must stream/prune chunks by the SAME distance the
+		// client unloads by, or sentChunks drifts out of sync with what
+		// the client actually holds — permanent holes when walking back.
+		if (renderDistanceListener != null) renderDistanceListener.accept(effective);
+	}
+
+	private java.util.function.IntConsumer renderDistanceListener;
+	/** Client layer hook: called with the effective distance whenever it
+	 *  changes, so the client can tell the server (SET_RENDER_DISTANCE). */
+	public void setRenderDistanceListener(java.util.function.IntConsumer listener) {
+		this.renderDistanceListener = listener;
+	}
+
+	private int effectiveRenderDistance() {
+		int requested = Settings.get().renderDistance > 0
+				? Settings.get().renderDistance : renderDistance;
+		return Math.max(2, Math.min(requested, serverViewDistanceCap));
 	}
 
 	/** Shown in the window title. Callers (game client) set their own version. */
@@ -154,16 +201,31 @@ public class VoxelEngine {
 		if (!GLFW.glfwInit()) {
 			throw new IllegalStateException("Unable to initialize GLFW");
 		}
+		// Backend-driven window hints (surface/context needs differ per
+		// backend; no-op while only OpenGL exists). Before the window.
+		net.openvoxel.engine.gfx.GfxFactory.configureWindowHints();
 		window = GLFW.glfwCreateWindow(WIDTH, HEIGHT, "Open-Voxel Engine", MemoryUtil.NULL, MemoryUtil.NULL);
 		if (window == MemoryUtil.NULL) {
 			throw new RuntimeException("Failed to create GLFW window");
 		}
 		setWindowIcon();
-		GLFW.glfwMakeContextCurrent(window);
-		GL.createCapabilities();
-		GLFW.glfwSwapInterval(this.vsync);
+		if (net.openvoxel.engine.gfx.GfxFactory.needsGlContext()) {
+			GLFW.glfwMakeContextCurrent(window);
+			GL.createCapabilities();
+			GLFW.glfwSwapInterval(this.vsync); // GL context config; Vulkan uses FIFO present (vsync)
+		}
+		// Backend selection (Settings.renderer): OpenGL now, Vulkan later.
+		// Created after GL capabilities so the GL backend can probe them;
+		// the handle is how the backend presents (endFrame).
+		net.openvoxel.engine.gfx.GfxFactory.create(window);
 
 	}
+
+    /** Toggle vsync at runtime (GL: swap interval; Vulkan: present mode).. */
+    public void setVsync(boolean on) {
+        this.vsync = on ? 1 : 0;
+        net.openvoxel.engine.gfx.GfxFactory.active().setVsync(on);
+    }
 
 	/** Sets the window/taskbar icon from textures/icon.png (classpath or disk). */
 	private void setWindowIcon() {
@@ -212,7 +274,7 @@ public class VoxelEngine {
 		// glfwSet*Callback returns the PREVIOUS callback: free it, or every
 		// world-exit -> installMenuInput cycle leaks the old native thunks.
 		freeCallback(GLFW.glfwSetFramebufferSizeCallback(window, (win, w, h) -> {
-			GL11.glViewport(0, 0, w, h);
+		net.openvoxel.engine.gfx.Gfx.get().viewport(0, 0, w, h);
 			if (camera != null) camera.setAspect(w, h);
 		}));
 		freeCallback(GLFW.glfwSetMouseButtonCallback(window, (win, button, action, mods) -> {
@@ -318,20 +380,29 @@ public class VoxelEngine {
 	    int frames = 0;
 	    double lastFpsTime = lastTime;
 
+    net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
     while (!GLFW.glfwWindowShouldClose(window) && running) {
     	long tRender0 = System.nanoTime();
-    	if (worldActive) {
-    		renderer.render(input);
-    	} else {
-    		// Menu mode: flat backdrop, screens draw on top.
-    		GL11.glClearColor(0.11f, 0.11f, 0.13f, 1.0f);
-    		GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+    	// beginFrame acquires the backbuffer; false = surface unavailable
+    	// (minimized / swapchain out of date on Vulkan): skip drawing and
+    	// presenting, but keep ticking + input so the sim doesn't stall.
+    	boolean drew = gfx.beginFrame();
+    	if (drew) {
+    		if (worldActive) {
+    			renderer.render(input);
+    		} else {
+    			// Menu mode: flat backdrop, screens draw on top.
+    			gfx.setClearColor(0.11f, 0.11f, 0.13f, 1.0f);
+    			gfx.clear(true, true);
+    		}
     	}
         long tRender1 = System.nanoTime();
+        if (drew) {
         StatusHud.render(this);
         ChatHud.render(this);
         UIManager.get().render();
         DebugOverlay.render(this);
+        }
     	long tUi = System.nanoTime();
 	        
 	        double now = GLFW.glfwGetTime();
@@ -355,7 +426,7 @@ public class VoxelEngine {
 		                "Open-Voxel Engine - %s | FPS: %d | Pos: (%d, %d, %d) | Chunks: %s | Facing: %s",
 		                version, frames,
 		                (int) pos.x, (int) pos.y, (int) pos.z,
-		                world.getChunks().entrySet().size(),
+            world.getChunks().size(),
 		                camera.getFacing()
 		            );
 		            GLFW.glfwSetWindowTitle(window, title);
@@ -437,7 +508,7 @@ public class VoxelEngine {
     	long tTick = System.nanoTime();
         
 
-        GLFW.glfwSwapBuffers(window);
+        if (drew) gfx.endFrame(); // present (was glfwSwapBuffers)
         GLFW.glfwPollEvents();
     	long tSwap = System.nanoTime();
     		DebugOverlay.setPhases(
@@ -516,6 +587,8 @@ public class VoxelEngine {
 		freeCallback(GLFW.glfwSetKeyCallback(window, null));
 		freeCallback(GLFW.glfwSetCharCallback(window, null));
 		freeCallback(GLFW.glfwSetScrollCallback(window, null));
+		// Backend device objects (Vulkan) must die before the window/surface.
+		net.openvoxel.engine.gfx.GfxFactory.disposeActive();
 		GLFW.glfwDestroyWindow(window);
 		GLFW.glfwTerminate();
 		GLFW.glfwSetErrorCallback(null).free();

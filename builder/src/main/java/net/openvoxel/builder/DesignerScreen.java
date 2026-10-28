@@ -12,9 +12,10 @@ import java.io.IOException;
 import java.nio.file.Path;
 
 /**
- * The builder's root screen: toolbar (top), widget palette (left), design
- * canvas (center), property inspector (right). Canvas and inspector are
- * persistent instances so selection/scroll survive window resizes.
+ * The builder's root screen: toolbar (top), palette + hierarchy (left),
+ * design canvas (center), arrange tools + inspector (right), status bar
+ * (bottom). Canvas and inspector are persistent instances so
+ * selection/scroll survive window resizes.
  */
 public class DesignerScreen extends Screen {
 
@@ -38,6 +39,17 @@ public class DesignerScreen extends Screen {
         canvas.setOnDragStart(() -> history.commit(model));
         canvas.setStatusSink(this::setStatus);
         inspector = new InspectorWidget(0, 0, 100, 100, canvas::getSelected, this::setStatus);
+        // Image import: pasted absolute paths are copied into the project's
+        // assets/ folder and the src is rewritten to the relative copy.
+        inspector.setSrcImporter(path -> {
+            try {
+                syncName();
+                updateAssetRoot();
+                return ProjectStore.importImage(path, model.name);
+            } catch (IOException e) {
+                throw new RuntimeException(e.getMessage(), e);
+            }
+        });
         tree = new TreeWidget(model, 0, 0, 100, 100, canvas::getSelected, m -> canvas.select(m));
         tree.setOnReparent(this::doReparent);
     }
@@ -46,93 +58,118 @@ public class DesignerScreen extends Screen {
 
     @Override
     protected void build(float w, float h) {
-        // toolbar
+        buildToolbar(w);
+        buildLeftColumn(w, h);
+        buildRightColumn(w, h);
+
+        // canvas (persistent instance, re-bounded)
+        canvas.setBounds(LEFT_W + 20, 48, w - LEFT_W - RIGHT_W - 48, h - 48 - STATUS_H - 8);
+        add(canvas);
+
+        buildStatusBar(w, h);
+    }
+
+    private static final float LEFT_W = 150;
+    private static final float RIGHT_W = 280;
+    private static final float STATUS_H = 24;
+
+    // ------------------------------------------------------------ layout
+
+    private void buildToolbar(float w) {
         float tx = 8;
         tx = tool(tx, "New", b -> doNew());
         tx = tool(tx, "Open", b -> doOpen());
+        tx = tool(tx, "Import", b -> doImport());
         tx = tool(tx, "Save", b -> doSave());
-        tx = tool(tx, "Export Java", b -> doExport()) + 8;
+        tx = tool(tx, "Export Java", b -> doExport());
+        tx = tool(tx, "Export Plugin", b -> doExportPlugin()) + 8;
+
         nameField = add(new TextField(tx, 8, 160, 28, "screen name"));
         nameField.setText(model.name);
-        backdropField = add(new TextField(tx + 170, 8, 210, 28, "backdrop image (in-game shot)"));
-        backdropField.maxLength(256);
-        backdropField.setText(model.backdrop);
-        designWField = add(new TextField(tx + 390, 8, 56, 28, "design w"));
-        designWField.setText(String.valueOf((int) model.designW));
-        add(new Label(tx + 450, 24, "x"));
-        designHField = add(new TextField(tx + 462, 8, 56, 28, "design h"));
-        designHField.setText(String.valueOf((int) model.designH));
-        statusLabel = add(new Label(tx + 528, 24, statusText));
-        statusLabel.color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
-        // persistent model-validation warning (duplicate itemslot slotIds);
-        // kept current by onTick, unlike the transient status line
-        warningLabel = add(new Label(tx + 528, 42, warningText));
-        warningLabel.color(Theme.RED[0], Theme.RED[1], Theme.RED[2], Theme.RED[3]);
 
-        // left column: palette (compact) + hierarchy tree
-        add(new Label(16, 64, "WIDGETS"));
+        // design size docked to the right edge
+        designHField = add(new TextField(w - 68, 8, 56, 28, "design h"));
+        designHField.setText(String.valueOf((int) model.designH));
+        add(new Label(w - 80, 24, "x"));
+        designWField = add(new TextField(w - 140, 8, 56, 28, "design w"));
+        designWField.setText(String.valueOf((int) model.designW));
+        add(new Label(w - 196, 24, "design"))
+                .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
+    }
+
+    private void buildLeftColumn(float w, float h) {
+        add(new Label(14, 64, "PALETTE"));
         String[][][] paletteSections = {
                 {{"button", "Button"}, {"label", "Label"}, {"image", "Image"},
-                 {"textfield", "Text"}, {"checkbox", "Check"}, {"slider", "Slider"}},
-                {{"panel", "Panel"}, {"vbox", "VBox"}, {"hbox", "HBox"},
-                 {"scrollbox", "Scroll"}, {"spacer", "Spacer"}},
-                {{"itemslot", "Slot"}, {"pingbars", "Ping"}, {"playerpreview", "Player"}}};
+                 {"textfield", "Text Field"}, {"checkbox", "Checkbox"}, {"slider", "Slider"}},
+                {{"panel", "Panel"}, {"window", "Window"}, {"vbox", "VBox"}, {"hbox", "HBox"},
+                 {"scrollbox", "Scroll Box"}, {"spacer", "Spacer"}},
+                {{"itemslot", "Item Slot"}, {"pingbars", "Ping Bars"}, {"playerpreview", "Player Preview"}}};
         String[] sectionNames = {"BASIC", "CONTAINERS", "GAME"};
         float py = 82;
         for (int sec = 0; sec < paletteSections.length; sec++) {
-            add(new Label(16, py, sectionNames[sec]))
+            add(new Label(14, py, sectionNames[sec]))
                     .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
-            py += 14;
+            py += 16;
             String[][] section = paletteSections[sec];
             for (int i = 0; i < section.length; i++) {
                 String type = section[i][0];
-                float bx = 12 + (i % 2) * 68;
-                float by = py + (i / 2) * 26;
-                add(new Button(bx, by, 64, 24, "+ " + section[i][1], b -> addWidget(type)));
+                add(new Button(12, py + i * 26, LEFT_W - 20, 24, section[i][1], b -> addWidget(type)));
             }
-            py += ((section.length + 1) / 2) * 26 + 8;
+            py += section.length * 26 + 12;
         }
-        float treeY = py + 6;
-        add(new Label(12, treeY, "TREE"));
-        tree.setBounds(12, treeY + 12, 132, h - 56 - (treeY + 12));
-        add(tree);
 
-        // right column: tools above, inspector below
-        float rx = w - 288;
-        add(new Label(rx + 8, 66, "GRID"));
-        gridField = add(new TextField(rx + 52, 50, 52, 22, ""));
+        float treeY = py + 4;
+        add(new Label(14, treeY, "HIERARCHY"));
+        tree.setBounds(12, treeY + 14, LEFT_W - 12, h - STATUS_H - 10 - (treeY + 14));
+        add(tree);
+    }
+
+    private void buildRightColumn(float w, float h) {
+        float rx = w - RIGHT_W - 8;
+
+        add(new Label(rx + 6, 64, "ARRANGE"));
+        add(new Label(rx + 6, 86, "grid"))
+                .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
+        gridField = add(new TextField(rx + 40, 70, 44, 24, ""));
         gridField.setText(String.valueOf((int) model.gridSize));
 
-        add(new Label(rx + 8, 96, "ALIGN"));
         String[][] alignH = {{"L", "l"}, {"C", "hc"}, {"R", "r"}};
         for (int i = 0; i < alignH.length; i++) {
             String a = alignH[i][1];
-            add(new Button(rx + 56 + i * 44, 80, 40, 26, alignH[i][0], b -> alignSelected(a)));
+            add(new Button(rx + 92 + i * 44, 70, 40, 24, alignH[i][0], b -> alignSelected(a)));
         }
         String[][] alignV = {{"T", "t"}, {"M", "vc"}, {"B", "b"}};
         for (int i = 0; i < alignV.length; i++) {
             String a = alignV[i][1];
-            add(new Button(rx + 56 + i * 44, 110, 40, 26, alignV[i][0], b -> alignSelected(a)));
+            add(new Button(rx + 140 + i * 44, 98, 40, 24, alignV[i][0], b -> alignSelected(a)));
         }
+        add(new Button(rx + 6, 98, 60, 24, "Raise", b -> reorder(true)));
+        add(new Button(rx + 72, 98, 60, 24, "Lower", b -> reorder(false)));
 
-        add(new Label(rx + 8, 158, "ORDER"));
-        add(new Button(rx + 56, 142, 62, 26, "Raise", b -> reorder(true)));
-        add(new Button(rx + 122, 142, 62, 26, "Lower", b -> reorder(false)));
+        add(new Label(rx + 6, 146, "CANVAS"));
+        backdropField = add(new TextField(rx + 6, 156, RIGHT_W - 14, 24, "backdrop image (in-game shot)"));
+        backdropField.maxLength(256);
+        backdropField.setText(model.backdrop);
 
-        String[] hints = {"ctrl+Z undo  ctrl+Y redo", "ctrl+D dup  del remove",
-                "ctrl+up/dn z-order", "arrows nudge (+shift x10)", "+ adds into selected box"};
-        float hy = 190;
-        for (String hint : hints) {
-            add(new Label(rx + 8, hy, hint))
-                    .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
-            hy += 16;
-        }
-
-        // canvas + inspector (persistent instances, re-bounded)
-        canvas.setBounds(156, 48, w - 452, h - 56);
-        add(canvas);
-        inspector.setBounds(rx, 286, 280, h - 56 - 286);
+        inspector.setBounds(rx, 194, RIGHT_W, h - STATUS_H - 10 - 194);
         add(inspector);
+    }
+
+    private void buildStatusBar(float w, float h) {
+        float sy = h - STATUS_H + 8;
+        statusLabel = add(new Label(12, sy, statusText));
+        statusLabel.color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
+        // persistent model-validation warning (duplicate itemslot slotIds);
+        // kept current by onTick, unlike the transient status line
+        warningLabel = add(new Label(420, sy, warningText));
+        warningLabel.color(Theme.RED[0], Theme.RED[1], Theme.RED[2], Theme.RED[3]);
+
+        String hints = "ctrl+Z/Y undo/redo   ctrl+D dup   del remove   ctrl+up/dn z-order   "
+                + "arrows nudge (+shift x10)   + adds into selected box";
+        float hw = net.openvoxel.engine.ui.GLUIRenderer.getTextWidth(hints);
+        add(new Label(w - hw - 12, sy, hints))
+                .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
     }
 
     private float tool(float x, String label, java.util.function.Consumer<Button> action) {
@@ -158,7 +195,7 @@ public class DesignerScreen extends Screen {
         WidgetModel sel = canvas.getSelected();
         if (sel != null && sel.isContainer()) {
             // UMG flow: + while a container is selected nests the new widget in it
-            boolean intoCanvas = sel.type.equals("panel");
+            boolean intoCanvas = sel.isCanvasContainer();
             WidgetModel child = WidgetModel.create(type, model.uniqueId(type),
                     intoCanvas ? sel.x + 12 : 0, intoCanvas ? sel.y + 12 : 0);
             child.parent = sel;
@@ -192,7 +229,31 @@ public class DesignerScreen extends Screen {
         UIManager.get().openGUI(new OpenDialog(windowWidth, windowHeight, projects, this::loadProject));
     }
 
-    private void loadProject(String name) {
+    private void doImport() {
+        UIManager.get().openGUI(new ImportDialog(windowWidth, windowHeight, this::onImported));
+    }
+
+    /** Imported screen -> current model, and immediately saved as a project
+     *  so the .uibuild.json exists again (the whole point of importing). */
+    private void onImported(JavaImporter.Result r) {
+        applyInspector();
+        model.copyFrom(r.model);
+        history.clear();
+        canvas.select(null);
+        if (nameField != null) nameField.setText(model.name);
+        if (backdropField != null) backdropField.setText(model.backdrop);
+        refreshDesignSizeFields();
+        try {
+            ProjectStore.save(model);
+            setStatus("imported " + model.name + " — project saved"
+                    + (r.warnings.isEmpty() ? "" : " (" + r.warnings.size() + " skipped, see log)"));
+        } catch (IOException e) {
+            setStatus("imported " + model.name + " but save failed: " + e.getMessage());
+        }
+        for (String warn : r.warnings) System.out.println("[import] " + warn);
+    }
+
+    public void loadProject(String name) {
         try {
             ScreenModel loaded = ProjectStore.load(name);
             model.copyFrom(loaded);
@@ -201,6 +262,7 @@ public class DesignerScreen extends Screen {
             if (nameField != null) nameField.setText(model.name);
             if (backdropField != null) backdropField.setText(model.backdrop);
             refreshDesignSizeFields();
+            updateAssetRoot();
             setStatus("loaded " + name);
         } catch (IOException e) {
             setStatus("load failed: " + e.getMessage());
@@ -212,6 +274,7 @@ public class DesignerScreen extends Screen {
         syncName();
         try {
             Path p = ProjectStore.save(model);
+            updateAssetRoot();
             setStatus("saved " + p);
         } catch (IOException e) {
             setStatus("save failed: " + e.getMessage());
@@ -229,9 +292,29 @@ public class DesignerScreen extends Screen {
         }
     }
 
+    private void doExportPlugin() {
+        applyInspector();
+        syncName();
+        try {
+            Path p = ProjectStore.exportPlugin(model);
+            setStatus("exported plugin ui " + p);
+        } catch (IOException e) {
+            setStatus("export failed: " + e.getMessage());
+        }
+    }
+
     private void syncName() {
         if (nameField != null && !nameField.getText().trim().isEmpty()) {
             model.name = nameField.getText().trim();
+        }
+    }
+
+    /** Points the engine's asset resolver at this project's directory so
+     *  imported images (assets/...) render in the preview. */
+    private void updateAssetRoot() {
+        if (model.name != null && !model.name.trim().isEmpty()) {
+            net.openvoxel.engine.rendering.Texture.setAssetCacheRoot(
+                    ProjectStore.projectDir(model.name).toFile());
         }
     }
 

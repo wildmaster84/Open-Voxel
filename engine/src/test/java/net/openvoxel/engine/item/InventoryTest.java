@@ -17,7 +17,7 @@ public class InventoryTest {
     }
 
     public static void main(String[] args) {
-        ItemLoader.loadDefaults();
+        TestItems.ensure();
         ItemLoader.registerBlockItems();
 
         // ---- add(): merge into existing, then first empty, leftover ----

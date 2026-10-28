@@ -2,11 +2,11 @@ package net.openvoxel.client.net;
 
 import net.openvoxel.engine.entity.FallingBlockEntity;
 import net.openvoxel.engine.rendering.Texture;
+import net.openvoxel.engine.rendering.WorldQuads;
 import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.engine.world.block.BlockType;
 import org.joml.Matrix4f;
 import org.joml.Vector3d;
-import org.lwjgl.opengl.GL11;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -75,15 +75,7 @@ public final class FallingBlocks {
         Vector3d cam = VoxelEngine.getEngine().getCamera().getPosition();
         double camX = cam.x, camY = cam.y + Camera.EYE_OFFSET, camZ = cam.z;
 
-        // Set up 3D state for immediate-mode cube drawing.
-        GL11.glMatrixMode(GL11.GL_PROJECTION);
-        float[] proj = new float[16];
-        projection.get(proj);
-        GL11.glLoadMatrixf(proj);
-        GL11.glMatrixMode(GL11.GL_MODELVIEW);
-        float[] mv = new float[16];
-        view.get(mv);
-        GL11.glLoadMatrixf(mv);
+        WorldQuads.begin(projection, view);
 
         for (Tracked t : entities.values()) {
             // Same integration as FallingBlockEntity.tick (per-frame dt
@@ -114,48 +106,50 @@ public final class FallingBlocks {
                     (float) (e.position.y - camY),
                     (float) (e.position.z - camZ), brightness);
         }
+        WorldQuads.end();
     }
 
     /** Draw a 1x1x1 textured cube centered at (x, y, z), camera-relative. */
     private void drawCube(long state, float x, float y, float z, float brightness) {
         BlockType type = BlockType.fromId(BlockState.typeId(state));
         Texture tex = type.getTextureForFace(0, state);
-        tex.bind();
+        if (tex == null) return;
 
         float h = 0.5f; // half-size
-        GL11.glBegin(GL11.GL_QUADS);
 
         // MC directional face shading: top=1.0, bottom=0.5, N/S=0.6, E/W=0.8
         // (same values ChunkMesher.FACE_SHADE bakes into chunk AO).
-        setColor(brightness, 1.0f); // Top (+Y)
-        quad(x - h, y + h, z - h,  x + h, y + h, z - h,  x + h, y + h, z + h,  x - h, y + h, z + h);
-        setColor(brightness, 0.5f); // Bottom (-Y)
-        quad(x - h, y - h, z + h,  x + h, y - h, z + h,  x + h, y - h, z - h,  x - h, y - h, z - h);
-        setColor(brightness, 0.6f); // North (-Z)
-        quad(x + h, y - h, z - h,  x + h, y + h, z - h,  x - h, y + h, z - h,  x - h, y - h, z - h);
-        setColor(brightness, 0.6f); // South (+Z)
-        quad(x - h, y - h, z + h,  x - h, y + h, z + h,  x + h, y + h, z + h,  x + h, y - h, z + h);
-        setColor(brightness, 0.8f); // West (-X)
-        quad(x - h, y - h, z - h,  x - h, y + h, z - h,  x - h, y + h, z + h,  x - h, y - h, z + h);
-        setColor(brightness, 0.8f); // East (+X)
-        quad(x + h, y - h, z + h,  x + h, y + h, z + h,  x + h, y + h, z - h,  x + h, y - h, z - h);
-
-        GL11.glEnd();
+        face(tex, brightness, 1.0f, // Top (+Y)
+                x - h, y + h, z - h,  x + h, y + h, z - h,  x + h, y + h, z + h,  x - h, y + h, z + h);
+        face(tex, brightness, 0.5f, // Bottom (-Y)
+                x - h, y - h, z + h,  x + h, y - h, z + h,  x + h, y - h, z - h,  x - h, y - h, z - h);
+        face(tex, brightness, 0.6f, // North (-Z)
+                x + h, y - h, z - h,  x + h, y + h, z - h,  x - h, y + h, z - h,  x - h, y - h, z - h);
+        face(tex, brightness, 0.6f, // South (+Z)
+                x - h, y - h, z + h,  x - h, y + h, z + h,  x + h, y + h, z + h,  x + h, y - h, z + h);
+        face(tex, brightness, 0.8f, // West (-X)
+                x - h, y - h, z - h,  x - h, y + h, z - h,  x - h, y + h, z + h,  x - h, y - h, z + h);
+        face(tex, brightness, 0.8f, // East (+X)
+                x + h, y - h, z + h,  x + h, y + h, z + h,  x + h, y + h, z - h,  x + h, y - h, z - h);
     }
 
-    private void setColor(float brightness, float faceShade) {
+    /** Scratch corner/UV arrays — reused, so the port stays as
+     *  allocation-free as the old immediate path. */
+    private static final float[] C = new float[12];
+    private static final float[] UV_FULL = {0, 1, 0, 0, 1, 0, 1, 1};
+
+    /** One cube face with unit UV mapping (each face shows the full
+     *  texture), emitted into the WorldQuads batch. */
+    private static void face(Texture tex, float brightness, float faceShade,
+                             float x1, float y1, float z1,
+                             float x2, float y2, float z2,
+                             float x3, float y3, float z3,
+                             float x4, float y4, float z4) {
+        C[0] = x1; C[1] = y1; C[2] = z1;
+        C[3] = x2; C[4] = y2; C[5] = z2;
+        C[6] = x3; C[7] = y3; C[8] = z3;
+        C[9] = x4; C[10] = y4; C[11] = z4;
         float v = brightness * faceShade;
-        GL11.glColor4f(v, v, v, 1f);
-    }
-
-    /** One quad with unit UV mapping (each face shows the full texture). */
-    private void quad(float x1, float y1, float z1,
-                      float x2, float y2, float z2,
-                      float x3, float y3, float z3,
-                      float x4, float y4, float z4) {
-        GL11.glTexCoord2f(0, 1); GL11.glVertex3f(x1, y1, z1);
-        GL11.glTexCoord2f(0, 0); GL11.glVertex3f(x2, y2, z2);
-        GL11.glTexCoord2f(1, 0); GL11.glVertex3f(x3, y3, z3);
-        GL11.glTexCoord2f(1, 1); GL11.glVertex3f(x4, y4, z4);
+        WorldQuads.quad(tex, C, UV_FULL, v, v, v, 1f, false);
     }
 }

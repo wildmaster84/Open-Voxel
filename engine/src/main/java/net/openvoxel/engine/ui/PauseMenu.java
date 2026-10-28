@@ -26,6 +26,13 @@ public class PauseMenu extends Screen {
 			close();
 		}).textScale(0.8f), 0);
 		Spacer spacer1 = vbox1.addChild(new Spacer(0, 0, 40, 40), 1);
+		vbox1.slot(spacer1).padding(5);
+		Button settingsButton = vbox1.addChild(new Button(0, 0, 200, 26, "Settings", btn -> {
+			net.openvoxel.engine.ui.UIManager.get().openGUI(
+					new SettingsScreen(camera, 0, 0));
+		}).textScale(0.8f), 0);
+		Spacer spacerSettings = vbox1.addChild(new Spacer(0, 0, 20, 20), 1);
+		vbox1.slot(spacerSettings).padding(5);
 		Button button2 = vbox1.addChild(new Button(0, 0, 200, 26, "Main Menu", btn -> {
 			Runnable handler = VoxelEngine.getEngine().getExitToMenuHandler();
             if (handler != null) {
@@ -37,7 +44,7 @@ public class PauseMenu extends Screen {
             }
 		}).textScale(0.8f), 0);
 		Spacer spacer2 = vbox1.addChild(new Spacer(0, 0, 40, 40), 1);
-		vbox1.slot(spacer2).padding(30);
+		vbox1.slot(spacer2).padding(10);
 		Button button3 = vbox1.addChild(new Button(0, 0, 200, 26, "Exit", btn -> {
 			VoxelEngine.getEngine().stop();
 		}).textScale(0.8f), 0);

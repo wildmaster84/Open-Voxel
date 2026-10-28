@@ -46,6 +46,23 @@
                 <configuration>
                     <mainClass>net.openvoxel.client.ClientMain</mainClass>
                 </configuration>
+                <executions>
+                    <!-- Bake SPIR-V for every ShaderSources program so the
+                         shaded jar needs no lwjgl-shaderc at runtime. -->
+                    <execution>
+                        <id>bake-shaders</id>
+                        <phase>process-classes</phase>
+                        <goals>
+                            <goal>java</goal>
+                        </goals>
+                        <configuration>
+                            <mainClass>net.openvoxel.engine.gfx.ShaderBake</mainClass>
+                            <arguments>
+                                <argument>${project.build.outputDirectory}</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -58,6 +75,30 @@
                             <goal>shade</goal>
                         </goals>
                         <configuration>
+                            <!-- Strip dependency classes nothing references:
+                                 the fat is lwjgl-vulkan's hundreds of unused
+                                 vendor-extension bindings. -->
+                            <minimizeJar>true</minimizeJar>
+                            <artifactSet>
+                                <excludes>
+                                    <!-- SPIR-V is baked at build time; the
+                                         runtime shaderc fallback only serves
+                                         dev runs from a full classpath. -->
+                                    <exclude>org.lwjgl:lwjgl-shaderc:*</exclude>
+                                </excludes>
+                            </artifactSet>
+                            <filters>
+                                <!-- Path-level backstop for the shaderc
+                                     exclusion (classes + natives + META-INF
+                                     checksums), classifier-agnostic. -->
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>org/lwjgl/util/shaderc/**</exclude>
+                                        <exclude>**/org/lwjgl/shaderc/**</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>net.openvoxel.client.ClientMain</mainClass>

@@ -1,61 +1,50 @@
 package net.openvoxel.engine.rendering;
 
-import org.lwjgl.opengl.GL30;
+import net.openvoxel.engine.gfx.Gfx;
+import net.openvoxel.engine.gfx.GfxProgram;
 
+/** Engine-facing shader program, backed by the active Gfx backend.
+ *  Uniform setters live here so callers never touch backend APIs; uniform
+ *  locations are cached per name (the old code re-queried every frame). */
 public class ShaderProgram {
-    private final int programId;
-    private int vertexShaderId;
-    private int fragmentShaderId;
+    private final GfxProgram program;
 
     public ShaderProgram(String vertexSource, String fragmentSource) {
-        vertexShaderId = createShader(vertexSource, GL30.GL_VERTEX_SHADER);
-        fragmentShaderId = createShader(fragmentSource, GL30.GL_FRAGMENT_SHADER);
-
-        programId = GL30.glCreateProgram();
-        GL30.glAttachShader(programId, vertexShaderId);
-        GL30.glAttachShader(programId, fragmentShaderId);
-        GL30.glLinkProgram(programId);
-
-        if (GL30.glGetProgrami(programId, GL30.GL_LINK_STATUS) == 0) {
-            // Detach + delete both shaders before throwing — the caller
-            // can't clean up what it never received.
-            String infoLog = GL30.glGetProgramInfoLog(programId);
-            GL30.glDetachShader(programId, vertexShaderId);
-            GL30.glDetachShader(programId, fragmentShaderId);
-            GL30.glDeleteShader(vertexShaderId);
-            GL30.glDeleteShader(fragmentShaderId);
-            GL30.glDeleteProgram(programId); // don't leak the failed program
-            throw new RuntimeException("Error linking shader code: " + infoLog);
-        }
-
-        GL30.glDeleteShader(vertexShaderId);
-        GL30.glDeleteShader(fragmentShaderId);
-    }
-
-    private int createShader(String source, int type) {
-        int shaderId = GL30.glCreateShader(type);
-        if (shaderId == 0) throw new RuntimeException("glCreateShader returned 0");
-        GL30.glShaderSource(shaderId, source);
-        GL30.glCompileShader(shaderId);
-
-        if (GL30.glGetShaderi(shaderId, GL30.GL_COMPILE_STATUS) == 0) {
-            String infoLog = GL30.glGetShaderInfoLog(shaderId); // read before delete
-            GL30.glDeleteShader(shaderId); // don't leak the failed shader
-            throw new RuntimeException("Error compiling shader code: " + infoLog);
-        }
-
-        return shaderId;
+        program = Gfx.get().createProgram(vertexSource, fragmentSource);
     }
 
     public void use() {
-    	GL30.glUseProgram(programId);
+        Gfx.get().useProgram(program);
     }
 
-    public int getProgramId() {
-        return programId;
+    public void uniform1f(String name, float v) { Gfx.get().uniform1f(program, name, v); }
+    public void uniform1i(String name, int v) { Gfx.get().uniform1i(program, name, v); }
+    public void uniform3f(String name, float x, float y, float z) {
+        Gfx.get().uniform3f(program, name, x, y, z);
     }
-    
+    public void uniform4f(String name, float x, float y, float z, float w) {
+        Gfx.get().uniform4f(program, name, x, y, z, w);
+    }
+    public void uniformMatrix4(String name, float[] columnMajor16) {
+        Gfx.get().uniformMatrix4(program, name, columnMajor16);
+    }
+    public void uniformMatrix4(String name, java.nio.FloatBuffer columnMajor16) {
+        Gfx.get().uniformMatrix4(program, name, columnMajor16);
+    }
+
+    /** Backend-native id — used by Renderer's not-yet-ported direct GL
+     *  calls. Removed when the Renderer port completes. */
+    public int getProgramId() {
+        return program.nativeId();
+    }
+
+    /** The backend handle, for callers that set uniforms/draw via Gfx
+     *  directly (ChunkMesh frame uniforms). */
+    public GfxProgram handle() {
+        return program;
+    }
+
     public void delete() {
-    	GL30.glDeleteProgram(programId);
+        Gfx.get().deleteProgram(program);
     }
 }

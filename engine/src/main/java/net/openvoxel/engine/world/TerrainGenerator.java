@@ -85,7 +85,7 @@ public class TerrainGenerator {
     }
 
     /** Temperature in [-1, 1] — climate noise for snow placement. */
-    double temperature(double x, double z) {
+    public double temperature(double x, double z) {
         // 0.00018 ≈ biomes several thousand blocks across.
         return temperature.fbm(x * 0.00018, z * 0.00018, 2, 2.0, 0.5);
     }

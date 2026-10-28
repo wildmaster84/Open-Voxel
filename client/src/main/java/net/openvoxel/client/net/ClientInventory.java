@@ -24,6 +24,10 @@ import net.openvoxel.engine.net.Protocol;
  */
 public final class ClientInventory {
 
+    /** Fired when the synced main hand changes (render thread). ClientMain
+     *  points this at the camera's block-in-hand visual. */
+    public static volatile java.util.function.Consumer<ItemStack> mainHandVisualHook;
+
     /** UI hook (the phase 6 inventory screen subscribes here). All
      *  callbacks fire on the render thread. */
     public interface Listener {
@@ -59,9 +63,18 @@ public final class ClientInventory {
 
     /** Render-thread: apply a parsed INVENTORY_SYNC. slots/stacks are
      *  parallel arrays, already sanity-capped by the net reader. */
-    void applySync(int windowId, boolean full, int[] slots, ItemStack[] stacks) {
+    void applySync(int windowId, boolean full, int[] slots, ItemStack[] stacks,
+                   int hotbarSelection) {
         PlayerEntity me = localPlayer();
         if (me == null) return; // between worlds: nowhere to apply
+        // Selection FIRST: the main-hand pseudo-entry below writes into
+        // MAIN_HAND_SLOT + selection, so it must be current before any
+        // entry lands. A changed selection also moves the held item.
+        if (me.hotbarSelection() != hotbarSelection) {
+            me.setHotbarSelection(hotbarSelection);
+            java.util.function.Consumer<ItemStack> hook = mainHandVisualHook;
+            if (hook != null) hook.accept(me.mainHand());
+        }
         if (windowId == 0) {
             if (full) {
                 me.inventory().clear();
@@ -129,7 +142,14 @@ public final class ClientInventory {
     /** One entry aimed at the player half of a window: reserved ids go to
      *  hands/cursor, anything else is a storage slot shifted by base. */
     private void applyPlayerSlot(PlayerEntity me, int base, int slot, ItemStack stack) {
-        if (slot == Protocol.SLOT_MAIN_HAND) { me.setMainHand(stack); return; }
+        if (slot == Protocol.SLOT_MAIN_HAND) {
+            me.setMainHand(stack);
+            // First-person visual follows the authoritative hand (v11):
+            // the palette renders its pick optimistically, the sync confirms.
+            java.util.function.Consumer<ItemStack> hook = mainHandVisualHook;
+            if (hook != null) hook.accept(stack);
+            return;
+        }
         if (slot == Protocol.SLOT_OFF_HAND) { me.setOffHand(stack); return; }
         if (slot == Protocol.SLOT_CURSOR) { cursorStack = stack; return; }
         int idx = slot - base;

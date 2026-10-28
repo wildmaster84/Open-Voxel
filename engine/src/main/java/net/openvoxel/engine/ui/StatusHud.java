@@ -1,6 +1,9 @@
 package net.openvoxel.engine.ui;
 
 import net.openvoxel.engine.VoxelEngine;
+import net.openvoxel.engine.item.Inventory;
+import net.openvoxel.engine.item.ItemStack;
+import net.openvoxel.engine.ui.widgets.ItemSlot;
 
 /**
  * In-game status HUD: hearts row (health) and the death overlay with
@@ -27,8 +30,16 @@ public final class StatusHud {
         net.openvoxel.engine.entity.PlayerEntity p = engine.getLocalPlayer();
         if (p == null) return;
 
-        int[] aspect = engine.getCamera() != null
-            ? engine.getCamera().getAspect() : new int[]{1280, 720};
+        // UI space is window coordinates (the mouse's space); the camera
+        // aspect is framebuffer-sized for the 3D pass — wrong here on
+        // DPI-scaled displays.
+        int[] aspect = new int[]{1280, 720};
+        long win = net.openvoxel.engine.ui.UIManager.get().getWindow();
+        if (win != 0) {
+            int[] w = new int[1], h = new int[1];
+            org.lwjgl.glfw.GLFW.glfwGetWindowSize(win, w, h);
+            aspect[0] = w[0]; aspect[1] = h[0];
+        }
 
         GLUIRenderer.setup2DRendering(aspect[0], aspect[1]);
 
@@ -36,6 +47,8 @@ public final class StatusHud {
             renderDeathScreen(aspect[0], aspect[1]);
         } else {
             renderHearts(p, aspect[0], aspect[1]);
+            renderHotbar(p, aspect[0], aspect[1]);
+            renderHeldItem(p, aspect[0], aspect[1]);
         }
 
         GLUIRenderer.restore3DRendering();
@@ -69,6 +82,78 @@ public final class StatusHud {
             if (mask == 0) continue;
             drawRun(x, y, size, px, row, mask, 0, 8, r, g, b, a);
         }
+    }
+
+    /** Hotbar row: inventory slots 40-49 (slot 40 = the main hand),
+     *  directly under the hearts. Reads the live inventory mirror the
+     *  net code keeps in the local player entity. */
+    private static void renderHotbar(net.openvoxel.engine.entity.PlayerEntity p, int w, int h) {
+        Inventory inv = p.inventory();
+        if (inv.size() < 50) return; // no hotbar row in this inventory
+
+        float slot = 34f;
+        float gap = 2f;
+        float total = 10 * slot + 9 * gap;
+        float x0 = (w - total) / 2f;
+        float y = h - 42f; // hearts end at h-44; 2px gap
+
+        for (int i = 0; i < 10; i++) {
+            ItemStack stack = inv.get(40 + i);
+            float x = x0 + i * (slot + gap);
+            boolean isSelected = (i == p.hotbarSelection());
+
+            GLUIRenderer.drawRect(x, y, slot, slot,
+                    Theme.SUNKEN[0], Theme.SUNKEN[1], Theme.SUNKEN[2], Theme.SUNKEN[3]);
+            // The selected slot IS the main hand (pointer semantics).
+            float[] bc = isSelected ? Theme.BLUE : Theme.BORDER;
+        GLUIRenderer.drawBorder(x, y, slot, slot, 1f, bc[0], bc[1], bc[2], bc[3]);
+
+            if (stack != null) {
+                ItemSlot.drawStackIcon(stack, x + slot / 2f, y + slot / 2f, slot - 10f);
+                if (stack.count() > 1) {
+                    drawCount(String.valueOf(stack.count()),
+                            x + slot - 4f, y + slot - 2f);
+                }
+            }
+        }
+    }
+
+    /** The item currently in the main hand, bottom-right: backing panel,
+     *  icon, stack count, and the item name above. */
+    private static void renderHeldItem(net.openvoxel.engine.entity.PlayerEntity p, int w, int h) {
+        ItemStack held = p.mainHand();
+        if (held == null) return;
+
+        float size = 44f;
+        float pad = 8f;
+        float cx = w - pad - size / 2f;
+        float cy = h - pad - size / 2f;
+
+        GLUIRenderer.drawRect(cx - size / 2f - 4f, cy - size / 2f - 4f,
+                size + 8f, size + 8f, 0f, 0f, 0f, 0.35f);
+        ItemSlot.drawStackIcon(held, cx, cy, size);
+        if (held.count() > 1) {
+            drawCount(String.valueOf(held.count()),
+                    cx + size / 2f, cy + size / 2f);
+        }
+
+        String name = held.material().itemName();
+        float scale = 0.8f;
+        float tw = GLUIRenderer.getTextWidth(name) * scale;
+        float ty = cy - size / 2f - 4f - GLUIRenderer.getFontHeight() * scale;
+        GLUIRenderer.drawText(name, w - pad - tw, ty, scale, 1f, 1f, 1f, 0.9f);
+    }
+
+    /** Stack count in the bottom-right corner of a box (MC convention):
+     *  black drop shadow + white text, right-aligned at (right, bottom). */
+    private static void drawCount(String s, float right, float bottom) {
+        float scale = 0.7f;
+        float tw = GLUIRenderer.getTextWidth(s) * scale;
+        float th = GLUIRenderer.getFontHeight() * scale;
+        float tx = right - tw;
+        float ty = bottom - th;
+        GLUIRenderer.drawText(s, tx + 1, ty + 1, scale, 0f, 0f, 0f, 0.9f);
+        GLUIRenderer.drawText(s, tx, ty, scale, 1f, 1f, 1f, 1f);
     }
 
     /** Left half only (half-heart). */

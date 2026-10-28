@@ -21,6 +21,10 @@ public abstract class Widget {
         return px >= x && px <= x + width && py >= y && py <= y + height;
     }
 
+    /** True while the screen's mouse position is inside this widget
+     *  (updated by update() in the screen's coordinate space). */
+    public boolean isHovered() { return hovered; }
+
     /** Called every frame before render; updates hover state. */
     public void update(float mouseX, float mouseY) {
         hovered = visible && enabled && contains(mouseX, mouseY);

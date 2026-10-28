@@ -41,6 +41,28 @@
 					<mainClass>net.openvoxel.builder.BuilderMain</mainClass>
 				</configuration>
 			</plugin>
+			<!-- Standalone fat jar: double-click / java -jar runs the builder.
+			     Same shading as the client (engine + LWJGL + natives). -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-shade-plugin</artifactId>
+				<version>3.5.0</version>
+				<executions>
+					<execution>
+						<phase>package</phase>
+						<goals>
+							<goal>shade</goal>
+						</goals>
+						<configuration>
+							<transformers>
+								<transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+									<mainClass>net.openvoxel.builder.BuilderMain</mainClass>
+								</transformer>
+							</transformers>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
 		</plugins>
 	</build>
 </project>

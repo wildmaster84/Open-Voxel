@@ -19,152 +19,163 @@ public class UntitledInventoryScreen extends Screen {
 	protected void build(float w, float h) {
 		ScaleBox root = add(new ScaleBox(0, 0, w, h, 854, 480));
 		// Inventory
-		Panel Inventory = root.addChild(new Panel(236, 128, 384, 176, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
-		Panel panel1 = Inventory.addChild(new Panel(92, 8, 80, 36, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
-		Label label1 = panel1.addChild(new Label(0, 24, "Inventory").textScale(0.9f).align(Label.ALIGN_CENTER));
-		label1.setBounds(0, 24, 80, 20);
-		Panel panel3 = Inventory.addChild(new Panel(180, 8, 196, 36, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
-		Button button1 = panel3.addChild(new Button(4, 4, 28, 28, "Btn", btn -> {
+        Panel Inventory = root.addChild(new Panel(208, 164, 438, 200, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
+		// InventorySlots
+        Panel InventorySlots = root.addChild(new Panel(296, 170, 344, 140, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
+		ItemSlot itemslot41 = InventorySlots.addChild(new ItemSlot(4, 4, 30, 30, slot -> {
 			// TODO: wire action
-		}));
-		Button button2 = panel3.addChild(new Button(36, 4, 28, 28f, "Btn", btn -> {
-			// TODO: wire action
-		}));
-		Button button3 = panel3.addChild(new Button(68, 4, 28, 28f, "Btn", btn -> {
-			// TODO: wire action
-		}));
-		Button button4 = panel3.addChild(new Button(100, 4, 28, 28f, "Btn", btn -> {
-			// TODO: wire action
-		}));
-		Button button5 = panel3.addChild(new Button(132, 4, 28, 28f, "Btn", btn -> {
-			// TODO: wire action
-		}));
-		Button button6 = panel3.addChild(new Button(164, 4, 28, 28f, "Btn", btn -> {
-			// TODO: wire action
-		}));
-		// playerpreview1
-		root.addChild(new PlayerPreview(244, 180, 72, 116).spin(true).zoom(1.3f));
-		// panel2
-		Panel panel2 = root.addChild(new Panel(328, 180, 284, 116, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
-		ItemSlot itemslot13 = panel2.addChild(new ItemSlot(4, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:30"));
-		ItemSlot itemslot1 = panel2.addChild(new ItemSlot(4, 60, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:20"));
-		ItemSlot itemslot2 = panel2.addChild(new ItemSlot(4, 32, 24, 24, slot -> {
+		}).setSlotId("player:0"));
+		ItemSlot itemslot51 = InventorySlots.addChild(new ItemSlot(4, 38, 30, 30, slot -> {
 			// TODO: wire action
 		}).setSlotId("player:10"));
-		ItemSlot itemslot3 = panel2.addChild(new ItemSlot(4, 4, 24, 24, slot -> {
-			// TODO: wire action
-		}).item(net.openvoxel.engine.world.block.BlockType.GLASS, 32).setSlotId("player:0"));
-		ItemSlot itemslot4 = panel2.addChild(new ItemSlot(32, 4, 24, 24, slot -> {
-			// TODO: wire action
-		}).item(net.openvoxel.engine.world.block.BlockType.STONE, 1).setSlotId("player:1"));
-		ItemSlot itemslot5 = panel2.addChild(new ItemSlot(32, 32, 24, 24, slot -> {
+		ItemSlot itemslot54 = InventorySlots.addChild(new ItemSlot(38, 38, 30, 30, slot -> {
 			// TODO: wire action
 		}).setSlotId("player:11"));
-		ItemSlot itemslot6 = panel2.addChild(new ItemSlot(32, 60, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:21"));
-		ItemSlot itemslot7 = panel2.addChild(new ItemSlot(32, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:31"));
-		ItemSlot itemslot8 = panel2.addChild(new ItemSlot(60, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:32"));
-		ItemSlot itemslot9 = panel2.addChild(new ItemSlot(60, 60, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:22"));
-		ItemSlot itemslot10 = panel2.addChild(new ItemSlot(60, 32, 24, 24, slot -> {
+		ItemSlot itemslot55 = InventorySlots.addChild(new ItemSlot(72, 38, 30, 30, slot -> {
 			// TODO: wire action
 		}).setSlotId("player:12"));
-		ItemSlot itemslot11 = panel2.addChild(new ItemSlot(60, 4, 24, 24, slot -> {
-			// TODO: wire action
-		}).item(net.openvoxel.engine.world.block.BlockType.TORCH, 64).setSlotId("player:2"));
-		ItemSlot itemslot12 = panel2.addChild(new ItemSlot(88, 4, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:3"));
-		ItemSlot itemslot14 = panel2.addChild(new ItemSlot(88, 32, 24, 24, slot -> {
+		ItemSlot itemslot56 = InventorySlots.addChild(new ItemSlot(106, 38, 30, 30, slot -> {
 			// TODO: wire action
 		}).setSlotId("player:13"));
-		ItemSlot itemslot15 = panel2.addChild(new ItemSlot(88, 60, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:23"));
-		ItemSlot itemslot16 = panel2.addChild(new ItemSlot(88, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:33"));
-		ItemSlot itemslot17 = panel2.addChild(new ItemSlot(116, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:34"));
-		ItemSlot itemslot18 = panel2.addChild(new ItemSlot(116, 60, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:24"));
-		ItemSlot itemslot19 = panel2.addChild(new ItemSlot(116, 32, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:14"));
-		ItemSlot itemslot20 = panel2.addChild(new ItemSlot(116, 4, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:4"));
-		ItemSlot itemslot21 = panel2.addChild(new ItemSlot(144, 4, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:5"));
-		ItemSlot itemslot22 = panel2.addChild(new ItemSlot(144, 32, 24, 24, slot -> {
+		ItemSlot itemslot58 = InventorySlots.addChild(new ItemSlot(174, 38, 30, 30, slot -> {
 			// TODO: wire action
 		}).setSlotId("player:15"));
-		ItemSlot itemslot23 = panel2.addChild(new ItemSlot(144, 60, 24, 24, slot -> {
+		ItemSlot itemslot57 = InventorySlots.addChild(new ItemSlot(140, 38, 30, 30, slot -> {
 			// TODO: wire action
-		}).setSlotId("player:25"));
-		ItemSlot itemslot24 = panel2.addChild(new ItemSlot(144, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:35"));
-		ItemSlot itemslot25 = panel2.addChild(new ItemSlot(172, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:36"));
-		ItemSlot itemslot26 = panel2.addChild(new ItemSlot(172, 60, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:26"));
-		ItemSlot itemslot27 = panel2.addChild(new ItemSlot(172, 32, 24, 24, slot -> {
+		}).setSlotId("player:14"));
+		ItemSlot itemslot59 = InventorySlots.addChild(new ItemSlot(208, 38, 30, 30, slot -> {
 			// TODO: wire action
 		}).setSlotId("player:16"));
-		ItemSlot itemslot28 = panel2.addChild(new ItemSlot(172, 4, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:6"));
-		ItemSlot itemslot29 = panel2.addChild(new ItemSlot(200, 4, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:7"));
-		ItemSlot itemslot30 = panel2.addChild(new ItemSlot(200, 32, 24, 24, slot -> {
+		ItemSlot itemslot60 = InventorySlots.addChild(new ItemSlot(242, 38, 30, 30, slot -> {
 			// TODO: wire action
 		}).setSlotId("player:17"));
-		ItemSlot itemslot31 = panel2.addChild(new ItemSlot(200, 60, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:27"));
-		ItemSlot itemslot32 = panel2.addChild(new ItemSlot(200, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:37"));
-		ItemSlot itemslot33 = panel2.addChild(new ItemSlot(228, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:38"));
-		ItemSlot itemslot34 = panel2.addChild(new ItemSlot(228, 60, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:28"));
-		ItemSlot itemslot35 = panel2.addChild(new ItemSlot(256, 88, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:39"));
-		ItemSlot itemslot36 = panel2.addChild(new ItemSlot(256, 60, 24, 24, slot -> {
-			// TODO: wire action
-		}).setSlotId("player:29"));
-		ItemSlot itemslot37 = panel2.addChild(new ItemSlot(256, 32, 24, 24, slot -> {
+		ItemSlot itemslot62 = InventorySlots.addChild(new ItemSlot(310, 38, 30, 30, slot -> {
 			// TODO: wire action
 		}).setSlotId("player:19"));
-		ItemSlot itemslot38 = panel2.addChild(new ItemSlot(228, 32, 24, 24, slot -> {
+		ItemSlot itemslot63 = InventorySlots.addChild(new ItemSlot(310, 72, 30, 30, slot -> {
 			// TODO: wire action
-		}).setSlotId("player:18"));
-		ItemSlot itemslot39 = panel2.addChild(new ItemSlot(228, 4, 24, 24, slot -> {
+		}).setSlotId("player:29"));
+		ItemSlot itemslot64 = InventorySlots.addChild(new ItemSlot(276, 72, 30, 30, slot -> {
 			// TODO: wire action
-		}).setSlotId("player:8"));
-		ItemSlot itemslot40 = panel2.addChild(new ItemSlot(256, 4, 24, 24, slot -> {
+		}).setSlotId("player:28"));
+		ItemSlot itemslot65 = InventorySlots.addChild(new ItemSlot(242, 72, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:27"));
+		ItemSlot itemslot67 = InventorySlots.addChild(new ItemSlot(174, 72, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:25"));
+		ItemSlot itemslot66 = InventorySlots.addChild(new ItemSlot(208, 72, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:26"));
+		ItemSlot itemslot68 = InventorySlots.addChild(new ItemSlot(140, 72, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:24"));
+		ItemSlot itemslot69 = InventorySlots.addChild(new ItemSlot(106, 72, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:23"));
+		ItemSlot itemslot70 = InventorySlots.addChild(new ItemSlot(72, 72, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:22"));
+		ItemSlot itemslot71 = InventorySlots.addChild(new ItemSlot(38, 72, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:21"));
+		ItemSlot itemslot73 = InventorySlots.addChild(new ItemSlot(72, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:32"));
+		ItemSlot itemslot76 = InventorySlots.addChild(new ItemSlot(174, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:35"));
+		ItemSlot itemslot75 = InventorySlots.addChild(new ItemSlot(140, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:34"));
+		ItemSlot itemslot78 = InventorySlots.addChild(new ItemSlot(242, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:37"));
+		ItemSlot itemslot42 = InventorySlots.addChild(new ItemSlot(38, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:1"));
+		ItemSlot itemslot43 = InventorySlots.addChild(new ItemSlot(72, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:2"));
+		ItemSlot itemslot77 = InventorySlots.addChild(new ItemSlot(208, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:36"));
+		ItemSlot itemslot80 = InventorySlots.addChild(new ItemSlot(310, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:39"));
+		ItemSlot itemslot45 = InventorySlots.addChild(new ItemSlot(140, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:4"));
+		ItemSlot itemslot46 = InventorySlots.addChild(new ItemSlot(174, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:5"));
+		ItemSlot itemslot44 = InventorySlots.addChild(new ItemSlot(106, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:3"));
+		ItemSlot itemslot47 = InventorySlots.addChild(new ItemSlot(310, 4, 30, 30, slot -> {
 			// TODO: wire action
 		}).setSlotId("player:9"));
+		ItemSlot itemslot48 = InventorySlots.addChild(new ItemSlot(208, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:6"));
+		ItemSlot itemslot61 = InventorySlots.addChild(new ItemSlot(276, 38, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:18"));
+		ItemSlot itemslot49 = InventorySlots.addChild(new ItemSlot(242, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:7"));
+		ItemSlot itemslot74 = InventorySlots.addChild(new ItemSlot(106, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:33"));
+		ItemSlot itemslot72 = InventorySlots.addChild(new ItemSlot(38, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:31"));
+		ItemSlot itemslot50 = InventorySlots.addChild(new ItemSlot(276, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:8"));
+		ItemSlot itemslot79 = InventorySlots.addChild(new ItemSlot(276, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:38"));
+		ItemSlot itemslot53 = InventorySlots.addChild(new ItemSlot(4, 106, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:30"));
+		ItemSlot itemslot52 = InventorySlots.addChild(new ItemSlot(4, 72, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:20"));
+		// player
+        Panel player = root.addChild(new Panel(214, 170, 76, 120, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
+		PlayerPreview playerpreview1 = player.addChild(new PlayerPreview(2, 2, 74, 118).spin(true).zoom(1.3f));
+		// hotbar
+        Panel hotbar = root.addChild(new Panel(296, 320, 344, 38, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
+		ItemSlot itemslot1 = hotbar.addChild(new ItemSlot(4, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:40"));
+		ItemSlot itemslot2 = hotbar.addChild(new ItemSlot(38, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:41"));
+		ItemSlot itemslot3 = hotbar.addChild(new ItemSlot(72, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:42"));
+		ItemSlot itemslot4 = hotbar.addChild(new ItemSlot(106, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:43"));
+		ItemSlot itemslot5 = hotbar.addChild(new ItemSlot(140, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:44"));
+		ItemSlot itemslot6 = hotbar.addChild(new ItemSlot(174, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:45"));
+		ItemSlot itemslot7 = hotbar.addChild(new ItemSlot(208, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:46"));
+		ItemSlot itemslot8 = hotbar.addChild(new ItemSlot(242, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:47"));
+		ItemSlot itemslot9 = hotbar.addChild(new ItemSlot(276, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:48"));
+		ItemSlot itemslot10 = hotbar.addChild(new ItemSlot(310, 4, 30, 30, slot -> {
+			// TODO: wire action
+		}).setSlotId("player:49"));
 	}
 }

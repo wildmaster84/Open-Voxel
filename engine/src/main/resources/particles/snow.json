@@ -1,0 +1,15 @@
+{
+  "id": "snow",
+  "count": [1, 1],
+  "lifetime": [7, 10],
+  "size": [0.05, 0.09],
+  "shrink": false,
+  "gravity": 3,
+  "drag": 0.97,
+  "bounce": 0,
+  "dieOnGround": true,
+  "velocity": { "base": [0.8, -2.2, 0.8], "spread": [1.2, 0.6, 1.2] },
+  "offset": [0, 0, 0],
+  "color": { "from": "#FFFFFF", "variation": 0.05 },
+  "alpha": [0.95, 0.85]
+}

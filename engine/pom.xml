@@ -33,6 +33,14 @@
         </dependency>
         <dependency>
             <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl-vulkan</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl-shaderc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.lwjgl</groupId>
             <artifactId>lwjgl</artifactId>
             <classifier>natives-windows</classifier>
         </dependency>
@@ -53,6 +61,11 @@
         </dependency>
         <dependency>
             <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl-shaderc</artifactId>
+            <classifier>natives-windows</classifier>
+        </dependency>
+        <dependency>
+            <groupId>org.lwjgl</groupId>
             <artifactId>lwjgl</artifactId>
             <classifier>natives-linux</classifier>
         </dependency>
@@ -69,6 +82,11 @@
         <dependency>
             <groupId>org.lwjgl</groupId>
             <artifactId>lwjgl-stb</artifactId>
+            <classifier>natives-linux</classifier>
+        </dependency>
+        <dependency>
+            <groupId>org.lwjgl</groupId>
+            <artifactId>lwjgl-shaderc</artifactId>
             <classifier>natives-linux</classifier>
         </dependency>
         <dependency>
@@ -94,6 +112,17 @@
         <resources>
             <resource>
                 <directory>src/main/resources</directory>
+            </resource>
+            <!-- Filtering ONLY for build.properties (it carries ${project.version}
+                 so the game version has exactly one source of truth: the Maven
+                 version). Filtering is text-based and corrupts binaries, so
+                 everything else stays unfiltered. -->
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+                <includes>
+                    <include>net/openvoxel/engine/build.properties</include>
+                </includes>
             </resource>
             <!-- Structure JSONs live at the repo root for the tree-gen tooling;
                  they ship inside the jar so the game never depends on the
