@@ -16,7 +16,7 @@ import net.openvoxel.engine.world.saving.SaveManager;
 
 
 public class World {
-    private final Map<Long, Chunk> chunks = new ConcurrentHashMap<>();
+    private final ChunkMap chunks = new ChunkMap();
     private SaveManager saveManager;
 
     // ---------- entities ----------
@@ -47,6 +47,23 @@ public class World {
 
     /** All live entities (for persistence). */
     public java.util.Collection<Entity> entities() { return entities.values(); }
+
+    /** Precipitation form for a column, from the climate that drives the
+     *  biome map: snowy biomes snow, dry (desert) columns stay clear,
+     *  everything else rains. The weather CYCLE is server state; this only
+     *  answers "if it's storming here, what falls". */
+    public int precipitationAt(double x, double z) {
+        double temp = terrain.temperature(x, z);
+        double hum = terrain.humidity(x, z);
+        Biome b = BiomeRegistry.select(temp, hum, terrain.height(x, z));
+        if (b != null && b.name.startsWith("snowy"))
+            return net.openvoxel.engine.net.Protocol.WEATHER_SNOW;
+        if (hum <= 0.0)
+            return net.openvoxel.engine.net.Protocol.WEATHER_CLEAR; // desert: dry storms
+        return temp < -0.25
+                ? net.openvoxel.engine.net.Protocol.WEATHER_SNOW
+                : net.openvoxel.engine.net.Protocol.WEATHER_RAIN;
+    }
 
     /** Writes entities.dat next to the chunk store. Called by save(); also
      *  fine to call standalone (cheap, player-quit flush). */
@@ -130,7 +147,7 @@ public class World {
 
     
     
-    public Map<Long, Chunk> getChunks() {
+    public ChunkMap getChunks() {
     return chunks;
     }
 
@@ -180,19 +197,17 @@ public class World {
         java.util.List<long[]> unloaded = new java.util.ArrayList<>();
         if (centers.isEmpty()) return unloaded;
         final int limit = renderRadius + 1;
-        Iterator<Map.Entry<Long, Chunk>> it = chunks.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<Long, Chunk> e = it.next();
-            int cx = (int)(e.getKey() >> 32);
-            int cz = (int)(e.getKey() & 0xffffffffL);
+        for (Chunk chunk : chunks.snapshot()) {
+            int cx = chunk.getChunkX();
+            int cz = chunk.getChunkZ();
             boolean nearAny = false;
             for (long[] c : centers) {
                 if (Math.abs(cx - c[0]) <= limit && Math.abs(cz - c[1]) <= limit) { nearAny = true; break; }
             }
             if (nearAny) continue;
-            if (e.getValue().isDirty()) {
+            if (chunk.isDirty()) {
                 try {
-                    saveManager.saveChunk(e.getValue());
+                    saveManager.saveChunk(chunk);
                 } catch (IOException ex) {
                     // Do NOT unload on save failure: dropping the chunk here
                     // silently discards its unsaved edits. Keep it in memory
@@ -202,7 +217,7 @@ public class World {
                     continue;
                 }
             }
-            it.remove();
+            chunks.remove(ChunkKey.key(cx, cz));
             unloaded.add(new long[]{cx, cz});
         }
         return unloaded;
@@ -261,7 +276,7 @@ public class World {
     }
 
     public void save() {
-    	for (Chunk c : chunks.values()) {
+    	for (Chunk c : chunks.snapshot()) {
     		if (c.isDirty()) {
     			try {
                	saveManager.saveChunk(c);

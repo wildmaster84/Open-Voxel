@@ -9,45 +9,40 @@ import java.io.IOException;
  * Open-Voxel wire protocol v10 (current version: VERSION below). TCP, big-endian frames:
  *   [u32 payloadLength][u8 packetId][payload...]
  *
- * C→S  HELLO        0x01  u32 protocol, utf username, utf uuid, utf token, utf serverId
+ * C→S  HELLO        0x01  utf gameVersion (exact match required; the version
+ *                         string from EngineVersion — the Maven version — IS
+ *                         the protocol version), utf username, utf uuid,
+ *                         utf token, utf serverId
  * S→C  HELLO_ACK    0x02  u8 ok, utf message, f32 spawnX/Y/Z
  * S→C  CHUNK        0x03  i32 cx, i32 cz, u32 uncompLen, u32 compLen, zlib bytes
  *                         (ChunkCodec payload: palette + bit-packed states,
  *                          or raw u32 fallback; deflated)
  * C→S  SET_BLOCK    0x04  i32 x, i32 y, i32 z, i32 state   (break = state 0)
  * S→C  BLOCK_UPDATE 0x05  i32 x, i32 y, i32 z, i32 state   (authoritative echo/broadcast)
- * C→S  PLAYER_POS   0x06  f32 x, f32 y, f32 z              (drives chunk streaming)
+ * C→S  PLAYER_POS   0x06  f32 x, y, z, u16 yaw, i16 pitch, u8 poseFlags
  *                         [+ f32 yaw, f32 pitch, f32 health appended; EOF-tolerant]
  * S→C  KICK         0x07  utf reason
  */
 public final class Protocol {
-    /** Current wire version. History, newest first:
-     *  v9: server-driven declarative UI. The server sends a bounded element
-     *      list (labels/buttons/inputs/toggles/choices/progress bars); the
-     *      client renders it with its own widgets and reports interactions
-     *      back. No executable layout, ever.
-     *  v8: entity riding + sitting. ENTITY_RIDE (0x15) mounts/dismounts/sits;
-     *      POSE_SITTING = seated with no vehicle, POSE_RIDING = passenger -
-     *      both join the pose flag bits. ENTITY_RIDE S→C i32: vehicle entity
-     *      id (>0), 0 = stand, -1 = sit (no vehicle). C→S empty: stand up
-     *      (dismount or unsit).
-     *  v7: positions are f64 end-to-end (true infinite world — f32 quantized
-     *      past ~16.7M blocks). ENTITY_SPAWN carries initial velocity;
-     *      ENTITY_VELOCITY (0x14) updates it mid-flight (thrown entities).
-     *  v6: health is server-authoritative — HEALTH pushes health/death,
-     *      RESPAWN requests a respawn, SPAWN force-positions the client.
-     *      PLAYER_POS's health field is legacy (server ignores it).
-     *  v5: PLAYER_POS/PLAYER_STATE carry a trailing u8 pose-flags byte
-     *      (bit0 crouch, bit1 sprint, bit2 airborne); PLAYER_SWING added.
-     *  v3: block-state property bits are collision-free (BlockState v2 layout).
-     *  v2: CHUNK payload is palette + bit-packed (ChunkCodec) instead of raw u32s. */
-public static final int VERSION = 10;
+    // Protocol versioning: there is no independent counter. The game version
+    // (EngineVersion — the Maven version) is the protocol version: HELLO
+    // carries it and the server requires an exact match. The launcher does
+    // version selection, so lockstep strictness is the desired behavior.
+    // Format history (kept for reference, newest first):
+    //  v15: compact periodic state (f32 pos, u16/i16 centidegree angles).
+    //  v14: plugin item assets (ASSET 0x24). v13: KEY_PRESS 0x23.
+    //  v12: server-owned item registry (ITEM_REGISTRY 0x22).
+    //  v11: creative palette via server (CREATIVE_SET_HELD 0x21).
+    //  v10: server-authoritative item stacks / windows.
+    //  v9: server-driven declarative UI. v8: entity riding + sitting.
+    //  v7: f64 positions end-to-end. v6: server-authoritative health.
+    //  v5: pose flags. v3: collision-free BlockState v2. v2: ChunkCodec.
 
     // ---- v10: server-authoritative item stacks ----
     // ItemStack payloads are { i32 materialId (0 = empty slot), i32 count,
     // NBT data } — see net/StackIO. Window 0 is the client's own player
     // inventory; window ids 1+ are server-assigned container windows.
-    public static final int INVENTORY_SYNC = 0x1B; // S→C: u16 windowId, u8 full, u16 entryCount, [u16 slot, stack]...
+    public static final int INVENTORY_SYNC = 0x1B; // S→C: u16 windowId, u8 full, u16 entryCount, [u16 slot, stack]..., u8 hotbarSelection
     public static final int SLOT_CLICK = 0x1C;     // C→S: u16 windowId, u16 slotId, u8 action
     public static final int OPEN_CONTAINER = 0x1D; // C→S: i32 x, i32 y, i32 z — container block pos
     public static final int CONTAINER_OPEN = 0x1E; // S→C: u16 windowId, utf title, u16 size — contents follow via INVENTORY_SYNC
@@ -58,12 +53,70 @@ public static final int VERSION = 10;
      *  held items; also sent to joining clients for every online player. */
     public static final int ENTITY_HANDS = 0x20;
 
+    /** C→S: i32 blockTypeId — creative palette selection: grant this block
+     *  to my main hand. The server builds the stack; the INV sync confirms. */
+    public static final int CREATIVE_SET_HELD = 0x21;
+
+    /** S→C: custom (non-block) material definitions, sent once at join
+     *  before the first INVENTORY_SYNC:
+     *  u8 count, then per material: i32 id, utf name, utf model ("" = none),
+     *  utf texture ("" = none), i32 maxStack, u8 behavior ordinal,
+     *  utf behaviorTarget ("" = none), u8 flags (bit0 animated),
+     *  u8 tagCount, tagCount x utf tag. */
+    public static final int ITEM_REGISTRY = 0x22;
+
+    /** C→S: i32 GLFW key code — an in-world key press edge (no GUI open).
+     *  Informational; the server posts PlayerKeyPressEvent to plugins. */
+    public static final int KEY_PRESS = 0x23;
+
+    /** S→C: utf path, i32 byteLen, byteLen raw bytes — a server-pushed
+     *  asset file (plugin item texture/model). Written to the client's
+     *  asset cache; textures/models resolve cache-first. */
+    public static final int ASSET = 0x24;
+public static final int SET_RENDER_DISTANCE = 0x25; // C→S: u8 renderDistance — server streams/prunes per client
+public static final int PARTICLE = 0x26;           // S→C: utf style, f64 x,y,z, u16 count, i32 color,
+public static final int GAME_MODE = 0x27;          // S→C: u8 mode — authoritative per-player
+                                                   // game mode (MODE_SURVIVAL / MODE_CREATIVE).
+                                                   // The client gates the creative palette (E)
+                                                   // on it; the server MUST reject
+                                                   // CREATIVE_SET_HELD from non-creative
+                                                   // players regardless of what the client does.
+public static final int MODE_SURVIVAL = 0;
+public static final int MODE_CREATIVE = 1;
+public static final int WEATHER = 0x28;           // S→C: u8 weather — authoritative
+                                                   // world weather for this player
+                                                   // (WEATHER_CLEAR / RAIN / SNOW).
+                                                   // The server owns the cycle and
+                                                   // picks the form from the local
+                                                   // biome; the client only renders
+                                                   // the ambient particle column.
+public static final int WEATHER_CLEAR = 0;
+public static final int WEATHER_RAIN = 1;
+public static final int WEATHER_SNOW = 2;
+public static final int TIME = 0x29;               // S→C: u32 worldTicks — authoritative
+                                                   // world clock, 20 tps. DAY_TICKS per
+                                                   // in-game day (20 min). Clients advance
+                                                   // locally between pushes and resync on
+                                                   // each packet, so every player sees the
+                                                   // same sun/moon phase.
+public static final int CLOUDS = 0x2A;             // S→C: u8 cover 0..255 — sky cloud
+                                                   // cover for weather visuals. The server
+                                                   // ramps cover up BEFORE a scheduled storm
+                                                   // (heavy clouds telegraph rain) and eases
+                                                   // it back after; the client renders the
+                                                   // cloud layer + overcast sky from it.
+public static final int DAY_TICKS = 24000;         // one in-game day: 24000 ticks @ 20 tps
+                                                   // = 20 minutes. t=0 sunrise, t/24000=0.25
+                                                   // noon, 0.5 sunset, 0.75 midnight.
+                                                   // f32 vx,vy,vz, f32 sizeScale — plugin-driven effect
+
     // SLOT_CLICK actions (MC-style cursor stack)
     public static final int CLICK_LEFT = 0;      // pickup all / place all / swap with cursor
     public static final int CLICK_RIGHT = 1;     // pickup half / place one
     public static final int CLICK_SHIFT = 2;     // move stack to the other inventory
     public static final int CLICK_DROP = 4;      // drop whole stack from slot
     public static final int CLICK_DROP_ONE = 5;  // drop a single item from slot
+    public static final int CLICK_HOTBAR = 6;    // hotbar wheel select: pointer only, no item movement
 
     // Reserved slot ids within window 0 (the player's own hands)
     public static final int SLOT_MAIN_HAND = 0xFFFE;
@@ -93,11 +146,11 @@ public static final int VERSION = 10;
     public static final int PONG = 0x09;
     public static final int PLAYER_JOIN = 0x0A; // utf uuid, utf username
     public static final int PLAYER_LEAVE = 0x0B; // utf uuid
-    public static final int PLAYER_STATE = 0x0C; // utf uuid, f64 x,y,z, f32 yaw, pitch, u8 flags
+    public static final int PLAYER_STATE = 0x0C; // i32 entityId, f32 x,y,z, u16 yaw, i16 pitch, u8 flags
     public static final int CHAT = 0x0D;         // C→S: utf message | S→C: utf sender, utf message
     public static final int ENTITY_SPAWN = 0x0E;  // S→C: i32 id, u8 type, f64 x,y,z, f64 vx,vy,vz, [type-specific]
     public static final int ENTITY_REMOVE = 0x0F; // S→C: i32 id
-    public static final int PLAYER_SWING = 0x10;  // C→S: (empty) | S→C: utf uuid — interact arm swing
+    public static final int PLAYER_SWING = 0x10;  // C→S: (empty) | S→C: i32 entityId — interact arm swing
     public static final int HEALTH = 0x11;        // S→C: f32 health, u8 dead — authoritative
     public static final int RESPAWN = 0x12;       // C→S: (empty) — death-screen respawn request
     public static final int SPAWN = 0x13;         // S→C: f64 x,y,z, u8 flags — force client position
@@ -133,7 +186,7 @@ public static final int VERSION = 10;
                                                   //       Sent before UI_OPEN; decoded client-side,
                                                   //       cached for the connection's lifetime.
     // UI wire caps (client enforces on parse, server enforces on build):
-    public static final int UI_MAX_ELEMENTS = 24;
+    public static final int UI_MAX_ELEMENTS = 96;
     public static final int UI_MAX_TEXT = 256;
     public static final int UI_MAX_TITLE = 64;
     public static final int UI_MAX_ID = 32;
@@ -143,6 +196,28 @@ public static final int VERSION = 10;
     public static final int UI_MAX_ASSET_DIM = 256; // max PNG width/height in px
 
     public static final int MAX_FRAME = 8 * 1024 * 1024; // 8MB sanity cap
+
+    // ---- wire quantization (v15) ----
+    // Periodic state is the idle traffic bottleneck, so positions ride as
+    // f32 (voxel worlds are far inside f32's exact-integer range) and
+    // angles as integer centidegrees. Shared by both ends so encode and
+    // decode can never drift apart.
+
+    /** Yaw to u16 centidegrees, normalized to [0, 360). */
+    public static int yawToWire(double deg) {
+        double n = deg % 360.0;
+        if (n < 0) n += 360.0;
+        return (int) Math.round(n * 100.0) & 0xFFFF;
+    }
+
+    public static double yawFromWire(int v) { return (v & 0xFFFF) / 100.0; }
+
+    /** Pitch to i16 centidegrees, clamped to +/-90 degrees. */
+    public static int pitchToWire(double deg) {
+        return (int) Math.round(Math.max(-90.0, Math.min(90.0, deg)) * 100.0);
+    }
+
+    public static double pitchFromWire(int v) { return v / 100.0; }
 
     private Protocol() {}
 
@@ -179,6 +254,8 @@ public static final int VERSION = 10;
 
         public PayloadWriter id(int packetId) { u8(packetId); return this; }
         public PayloadWriter u8(int v) { try { out.writeByte(v); } catch (IOException e) { throw new RuntimeException(e); } return this; }
+    public PayloadWriter u16(int v) { try { out.writeShort(v & 0xffff); } catch (IOException e) { throw new RuntimeException(e); } return this; }
+    public PayloadWriter i16(int v) { try { out.writeShort(v); } catch (IOException e) { throw new RuntimeException(e); } return this; }
         public PayloadWriter i32(int v) { try { out.writeInt(v); } catch (IOException e) { throw new RuntimeException(e); } return this; }
         public PayloadWriter u32(long v) { return i32((int) (v & 0xffffffffL)); }
         public PayloadWriter i64(long v) { try { out.writeLong(v); } catch (IOException e) { throw new RuntimeException(e); } return this; }
@@ -196,6 +273,8 @@ public static final int VERSION = 10;
             in = new DataInputStream(new java.io.ByteArrayInputStream(payload, offset, payload.length - offset));
         }
         public int u8() throws IOException { return in.readByte() & 0xff; }
+    public int u16() throws IOException { return in.readShort() & 0xffff; }
+    public int i16() throws IOException { return in.readShort(); }
         public int i32() throws IOException { return in.readInt(); }
         public long u32() throws IOException { return in.readInt() & 0xffffffffL; }
         public long i64() throws IOException { return in.readLong(); }

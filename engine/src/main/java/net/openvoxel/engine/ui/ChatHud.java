@@ -109,8 +109,14 @@ public final class ChatHud {
     /** Draws the log if the world is active. Call after StatusHud, before DebugOverlay. */
     public static void render(VoxelEngine engine) {
         if (!engine.isWorldActive()) return;
-        int[] aspect = engine.getCamera() != null
-            ? engine.getCamera().getAspect() : new int[]{1280, 720};
+        // UI space is window coordinates, not the camera's framebuffer size.
+        int[] aspect = new int[]{1280, 720};
+        long win = net.openvoxel.engine.ui.UIManager.get().getWindow();
+        if (win != 0) {
+            int[] w = new int[1], h = new int[1];
+            org.lwjgl.glfw.GLFW.glfwGetWindowSize(win, w, h);
+            aspect[0] = w[0]; aspect[1] = h[0];
+        }
 
         List<Entry> visible = new ArrayList<>();
         synchronized (history) {

@@ -3,9 +3,6 @@ package net.openvoxel.builder;
 import net.openvoxel.engine.ui.GLUIRenderer;
 import net.openvoxel.engine.ui.Theme;
 import net.openvoxel.engine.ui.widgets.Widget;
-import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL11C;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -166,13 +163,16 @@ public class TreeWidget extends Widget {
 
         // Clip rows to the tree rect (scissor ignores the modelview -- the
         // tree isn't inside a ScaleBox, so window coords are direct; save
-        // and restore so a surrounding clip keeps working).
+        // and restore so a surrounding clip keeps working). MUST go through
+        // the Gfx abstraction: raw glScissor/glDisable desyncs OpenGLGfx's
+        // cached scissor state, which silently broke ScrollBox clipping
+        // (children clipped to THIS rect on the next frame).
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
         int[] savedBox = new int[4];
-        GL11C.glGetIntegerv(GL11C.GL_SCISSOR_BOX, savedBox);
-        boolean scissorWas = GL11C.glIsEnabled(GL11C.GL_SCISSOR_TEST);
+        gfx.getScissorBox(savedBox);
+        boolean scissorWas = gfx.isScissorEnabled();
         int winH = GLUIRenderer.getWindowHeight();
-        GL11.glEnable(GL11.GL_SCISSOR_TEST);
-        GL11.glScissor(Math.round(x), Math.round(winH - (y + height)),
+        gfx.setScissor(true, Math.round(x), Math.round(winH - (y + height)),
                 Math.round(width), Math.round(height));
 
         float ry = y + 4 - scrollOffset;
@@ -219,10 +219,12 @@ public class TreeWidget extends Widget {
             GLUIRenderer.drawText(ghost, mouseX + 13, mouseY + 4, tt[0], tt[1], tt[2], tt[3]);
         }
 
+        // draw the clipped rows BEFORE restoring the surrounding clip
+        GLUIRenderer.flush();
         if (scissorWas) {
-            GL11.glScissor(savedBox[0], savedBox[1], savedBox[2], savedBox[3]);
+            gfx.setScissor(true, savedBox[0], savedBox[1], savedBox[2], savedBox[3]);
         } else {
-            GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            gfx.setScissor(false, 0, 0, 0, 0);
         }
 
         // scrollbar (unclipped)

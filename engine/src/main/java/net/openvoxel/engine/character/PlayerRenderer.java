@@ -4,7 +4,6 @@ import net.openvoxel.engine.rendering.ShaderProgram;
 import net.openvoxel.engine.rendering.Texture;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
-import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.FloatBuffer;
@@ -17,9 +16,8 @@ import java.nio.FloatBuffer;
  * Fullbright, no backface culling (double-sided parts tolerate any winding).
  */
 public final class PlayerRenderer {
-    private int vao = 0, vbo = 0;
+    private net.openvoxel.engine.gfx.GfxMesh mesh;
     private ShaderProgram shader;
-    private int uProj, uView, uModel, uBrightness;
 
     private ModelData model;
     private ModelData defaultModel;
@@ -38,27 +36,8 @@ public final class PlayerRenderer {
 
     private void ensureInit() {
         if (shader == null) {
-            String v = "#version 330 core\n" +
-                    "layout(location=0) in vec3 aPos;\n" +
-                    "layout(location=1) in vec2 aUV;\n" +
-                    "layout(location=2) in float aShade;\n" +
-                    "uniform mat4 projection, view, model;\n" +
-                    "out vec2 vUV;\n" +
-                    "out float vShade;\n" +
-                    "void main(){ vUV = aUV; vShade = aShade; gl_Position = projection * view * model * vec4(aPos,1.0); }";
-            String f = "#version 330 core\n" +
-                    "in vec2 vUV;\n" +
-                    "in float vShade;\n" +
-                    "uniform sampler2D uTex;\n" +
-                    "out vec4 FragColor;\n" +
-                    "uniform float uBrightness;\n" +
-                    "void main(){ vec4 c = texture(uTex, vUV); if (c.a < 0.5) discard; FragColor = vec4(c.rgb * vShade * uBrightness, c.a); }";
-            shader = new ShaderProgram(v, f);
-            int prog = shader.getProgramId();
-            uProj  = GL30.glGetUniformLocation(prog, "projection");
-            uView  = GL30.glGetUniformLocation(prog, "view");
-            uModel = GL30.glGetUniformLocation(prog, "model");
-            uBrightness = GL30.glGetUniformLocation(prog, "uBrightness");
+            shader = new ShaderProgram(net.openvoxel.engine.rendering.ShaderSources.PLAYER_VERT,
+                    net.openvoxel.engine.rendering.ShaderSources.PLAYER_FRAG);
         }
         if (defaultSkin == null) defaultSkin = new Texture("textures/player/debug_skin.png");
         if (defaultModel == null) defaultModel = PlayerModel.createDefault();
@@ -66,28 +45,18 @@ public final class PlayerRenderer {
         // setModel(data, null) before the first render defers with skin unset.
         if (skin == null) skin = defaultSkin;
         if (matBuf == null) matBuf = MemoryUtil.memAllocFloat(16);
-        if (vao == 0) uploadVBO();
+        if (mesh == null) uploadVBO();
     }
 
     private void uploadVBO() {
-        if (vbo != 0) GL30.glDeleteBuffers(vbo);
-        if (vao != 0) GL30.glDeleteVertexArrays(vao);
-        vao = GL30.glGenVertexArrays();
-        vbo = GL30.glGenBuffers();
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+        if (mesh != null) gfx.deleteMesh(mesh);
         float[] verts = model.vertices;
+        mesh = gfx.createMesh(new int[]{3, 2, 1}, false);
         FloatBuffer fb = MemoryUtil.memAllocFloat(verts.length);
         fb.put(verts).flip();
-        GL30.glBindVertexArray(vao);
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, vbo);
-        GL30.glBufferData(GL30.GL_ARRAY_BUFFER, fb, GL30.GL_STATIC_DRAW);
+        gfx.uploadMeshData(mesh, fb, verts.length);
         MemoryUtil.memFree(fb);
-        GL30.glEnableVertexAttribArray(0);
-        GL30.glVertexAttribPointer(0, 3, GL30.GL_FLOAT, false, ModelData.STRIDE * Float.BYTES, 0L);
-        GL30.glEnableVertexAttribArray(1);
-        GL30.glVertexAttribPointer(1, 2, GL30.GL_FLOAT, false, ModelData.STRIDE * Float.BYTES, 3L * Float.BYTES);
-        GL30.glEnableVertexAttribArray(2);
-        GL30.glVertexAttribPointer(2, 1, GL30.GL_FLOAT, false, ModelData.STRIDE * Float.BYTES, 5L * Float.BYTES);
-        GL30.glBindVertexArray(0);
     }
 
     /** Swaps in a custom model. tex may be null to keep the default skin.
@@ -236,14 +205,14 @@ public final class PlayerRenderer {
         ensureInit();
         advanceAnimationClock();
 
-        boolean wasCull = GL30.glIsEnabled(GL30.GL_CULL_FACE);
-        if (wasCull) GL30.glDisable(GL30.GL_CULL_FACE);
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+        boolean wasCull = gfx.isCullFaceEnabled();
+        if (wasCull) gfx.setCullFace(false);
 
         shader.use();
-        projection.get(0, matBuf); GL30.glUniformMatrix4fv(uProj, false, matBuf);
-        view.get(0, matBuf);       GL30.glUniformMatrix4fv(uView, false, matBuf);
+        projection.get(0, matBuf); shader.uniformMatrix4("projection", matBuf);
+        view.get(0, matBuf);       shader.uniformMatrix4("view", matBuf);
         skin.bind();
-        GL30.glBindVertexArray(vao);
 
         // World lighting at the player's position (same formula as falling
         // blocks / the chunk shader): max(sky*day, block), floored at 0.12.
@@ -263,7 +232,7 @@ public final class PlayerRenderer {
                 brightness = Math.max(Math.max(sky, block), 0.12f);
             }
         }
-        GL30.glUniform1f(uBrightness, brightness);
+            shader.uniform1f("uBrightness", brightness);
 
         float swingT = swingT();
         // Keyframed state binding: a BlockBench animation named for the
@@ -431,13 +400,12 @@ public final class PlayerRenderer {
                            hasAnim ? animScale[2] : 1f)
                     .translate(-part.px, -part.py, -(part.pz + offZ));
             tmp.get(0, matBuf);
-            GL30.glUniformMatrix4fv(uModel, false, matBuf);
-            GL30.glDrawArrays(GL30.GL_TRIANGLES, part.startVertex, part.vertexCount);
+            shader.uniformMatrix4("model", matBuf);
+            gfx.drawMeshRange(mesh, part.startVertex, part.vertexCount, false);
         }
 
-        GL30.glBindVertexArray(0);
-        GL30.glUseProgram(0);
-        if (wasCull) GL30.glEnable(GL30.GL_CULL_FACE);
+        gfx.useProgram(null);
+        if (wasCull) gfx.setCullFace(true);
     }
 
     /** Advances the animation clock with the wall clock (called per frame). */
@@ -452,13 +420,12 @@ public final class PlayerRenderer {
     }
 
     public void dispose() {
-        if (vbo != 0) GL30.glDeleteBuffers(vbo);
-        if (vao != 0) GL30.glDeleteVertexArrays(vao);
+        if (mesh != null) { net.openvoxel.engine.gfx.Gfx.get().deleteMesh(mesh); mesh = null; }
         if (shader != null) shader.delete();
         if (defaultSkin != null) defaultSkin.cleanup();
         if (ownsSkin && skin != null) skin.cleanup();
         if (matBuf != null) { MemoryUtil.memFree(matBuf); matBuf = null; } // native buffer — reallocated by ensureInit
-        vbo = vao = 0; shader = null;
+        shader = null;
         model = null; defaultModel = null;
         defaultSkin = null; skin = null; ownsSkin = false;
     }

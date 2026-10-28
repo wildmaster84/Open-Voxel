@@ -1,0 +1,14 @@
+{
+  "id": "droplet",
+  "count": 1,
+  "lifetime": [0.7, 1.0],
+  "size": [0.03, 0.04],
+  "shrink": true,
+  "gravity": 20,
+  "drag": 1.0,
+  "bounce": 0.25,
+  "velocity": { "base": [0, -1, 0], "spread": [0.15, 0, 0.15] },
+  "offset": [0, 0, 0],
+  "color": { "from": "#4a86e8", "variation": 0.1 },
+  "alpha": [1.0, 0.6]
+}

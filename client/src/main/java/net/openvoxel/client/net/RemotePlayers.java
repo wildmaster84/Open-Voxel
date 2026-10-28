@@ -5,10 +5,10 @@ import net.openvoxel.engine.character.PlayerRenderer;
 import net.openvoxel.engine.character.PlayerModel;
 import net.openvoxel.engine.entity.PlayerEntity;
 import net.openvoxel.engine.item.ItemStack;
+import net.openvoxel.engine.rendering.WorldQuads;
 import org.joml.Matrix4f;
 import org.joml.Vector3d;
 import org.joml.Vector3f;
-import org.lwjgl.opengl.GL11;
 
 import java.util.Map;
 import java.util.Queue;
@@ -28,6 +28,8 @@ import net.openvoxel.engine.world.World;
  * auth server by AppearanceLoader on first sight.
  */
 public final class RemotePlayers {
+    /** Scratch transform for held items (render thread only). */
+    private static final Matrix4f HELD_MAT = new Matrix4f();
 
     public static final class Player {
         public final String uuid;
@@ -155,6 +157,20 @@ public final class RemotePlayers {
     public void updateState(String uuid, double x, double y, double z, float yaw, float pitch, int flags) {
         Player p = players.get(uuid);
         if (p == null) return;
+        applyState(p, x, y, z, yaw, pitch, flags);
+    }
+
+    /** Net-thread: position + view update by server entity id (the
+     *  PLAYER_STATE wire format since v15 — ids beat uuid strings). */
+    public void updateStateById(int entityId, double x, double y, double z,
+                                float yaw, float pitch, int flags) {
+        Player p = byEntityId.get(entityId);
+        if (p == null) return;
+        applyState(p, x, y, z, yaw, pitch, flags);
+    }
+
+    private void applyState(Player p, double x, double y, double z,
+                            float yaw, float pitch, int flags) {
         p.tx = x; p.ty = y; p.tz = z; p.tyaw = yaw; p.tpitch = pitch;
         p.poseFlags = flags;
         p.entity.position.set(x, y, z); // entity state = server-authoritative target
@@ -174,6 +190,12 @@ public final class RemotePlayers {
         if (p != null) p.renderer.triggerSwing();
     }
 
+    /** Net-thread: arm swing by server entity id (PLAYER_SWING since v15). */
+    public void startSwingById(int entityId) {
+        Player p = byEntityId.get(entityId);
+        if (p != null) p.renderer.triggerSwing();
+    }
+
     /** Render-thread: interpolate + draw everyone. Call once per frame. */
     public void render(float dt, Matrix4f projection, Matrix4f view) {
         // Drain pending disposals first: a GL context is current HERE.
@@ -183,9 +205,9 @@ public final class RemotePlayers {
         // Camera-relative: the view matrix carries no translation (f64 world).
         Vector3d cam = VoxelEngine.getEngine().getCamera().getPosition();
         double camX = cam.x, camY = cam.y + Camera.EYE_OFFSET, camZ = cam.z;
-        // Held-item GL state, set up lazily on the first visible hand (the
-        // immediate-mode matrices are NOT what PlayerRenderer's shader path
-        // leaves behind, so they're loaded on demand, once per frame).
+        // Held-item batch state, set up lazily on the first visible hand
+        //  (PlayerRenderer's shader path runs between our quads, so the
+        //  WorldQuads flush re-establishes program/texture per draw).
         boolean handsReady = false;
         World handWorld = null;
         LightEngine handLight = null;
@@ -235,7 +257,7 @@ public final class RemotePlayers {
             if (mainHand == null && offHand == null) continue;
             if (!handsReady) {
                 handsReady = true;
-                loadMatrices(projection, view);
+                WorldQuads.begin(projection, view);
                 handWorld = VoxelEngine.getEngine().getWorld();
                 handLight = VoxelEngine.getLightEngine();
                 handDay = VoxelEngine.getEngine().getRenderer() != null
@@ -249,6 +271,7 @@ public final class RemotePlayers {
             if (offHand != null)
                 drawHeldItem(p, offHand, p.handLx, p.handLy, p.handLz, camX, camY, camZ, bright);
         }
+        if (handsReady) WorldQuads.end();
     }
 
     /** One held stack at a hand attach point: body yaw like the model, then
@@ -256,28 +279,16 @@ public final class RemotePlayers {
      *  aligned; flat icons tilt forward a touch so they read as gripped. */
     private void drawHeldItem(Player p, ItemStack stack, float hx, float hy, float hz,
                               double camX, double camY, double camZ, float brightness) {
-        GL11.glPushMatrix();
-        GL11.glTranslatef((float) (p.x - camX), (float) (p.y - camY), (float) (p.z - camZ));
-        GL11.glRotatef(p.yaw, 0f, 1f, 0f); // same convention PlayerRenderer uses
-        GL11.glTranslatef(hx, hy, hz - 0.10f);
+        // The old GL stack: translate(player) * rotateY(yaw) * translate(hand),
+        // plus a forward tilt for flat icons. Same convention PlayerRenderer
+        // uses for the body yaw.
+        HELD_MAT.identity()
+                .translate((float) (p.x - camX), (float) (p.y - camY), (float) (p.z - camZ))
+                .rotateY((float) Math.toRadians(p.yaw))
+                .translate(hx, hy, hz - 0.10f);
         if (stack.material().block() == null) // flat icon (same branch drawStack takes)
-            GL11.glRotatef(-20f, 1f, 0f, 0f);
-        ItemDrops.drawStack(stack, 0.15f, 0.20f, brightness);
-        GL11.glPopMatrix();
-    }
-
-    /** Loads the projection/view matrices for immediate-mode drawing
-     *  (same setup FallingBlocks/ItemDrops do in their render passes). */
-    private static void loadMatrices(Matrix4f projection, Matrix4f view) {
-        GL11.glMatrixMode(GL11.GL_PROJECTION);
-        float[] proj = new float[16];
-        projection.get(proj);
-        GL11.glLoadMatrixf(proj);
-        GL11.glMatrixMode(GL11.GL_MODELVIEW);
-        float[] mv = new float[16];
-        view.get(mv);
-        GL11.glLoadMatrixf(mv);
-        GL11.glEnable(GL11.GL_TEXTURE_2D);
+            HELD_MAT.rotateX((float) Math.toRadians(-20f));
+        ItemDrops.drawStack(stack, 0.15f, 0.20f, brightness, HELD_MAT);
     }
 
     private static float wrapDeg(float d) {

@@ -11,7 +11,6 @@ import net.openvoxel.engine.ui.widgets.MenuBackdrop;
 import net.openvoxel.engine.ui.widgets.Screen;
 import net.openvoxel.engine.ui.widgets.Widget;
 import org.lwjgl.glfw.GLFW;
-import org.lwjgl.opengl.GL11;
 
 /** Title screen: drifting voxel backdrop + gradient logo + menu buttons. */
 public class MainMenuScreen extends Screen {
@@ -110,10 +109,9 @@ public class MainMenuScreen extends Screen {
 
             float sx = x + (width - total * scale) / 2f;
 
-            GL11.glMatrixMode(GL11.GL_MODELVIEW);
-            GL11.glPushMatrix();
-            GL11.glTranslatef(sx, y, 0);
-            GL11.glScalef(scale, scale, 1f);
+            GLUIRenderer.pushMatrix();
+            GLUIRenderer.translate(sx, y);
+            GLUIRenderer.scale(scale, scale);
 
             float pen = 0;
             int n = t.length() - 1;
@@ -131,7 +129,7 @@ public class MainMenuScreen extends Screen {
                 pen += GLUIRenderer.getTextWidth(ch) + tracking;
             }
 
-            GL11.glPopMatrix();
+            GLUIRenderer.popMatrix();
         }
     }
 }

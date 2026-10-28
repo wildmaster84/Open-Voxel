@@ -95,20 +95,27 @@ public class ServerSelectScreen extends Screen {
 
         Label name = new Label(6.2f, 22.5f, e.name);
         name.textScale(0.8f);
+        name.setBounds(6.2f, 22.5f, 86.8f, 18);
         row.addChild(name);
 
         Label addr = new Label(6.2f, 42.5f, e.address);
         addr.color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
+        addr.setBounds(6.2f, 42.5f, 99.2f, 18);
         row.addChild(addr);
 
-        Label players = new Label(275, 43.5f, "");
+        // Right-side widgets must sit INSIDE the 310-wide template: the
+        // canvas fraction-scales children against it, so anything authored
+        // past x=310 overflows the row (and gets scissor-clipped) once the
+        // ScrollBox stretches rows wider. Layout mirrors the builder POC:
+        // players text right-aligned to x=305, ping bars top-right.
+        Label players = new Label(240, 43.5f, "");
         players.textScale(0.8f);
         players.align(Label.ALIGN_RIGHT);
-        players.setBounds(275, 43.5f, 65, 18);
+        players.setBounds(240, 43.5f, 65, 18);
         row.playersLabel = players;
         row.addChild(players);
 
-        PingBars ping = new PingBars(315, 4);
+        PingBars ping = new PingBars(282, 4);
         row.pingBars = ping;
         row.addChild(ping);
 
@@ -176,7 +183,7 @@ public class ServerSelectScreen extends Screen {
                 GLUIRenderer.drawPanel(x, y, width, height,
                         Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], 0.9f);
             }
-            GLUIRenderer.drawBorder(x, y, width, height, 1.2f,
+            GLUIRenderer.drawBorder(x, y, width, height, 1f,
                     Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
 
             // live ping data

@@ -13,6 +13,7 @@ import net.openvoxel.engine.ui.widgets.Slider;
 import net.openvoxel.engine.ui.widgets.Spacer;
 import net.openvoxel.engine.ui.widgets.TextField;
 import net.openvoxel.engine.ui.widgets.VBox;
+import net.openvoxel.engine.ui.widgets.Window;
 import net.openvoxel.engine.ui.widgets.Widget;
 
 import java.util.Map;
@@ -80,6 +81,23 @@ public final class WidgetFactory {
                     p.addChild(create(c, -m.x * s, -m.y * s, s, boundsMap));
                 }
                 result = p;
+                break;
+            }
+            case "window": {
+                ColorValue bg = ColorValue.parse(m.prop("bg"), Theme.PANEL);
+                Window win = new Window(x, y, w, h, m.prop("title"),
+                        bg.r, bg.g, bg.b, bg.a);
+                win.withCloseButton(Boolean.parseBoolean(m.prop("closable")));
+                float wbw = parseFloat(m.prop("borderWidth"), 0f);
+                if (wbw > 0f) {
+                    ColorValue bc = ColorValue.parse(m.prop("border"), Theme.BORDER);
+                    win.withBorder(wbw * s, bc.r, bc.g, bc.b, bc.a);
+                }
+                for (WidgetModel c : m.children) {
+                    if (!c.visible) continue;
+                    win.addChild(create(c, -m.x * s, -m.y * s, s, boundsMap));
+                }
+                result = win;
                 break;
             }
             case "textfield": {

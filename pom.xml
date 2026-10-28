@@ -21,6 +21,12 @@
 
     <modules>
         <module>engine</module>
+        <!-- Sibling repo, wired into this reactor so the client fat jar
+             always shades a freshly-built server — a stale .m2 artifact
+             can never sneak into a build again (it did once: new client +
+             old bundled GameServer = handshake failure). Standalone server
+             builds/deploys from its own pom are unaffected. -->
+        <module>../OpenVoxel-Server</module>
         <module>client</module>
 	<module>builder</module>
     </modules>
@@ -99,6 +105,28 @@
             <dependency>
                 <groupId>org.lwjgl</groupId>
                 <artifactId>lwjgl-stb</artifactId>
+                <version>${lwjgl.version}</version>
+                <classifier>natives-linux</classifier>
+            </dependency>
+            <dependency>
+                <groupId>org.lwjgl</groupId>
+                <artifactId>lwjgl-vulkan</artifactId>
+                <version>${lwjgl.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.lwjgl</groupId>
+                <artifactId>lwjgl-shaderc</artifactId>
+                <version>${lwjgl.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.lwjgl</groupId>
+                <artifactId>lwjgl-shaderc</artifactId>
+                <version>${lwjgl.version}</version>
+                <classifier>natives-windows</classifier>
+            </dependency>
+            <dependency>
+                <groupId>org.lwjgl</groupId>
+                <artifactId>lwjgl-shaderc</artifactId>
                 <version>${lwjgl.version}</version>
                 <classifier>natives-linux</classifier>
             </dependency>

@@ -22,8 +22,9 @@ public abstract class Screen extends net.openvoxel.engine.gui.GUI {
 
     protected Screen(Camera camera) {
         this.camera = camera;
-        this.windowWidth = camera.getAspect()[0];
-        this.windowHeight = camera.getAspect()[1];
+        int[] s = currentSize(); // window coords, like every other UI consumer
+        this.windowWidth = s[0];
+        this.windowHeight = s[1];
     }
 
     /** Menu-mode screen: no camera/world. Size tracks the framebuffer. */
@@ -34,9 +35,14 @@ public abstract class Screen extends net.openvoxel.engine.gui.GUI {
     }
 
     private int[] currentSize() {
-        if (camera != null) return camera.getAspect();
+        // UI layout, projection and mouse all live in WINDOW coordinates.
+        // The framebuffer can be larger (DPI-scaled displays), and the mouse
+        // (glfwGetCursorPos) is window-space — sizing from the framebuffer
+        // desyncs every hitbox from what the user sees. The camera keeps
+        // framebuffer size for the 3D pass; that's the only consumer that
+        // should use it.
         int[] w = new int[1], h = new int[1];
-        GLFW.glfwGetFramebufferSize(UIManager.get().getWindow(), w, h);
+        GLFW.glfwGetWindowSize(UIManager.get().getWindow(), w, h);
         return new int[]{w[0], h[0]};
     }
 

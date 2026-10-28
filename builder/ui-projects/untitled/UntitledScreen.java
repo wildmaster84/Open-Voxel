@@ -14,7 +14,7 @@ public class UntitledScreen extends Screen {
 	protected void build(float w, float h) {
 		ScaleBox root = add(new ScaleBox(0, 0, w, h, 854, 480));
 		// panel1
-		Panel panel1 = root.addChild(new Panel(311, 116, 232, 248, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
+        Panel panel1 = root.addChild(new Panel(311, 116, 232, 248, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]).withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
 		Image image1 = panel1.addChild(new Image(40, 4, 152, 63.65f, "textures/logo.png"));
 		VBox vbox1 = panel1.addChild(new VBox(32, 76, 168, 156));
 		Button button1 = vbox1.addChild(new Button(0, 0, 150, 26, "Resume", btn -> {

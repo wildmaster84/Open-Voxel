@@ -31,7 +31,7 @@ public class ErrorScreen extends Screen {
 
         add(new Panel(0, 0, w, h, Theme.OVERLAY[0], Theme.OVERLAY[1], Theme.OVERLAY[2], Theme.OVERLAY[3]));
         Panel panel = add(new Panel(panelX, panelY, PANEL_WIDTH, PANEL_HEIGHT, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], 0.95f));
-        panel.withBorder(2.0f, Theme.RED[0], Theme.RED[1], Theme.RED[2], Theme.RED[3]);
+        panel.withBorder(1f, Theme.RED[0], Theme.RED[1], Theme.RED[2], Theme.RED[3]);
 
         add(new Label(panelX, panelY + 28, title).center(PANEL_WIDTH).color(Theme.RED[0], Theme.RED[1], Theme.RED[2], Theme.RED[3]));
 

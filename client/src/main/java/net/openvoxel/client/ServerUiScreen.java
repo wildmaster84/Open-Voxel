@@ -70,12 +70,18 @@ public final class ServerUiScreen extends GUI {
         public final String extra;   // choice options joined \n, or image assetId
         public final int x, y, w, h; // % of containing area; all-zero = auto flow
         public final String windowId;// window group; "" = root panel layer
+        public final int color;      // text color 0xRRGGBB; -1 = theme default (v15)
         public Element(int type, String id, String text, String value, String extra,
                        int x, int y, int w, int h, String windowId) {
+            this(type, id, text, value, extra, x, y, w, h, windowId, -1);
+        }
+        public Element(int type, String id, String text, String value, String extra,
+                       int x, int y, int w, int h, String windowId, int color) {
             this.type = type; this.id = id; this.text = text;
             this.value = value; this.extra = extra;
             this.x = x; this.y = y; this.w = w; this.h = h;
             this.windowId = windowId;
+            this.color = color;
         }
     }
 
@@ -152,12 +158,14 @@ public final class ServerUiScreen extends GUI {
     private static final class WindowFrame {
         final String id;
         final String title;
+        final float[] barStart, barEnd; // declared title-bar colors; null = theme
         final int[] rect; // {x,y,w,h} % of panel (shared with WINDOW_RECTS)
         final List<Widget> widgets = new ArrayList<>();
         Area area;              // content layout area, set at build
         float px, py, pw, ph;   // window rect, px
-        WindowFrame(String id, String title, int[] rect) {
+        WindowFrame(String id, String title, int[] rect, float[] barStart, float[] barEnd) {
             this.id = id; this.title = title; this.rect = rect;
+            this.barStart = barStart; this.barEnd = barEnd;
         }
         boolean titleBarContains(float mx, float my) {
             return mx >= px && mx < px + pw && my >= py && my < py + TITLE_BAR;
@@ -195,8 +203,9 @@ public final class ServerUiScreen extends GUI {
         this.winWPct = winWPct;
         this.winHPct = winHPct;
         this.elements = elements;
-        this.windowWidth = camera.getAspect()[0];
-        this.windowHeight = camera.getAspect()[1];
+        int[] s = uiSize();
+        this.windowWidth = s[0];
+        this.windowHeight = s[1];
     }
 
     /** Main thread: open (or replace) the server-driven UI. */
@@ -281,7 +290,8 @@ public final class ServerUiScreen extends GUI {
                                     Math.max(WIN_MIN_SIZE, Math.min(100, el.w)),
                                     Math.max(WIN_MIN_SIZE, Math.min(100, el.h))}
                             : DEFAULT_WIN_RECT.clone());
-            WindowFrame f = new WindowFrame(el.id, el.text, rect);
+            WindowFrame f = new WindowFrame(el.id, el.text, rect,
+                    safeColor(el.value), safeColor(el.extra));
             f.px = panelX + panelW * rect[0] / 100f;
             f.py = panelY + panelH * rect[1] / 100f;
             f.pw = panelW * rect[2] / 100f;
@@ -316,6 +326,33 @@ public final class ServerUiScreen extends GUI {
                     .center(panelW));
         }
     }
+    /** Applies a 0xRRGGBB text color to a widget (v15 theming). */
+    private static void applyTextColor(int rgb, Label l) {
+        l.color(((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f,
+                (rgb & 255) / 255f, 1f);
+    }
+
+    /** Applies a 0xRRGGBB text color to a widget (v15 theming). */
+    private static void applyTextColor(int rgb, Button b) {
+        b.textColor(((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f,
+                (rgb & 255) / 255f, 1f);
+    }
+
+    /** Parses an optional "#RRGGBB[AA]" window-chrome color; null/invalid
+     *  (or empty) means "use the theme default". */
+    private static float[] safeColor(String s) {
+        if (s == null || s.isEmpty()) return null;
+        try {
+            return parseColor(s);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static float lerp(float a, float b, float t) {
+        return a + (b - a) * t;
+    }
+
     private void buildElement(Area a, Element el) {
         boolean absolute = !(el.x == 0 && el.y == 0 && el.w == 0 && el.h == 0);
         float ex, ey, ew, eh;
@@ -333,6 +370,7 @@ public final class ServerUiScreen extends GUI {
                                // center it in the element's box
                 String text = dynText.getOrDefault(el.id, el.text);
                 Label l = new Label(ex, baselineFor(ey, absolute ? eh : FLOW_ROW_H), text);
+                if (el.color >= 0) applyTextColor(el.color, l);
                 a.widgets.add(l);
                 if (!el.id.isEmpty()) updaters.put(el.id, (t, v) -> {
                     if (t != null) { dynText.put(el.id, t); l.setText(t); }
@@ -343,6 +381,7 @@ public final class ServerUiScreen extends GUI {
                 String text = dynText.getOrDefault(el.id, el.text);
                 Button b = new Button(ex, ey, ew, absolute ? eh : FLOW_WIDGET_H,
                         text, btn -> onButton(el.id));
+                if (el.color >= 0) applyTextColor(el.color, b);
                 a.widgets.add(b);
                 if (!el.id.isEmpty()) updaters.put(el.id, (t, v) -> {
                     if (t != null) { dynText.put(el.id, t); b.setText(t); }
@@ -503,8 +542,23 @@ public final class ServerUiScreen extends GUI {
     private void drawChrome(WindowFrame f, boolean front, float mx, float my) {
         GLUIRenderer.drawPanel(f.px, f.py, f.pw, f.ph,
                 Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]);
+        // Title bar: the window's DECLARED colors (a left-to-right gradient
+        // when the plugin sent start+end, flat when equal) or the theme
+        // default. The client renders data; the theme lives in the plugin.
         float[] bar = front ? Theme.BLUE : Theme.SUNKEN;
-        GLUIRenderer.drawPanel(f.px, f.py, f.pw, TITLE_BAR, bar[0], bar[1], bar[2], bar[3]);
+        if (front && f.barStart != null) {
+            float[] end = f.barEnd != null ? f.barEnd : f.barStart;
+            float slice = f.pw / 4f;
+            for (int i = 0; i < 4; i++) {
+                float t = i / 3f;
+                GLUIRenderer.drawPanel(f.px + slice * i, f.py, slice + 1f, TITLE_BAR,
+                        lerp(f.barStart[0], end[0], t),
+                        lerp(f.barStart[1], end[1], t),
+                        lerp(f.barStart[2], end[2], t), 1f);
+            }
+        } else {
+            GLUIRenderer.drawPanel(f.px, f.py, f.pw, TITLE_BAR, bar[0], bar[1], bar[2], bar[3]);
+        }
         for (Widget wgt : f.widgets) {
             wgt.update(mx, my);
             wgt.render();
@@ -522,7 +576,7 @@ public final class ServerUiScreen extends GUI {
         float xw = GLUIRenderer.getTextWidth("x");
         GLUIRenderer.drawText("x", bx + (CLOSE_BOX_W - xw) / 2f, baselineFor(by, bs),
                 Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
-        GLUIRenderer.drawBorder(f.px, f.py, f.pw, f.ph, 2f,
+        GLUIRenderer.drawBorder(f.px, f.py, f.pw, f.ph, 1f,
                 Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
     }
     // ---------- GUI ----------
@@ -534,12 +588,23 @@ public final class ServerUiScreen extends GUI {
 
     @Override
     public void onTick(long tickDelta) {
-        int[] size = camera.getAspect();
+        int[] size = uiSize();
         if (windowWidth != size[0] || windowHeight != size[1]) {
             windowWidth = size[0];
             windowHeight = size[1];
             layoutDirty = true; // rebuild layout on resize
         }
+    }
+
+    /** UI space is window coordinates (the mouse's space). The camera aspect
+     *  is framebuffer-sized for the 3D pass and desyncs hitboxes on
+     *  DPI-scaled displays. */
+    private int[] uiSize() {
+        long win = UIManager.get().getWindow();
+        if (win == 0) return camera.getAspect();
+        int[] w = new int[1], h = new int[1];
+        GLFW.glfwGetWindowSize(win, w, h);
+        return new int[]{w[0], h[0]};
     }
 
     @Override
@@ -661,6 +726,13 @@ public final class ServerUiScreen extends GUI {
     /** Sends every value-holding element's current state (before clicks
      *  and closes, so the server always sees complete form state). */
     private void flushState() {
+        // Snapshot typed text FIRST: dynText only tracks UI_UPDATEs and
+        // rebuilds, so without this a click would flush the STALE field
+        // values (e.g. an empty command line) instead of what the player
+        // actually typed.
+        for (int i = 0; i < liveFields.size(); i++) {
+            dynText.put(liveFieldIds.get(i), liveFields.get(i).getText());
+        }
         for (String id : fieldIds) send(id, "text", dynText.getOrDefault(id, ""));
         for (String id : toggleIds) send(id, "toggle", dynToggle.get(id) ? "true" : "false");
         for (String id : choiceIds) {
@@ -789,7 +861,7 @@ public final class ServerUiScreen extends GUI {
                 GLUIRenderer.drawPanel(x, y, width * fraction, height,
                         Theme.BLUE[0], Theme.BLUE[1], Theme.BLUE[2], Theme.BLUE[3]);
             }
-            GLUIRenderer.drawBorder(x, y, width, height, 1.5f,
+            GLUIRenderer.drawBorder(x, y, width, height, 1f,
                     Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
             String text = (label == null || label.isEmpty())
                     ? Math.round(fraction * 100f) + "%"
@@ -825,12 +897,12 @@ public final class ServerUiScreen extends GUI {
             } else {
                 GLUIRenderer.drawPanel(x, y, width, height,
                         Theme.SUNKEN[0], Theme.SUNKEN[1], Theme.SUNKEN[2], Theme.SUNKEN[3]);
-                GLUIRenderer.drawBorder(x, y, width, height, 1.5f,
+                GLUIRenderer.drawBorder(x, y, width, height, 1f,
                         Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
             }
             if (onClick != null && hovered) {
                 float[] c = Theme.BLUE;
-                GLUIRenderer.drawBorder(x, y, width, height, 2f, c[0], c[1], c[2], c[3]);
+        GLUIRenderer.drawBorder(x, y, width, height, 1f, c[0], c[1], c[2], c[3]);
             }
         }
 
@@ -858,7 +930,7 @@ public final class ServerUiScreen extends GUI {
             GLUIRenderer.drawPanel(x, y, width, height, color[0], color[1], color[2], color[3]);
             if (onClick != null && hovered) {
                 float[] c = Theme.BLUE;
-                GLUIRenderer.drawBorder(x, y, width, height, 2f, c[0], c[1], c[2], c[3]);
+        GLUIRenderer.drawBorder(x, y, width, height, 1f, c[0], c[1], c[2], c[3]);
             }
         }
 

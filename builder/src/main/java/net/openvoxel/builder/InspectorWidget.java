@@ -28,6 +28,9 @@ public class InspectorWidget extends Widget {
 
     private final Supplier<WidgetModel> selection;
     private final Consumer<String> statusSink;
+    /** Rewrites an image src before it is applied (imports absolute-path
+     *  files into the project's assets/). Null = no import hook. */
+    private java.util.function.UnaryOperator<String> srcImporter;
 
     private WidgetModel bound;
     private final List<TextField> fields = new ArrayList<>();
@@ -38,6 +41,12 @@ public class InspectorWidget extends Widget {
         super(x, y, w, h);
         this.selection = selection;
         this.statusSink = statusSink;
+    }
+
+    /** Enables absolute-path image import: pasted filesystem paths are
+     *  copied into the project's assets/ and the src is rewritten. */
+    public void setSrcImporter(java.util.function.UnaryOperator<String> importer) {
+        this.srcImporter = importer;
     }
 
     /** Rebind rows to a (possibly null) model. Called on selection change. */
@@ -54,7 +63,7 @@ public class InspectorWidget extends Widget {
             addRow("x");
             addRow("y");
             addRow("anchor");
-        } else if (m.parent.type.equals("panel")) {
+        } else if (m.parent.isCanvasContainer()) {
             // canvas child: owns its position relative to the panel
             addRow("x");
             addRow("y");
@@ -174,6 +183,21 @@ public class InspectorWidget extends Widget {
                     break;
                 default:
                     if (key.equals("src") && bound.type.equals("image") && !value.equals(bound.prop("src"))) {
+                        // Absolute filesystem path: import into the project
+                        // assets/ and rewrite the src to the relative copy.
+                        java.util.function.UnaryOperator<String> importer = srcImporter;
+                        if (importer != null) {
+                            try {
+                                String imported = importer.apply(value);
+                                if (imported != null) {
+                                    value = imported;
+                                    statusSink.accept("imported image into project: " + imported);
+                                }
+                            } catch (Exception e) {
+                                statusSink.accept("image import failed: " + e.getMessage());
+                                return;
+                            }
+                        }
                         // new source: snap the rect to the image's native size
                         try {
                             net.openvoxel.engine.rendering.Texture probe =
@@ -190,7 +214,7 @@ public class InspectorWidget extends Widget {
             }
         }
         // panels scale their canvas children when resized through the inspector
-        if (bound.type.equals("panel") && oldW > 0 && oldH > 0
+        if (bound.isCanvasContainer() && oldW > 0 && oldH > 0
                 && (bound.width != oldW || bound.height != oldH || bound.x != oldX || bound.y != oldY)) {
             WidgetModel.scaleCanvasTree(bound, oldX, oldY, bound.x, bound.y,
                     bound.width / oldW, bound.height / oldH);

@@ -1,0 +1,283 @@
+{
+  "gridSize": 2,
+  "designH": 480,
+  "backdrop": "",
+  "designW": 854,
+  "name": "desktop",
+  "widgets": [
+    {
+      "visible": true,
+      "w": 710,
+      "anchor": "c",
+      "x": 72,
+      "h": 466,
+      "y": 6,
+      "id": "screen",
+      "type": "panel",
+      "props": {
+        "border": "BORDER",
+        "bg": "PANEL",
+        "borderWidth": "2"
+      }
+    },
+    {
+      "visible": true,
+      "children": [
+        {
+          "visible": true,
+          "w": 706,
+          "anchor": "tl",
+          "x": 74,
+          "h": 430.09,
+          "y": 8,
+          "id": "image2",
+          "type": "image",
+          "props": {"src": "assets/IMG_7236.png"}
+        },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true,
+              "w": 64,
+              "anchor": "tl",
+              "x": 78,
+              "h": 64,
+              "y": 12,
+              "id": "App1Icon",
+              "type": "image",
+              "props": {"src": "textures/icon.png"}
+            },
+            {
+              "visible": true,
+              "w": 64,
+              "anchor": "tl",
+              "x": 78,
+              "h": 64,
+              "y": 12,
+              "id": "App1Btn",
+              "type": "button",
+              "props": {
+                "hover": "HOVER",
+                "action": "",
+                "textScale": "1",
+                "text": "",
+                "bg": "#00000000"
+              }
+            }
+          ],
+          "w": 64,
+          "anchor": "tl",
+          "x": 78,
+          "h": 64,
+          "y": 12,
+          "id": "App1",
+          "type": "panel",
+          "props": {
+            "border": "BORDER",
+            "bg": "#00000000",
+            "borderWidth": "0"
+          }
+        },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true,
+              "w": 64,
+              "anchor": "tl",
+              "x": 148,
+              "h": 64,
+              "y": 12,
+              "id": "image1",
+              "type": "image",
+              "props": {"src": "textures/icon.png"}
+            },
+            {
+              "visible": true,
+              "w": 64,
+              "anchor": "tl",
+              "x": 148,
+              "h": 64,
+              "y": 12,
+              "id": "button2",
+              "type": "button",
+              "props": {
+                "hover": "HOVER",
+                "action": "",
+                "textScale": "1",
+                "text": "",
+                "bg": "#00000000"
+              }
+            }
+          ],
+          "w": 64,
+          "anchor": "tl",
+          "x": 148,
+          "h": 64,
+          "y": 12,
+          "id": "App2",
+          "type": "panel",
+          "props": {
+            "border": "BORDER",
+            "bg": "#00000000",
+            "borderWidth": "0"
+          }
+        }
+      ],
+      "w": 706,
+      "anchor": "tl",
+      "x": 74,
+      "h": 430,
+      "y": 8,
+      "id": "desktop",
+      "type": "panel",
+      "props": {
+        "border": "BORDER",
+        "bg": "PANEL",
+        "borderWidth": "2"
+      }
+    },
+    {
+      "visible": true,
+      "children": [
+        {
+          "visible": true,
+          "w": 41.3,
+          "anchor": "tl",
+          "x": 77.9,
+          "h": 22,
+          "y": 444,
+          "id": "button1",
+          "type": "button",
+          "props": {
+            "hover": "HOVER",
+            "action": "",
+            "textScale": "1",
+            "text": "Start",
+            "bg": "PANEL"
+          }
+        },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true,
+              "w": 28,
+              "anchor": "tl",
+              "x": 126,
+              "h": 28,
+              "y": 441,
+              "id": "image3",
+              "type": "image",
+              "props": {"src": "assets/folder.png"}
+            },
+            {
+              "visible": true,
+              "w": 28,
+              "anchor": "tl",
+              "x": 126,
+              "h": 28,
+              "y": 442,
+              "id": "button3",
+              "type": "button",
+              "props": {
+                "hover": "HOVER",
+                "action": "",
+                "textScale": "1",
+                "text": "",
+                "bg": "#00000000"
+              }
+            }
+          ],
+          "w": 28,
+          "anchor": "tl",
+          "x": 126,
+          "h": 28,
+          "y": 441,
+          "id": "fileManager",
+          "type": "panel",
+          "props": {
+            "border": "BORDER",
+            "bg": "#00000000",
+            "borderWidth": "0"
+          }
+        },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true,
+              "w": 28,
+              "anchor": "tl",
+              "x": 158,
+              "h": 28,
+              "y": 441,
+              "id": "image4",
+              "type": "image",
+              "props": {"src": "textures/icon.png"}
+            },
+            {
+              "visible": true,
+              "w": 28,
+              "anchor": "tl",
+              "x": 158,
+              "h": 28,
+              "y": 441,
+              "id": "button4",
+              "type": "button",
+              "props": {
+                "hover": "HOVER",
+                "action": "",
+                "textScale": "1",
+                "text": "",
+                "bg": "#00000000"
+              }
+            }
+          ],
+          "w": 28,
+          "anchor": "tl",
+          "x": 158,
+          "h": 28,
+          "y": 441,
+          "id": "panel1",
+          "type": "panel",
+          "props": {
+            "border": "BORDER",
+            "bg": "#00000000",
+            "borderWidth": "0"
+          }
+        },
+        {
+          "visible": true,
+          "w": 70,
+          "anchor": "tl",
+          "x": 704,
+          "h": 18,
+          "y": 446,
+          "id": "label1",
+          "type": "label",
+          "props": {
+            "textScale": "1",
+            "text": "12:00 AM",
+            "color": "TEXT",
+            "align": "left",
+            "center": "false"
+          }
+        }
+      ],
+      "w": 710,
+      "anchor": "tl",
+      "x": 72,
+      "h": 34,
+      "y": 438,
+      "id": "taskbar",
+      "type": "panel",
+      "props": {
+        "border": "BORDER",
+        "bg": "PANEL",
+        "borderWidth": "2"
+      }
+    }
+  ]
+}

@@ -1,6 +1,5 @@
 package net.openvoxel.engine.rendering;
 
-import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.stb.STBImage;
@@ -125,14 +124,6 @@ public class AnimatedTexture extends Texture {
 		float texel = 1.0f / (float) totalHeight;
 		float pad = 0.5f * texel;
 		return frameHeightFraction - 2.0f * pad;
-	}
-
-	@Override
-	public void bind() {
-		GL30.glActiveTexture(GL30.GL_TEXTURE0);
-		super.bind(); // lazy-uploads on first use (render thread)
-		// cached uniform locations -- glGet* queries here forced a driver
-		// sync per batch per frame.
 	}
 
 }

@@ -5,6 +5,8 @@ import net.openvoxel.engine.world.AbstractBlock;
 import net.openvoxel.engine.world.ChunkKey;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.rendering.Camera;
+import net.openvoxel.engine.world.block.BlockState;
+import net.openvoxel.engine.world.block.BlockType;
 
 /**
  * A World whose chunks come from the network instead of local generation.
@@ -59,8 +61,26 @@ public class RemoteWorld extends World {
             // Echo of our own prediction: state already matches, so skip the
             // write entirely (avoids a pointless second remesh per edit).
             int lx = Math.floorMod(x, Chunk.SIZE), lz = Math.floorMod(z, Chunk.SIZE);
-            if (chunk.getState(lx, y, lz) == state) return false;
+            long oldState = chunk.getState(lx, y, lz);
+            if (oldState == state) return false;
             chunk.setBlock(lx, y, lz, new AbstractBlock(state));
+            // Block break feedback: solid -> air bursts debris colored from the
+            // broken block's texture. Runs for every break source (us, other
+            // players, server events) — one hook covers all. Thread-safe:
+            // ParticleEngine queues spawns for the render thread.
+            int oldType = BlockState.typeId(oldState);
+            int newType = BlockState.typeId(state);
+            if (oldType != BlockType.AIR.getId() && newType == BlockType.AIR.getId()) {
+                BlockType old = BlockType.fromId(oldType);
+                int color = 0x808080;
+                if (old != null) {
+                    net.openvoxel.engine.rendering.Texture tex = old.getTextureForFace(0);
+                    if (tex == null) tex = old.getTextureForFace(2);
+                    if (tex != null) color = tex.averageColor();
+                }
+                net.openvoxel.engine.particles.ParticleEngine.spawn(
+                        "block_bits", x + 0.5, y + 0.5, z + 0.5, color);
+            }
             return true;
         }
         return false;
@@ -76,10 +96,10 @@ public class RemoteWorld extends World {
         int ccx = (int) Math.floor(camera.getPosition().x) >> 4;
         int ccz = (int) Math.floor(camera.getPosition().z) >> 4;
         int limit = camera.getRenderDistance() + 1;
-        getChunks().entrySet().removeIf(e -> {
-            int cx = (int) (e.getKey() >> 32), cz = (int) (long) e.getKey();
-            return Math.abs(cx - ccx) > limit || Math.abs(cz - ccz) > limit;
-        });
+        for (Chunk c : getChunks().snapshot()) {
+            if (Math.abs(c.getChunkX() - ccx) > limit || Math.abs(c.getChunkZ() - ccz) > limit)
+                getChunks().remove(net.openvoxel.engine.world.ChunkKey.key(c.getChunkX(), c.getChunkZ()));
+        }
     }
 
     private int tickCount = 0;

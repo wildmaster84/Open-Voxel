@@ -1,0 +1,193 @@
+{
+  "gridSize": 4,
+  "designH": 480,
+  "backdrop": "",
+  "designW": 854,
+  "name": "Settings",
+  "widgets": [{
+    "visible": true,
+    "children": [{
+      "visible": true,
+      "children": [
+        {
+          "visible": true, "w": 460, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+          "id": "title", "type": "label",
+          "props": { "textScale": "1.4", "text": "Settings", "color": "TEXT", "align": "center", "center": "false" }
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 8, "y": 0, "id": "sp1", "type": "spacer", "props": {} },
+        {
+          "visible": true, "w": 460, "anchor": "tl", "x": 0, "h": 18, "y": 0,
+          "id": "videoHeader", "type": "label",
+          "props": { "textScale": "1.1", "text": "Video", "color": "TEXT_DIM", "align": "left", "center": "false" }
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 4, "y": 0, "id": "sp2", "type": "spacer", "props": {} },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true, "w": 120, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "rdLabel", "type": "label", "slotWeight": 1,
+              "props": { "textScale": "1", "text": "Render Distance", "color": "TEXT", "align": "left", "center": "false" }
+            },
+            {
+              "visible": true, "w": 260, "anchor": "tl", "x": 0, "h": 20, "y": 0,
+              "id": "rdSlider", "type": "slider", "slotVAlign": "center",
+              "props": { "action": "setRenderDistance", "min": "2", "max": "16", "value": "8" }
+            }
+          ],
+          "w": 460, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "rdRow", "type": "hbox", "props": {}
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 2, "y": 0, "id": "sp3", "type": "spacer", "props": {} },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true, "w": 120, "anchor": "tl", "x": 0, "h": 26, "y": 0,
+              "id": "rendererLabel", "type": "label", "slotWeight": 1,
+              "props": { "textScale": "1", "text": "Renderer", "color": "TEXT", "align": "left", "center": "false" }
+            },
+            {
+              "visible": true, "w": 260, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "rendererButton", "type": "button", "slotVAlign": "center",
+              "props": { "hover": "HOVER", "action": "toggleRenderer", "textScale": "0.8", "text": "OpenGL", "bg": "PANEL" }
+            }
+          ],
+          "w": 460, "anchor": "tl", "x": 0, "h": 26, "y": 0, "id": "rendererRow", "type": "hbox", "props": {}
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 2, "y": 0, "id": "sp3b", "type": "spacer", "props": {} },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true, "w": 120, "anchor": "tl", "x": 0, "h": 26, "y": 0,
+              "id": "vsyncLabel", "type": "label", "slotWeight": 1,
+              "props": { "textScale": "1", "text": "VSync", "color": "TEXT", "align": "left", "center": "false" }
+            },
+            {
+              "visible": true, "w": 24, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "vsyncCheck", "type": "checkbox", "slotVAlign": "center",
+              "props": { "action": "setVsync", "text": "", "checked": "true" }
+            }
+          ],
+          "w": 460, "anchor": "tl", "x": 0, "h": 26, "y": 0, "id": "vsyncRow", "type": "hbox", "props": {}
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 10, "y": 0, "id": "sp4", "type": "spacer", "props": {} },
+        {
+          "visible": true, "w": 460, "anchor": "tl", "x": 0, "h": 18, "y": 0,
+          "id": "audioHeader", "type": "label",
+          "props": { "textScale": "1.1", "text": "Audio", "color": "TEXT_DIM", "align": "left", "center": "false" }
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 4, "y": 0, "id": "sp5", "type": "spacer", "props": {} },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true, "w": 120, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "volLabel", "type": "label", "slotWeight": 1,
+              "props": { "textScale": "1", "text": "Volume", "color": "TEXT", "align": "left", "center": "false" }
+            },
+            {
+              "visible": true, "w": 260, "anchor": "tl", "x": 0, "h": 20, "y": 0,
+              "id": "volSlider", "type": "slider", "slotVAlign": "center",
+              "props": { "action": "setVolume", "min": "0", "max": "100", "value": "100" }
+            }
+          ],
+          "w": 460, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "volRow", "type": "hbox", "props": {}
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 10, "y": 0, "id": "sp6", "type": "spacer", "props": {} },
+        {
+          "visible": true, "w": 460, "anchor": "tl", "x": 0, "h": 18, "y": 0,
+          "id": "controlsHeader", "type": "label",
+          "props": { "textScale": "1.1", "text": "Controls", "color": "TEXT_DIM", "align": "left", "center": "false" }
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 4, "y": 0, "id": "sp7", "type": "spacer", "props": {} },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true, "w": 226, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "bindPause", "type": "button", "slotWeight": 1,
+              "props": { "hover": "HOVER", "action": "bind:pause", "textScale": "0.8", "text": "Pause", "bg": "PANEL" }
+            },
+            { "visible": true, "w": 8, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "kbsp1", "type": "spacer", "props": {} },
+            {
+              "visible": true, "w": 226, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "bindInventory", "type": "button", "slotWeight": 1,
+              "props": { "hover": "HOVER", "action": "bind:inventory", "textScale": "0.8", "text": "Inventory", "bg": "PANEL" }
+            }
+          ],
+          "w": 460, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "kbRow1", "type": "hbox", "props": {}
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 4, "y": 0, "id": "sp8", "type": "spacer", "props": {} },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true, "w": 226, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "bindInventoryMenu", "type": "button", "slotWeight": 1,
+              "props": { "hover": "HOVER", "action": "bind:inventoryMenu", "textScale": "0.8", "text": "Inventory Menu", "bg": "PANEL" }
+            },
+            { "visible": true, "w": 8, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "kbsp2", "type": "spacer", "props": {} },
+            {
+              "visible": true, "w": 226, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "bindChat", "type": "button", "slotWeight": 1,
+              "props": { "hover": "HOVER", "action": "bind:chat", "textScale": "0.8", "text": "Chat", "bg": "PANEL" }
+            }
+          ],
+          "w": 460, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "kbRow2", "type": "hbox", "props": {}
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 4, "y": 0, "id": "sp9", "type": "spacer", "props": {} },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true, "w": 226, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "bindDebug", "type": "button", "slotWeight": 1,
+              "props": { "hover": "HOVER", "action": "bind:debug", "textScale": "0.8", "text": "Debug Overlay", "bg": "PANEL" }
+            },
+            { "visible": true, "w": 8, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "kbsp3", "type": "spacer", "props": {} },
+            {
+              "visible": true, "w": 226, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "bindRespawn", "type": "button", "slotWeight": 1,
+              "props": { "hover": "HOVER", "action": "bind:respawn", "textScale": "0.8", "text": "Respawn", "bg": "PANEL" }
+            }
+          ],
+          "w": 460, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "kbRow3", "type": "hbox", "props": {}
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 4, "y": 0, "id": "sp10", "type": "spacer", "props": {} },
+        {
+          "visible": true,
+          "children": [
+            {
+              "visible": true, "w": 226, "anchor": "tl", "x": 0, "h": 24, "y": 0,
+              "id": "bindPerspective", "type": "button", "slotWeight": 1,
+              "props": { "hover": "HOVER", "action": "bind:perspective", "textScale": "0.8", "text": "Perspective", "bg": "PANEL" }
+            },
+            { "visible": true, "w": 8, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "kbsp4", "type": "spacer", "props": {} },
+            { "visible": true, "w": 226, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "kbFill", "type": "spacer", "slotWeight": 1, "props": {} }
+          ],
+          "w": 460, "anchor": "tl", "x": 0, "h": 24, "y": 0, "id": "kbRow4", "type": "hbox", "props": {}
+        },
+        { "visible": true, "w": 10, "anchor": "tl", "x": 0, "h": 1, "y": 0, "id": "bottomFill", "type": "spacer", "slotWeight": 1, "props": {} },
+        {
+          "visible": true,
+          "children": [
+            { "visible": true, "w": 155, "anchor": "tl", "x": 0, "h": 28, "y": 0, "id": "doneSpL", "type": "spacer", "slotWeight": 1, "props": {} },
+            {
+              "visible": true, "w": 150, "anchor": "tl", "x": 0, "h": 26, "y": 0,
+              "id": "doneButton", "type": "button", "slotVAlign": "center",
+              "props": { "hover": "HOVER", "action": "done", "textScale": "1", "text": "Done", "bg": "PANEL" }
+            },
+            { "visible": true, "w": 155, "anchor": "tl", "x": 0, "h": 28, "y": 0, "id": "doneSpR", "type": "spacer", "slotWeight": 1, "props": {} }
+          ],
+          "w": 460, "anchor": "tl", "x": 0, "h": 28, "y": 0, "id": "doneRow", "type": "hbox", "props": {}
+        }
+      ],
+      "w": 460, "anchor": "tl", "x": 197, "h": 392, "y": 44,
+      "id": "box", "type": "vbox", "props": {}
+    }],
+    "w": 500, "anchor": "tl", "x": 177, "h": 420, "y": 30,
+    "id": "panel", "type": "panel",
+    "props": { "border": "BORDER", "bg": "PANEL", "borderWidth": "2" }
+  }]
+}

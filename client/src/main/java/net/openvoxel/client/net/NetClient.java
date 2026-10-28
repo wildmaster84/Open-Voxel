@@ -1,6 +1,7 @@
 package net.openvoxel.client.net;
 
 import net.openvoxel.engine.net.Protocol;
+import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.client.ClientMain;
 import net.openvoxel.client.ServerUiScreen;
 import net.openvoxel.client.SessionInfo;
@@ -21,8 +22,10 @@ import java.util.zip.Inflater;
 import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.entity.PlayerEntity;
 import net.openvoxel.engine.item.ItemStack;
+import net.openvoxel.engine.item.Material;
 import net.openvoxel.engine.net.ChunkCodec;
 import net.openvoxel.engine.net.StackIO;
+import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.ChatHud;
 import net.openvoxel.engine.ui.DebugInfo;
 
@@ -100,11 +103,15 @@ public class NetClient {
             // blocking connect so a filtered host can't freeze the game.
             socket.connect(new InetSocketAddress(host, port), 5000);
             socket.setTcpNoDelay(true);
+            // Bound the handshake reads too: a host that accepts but never
+            // answers must fail in seconds, not hang the join forever.
+            // Cleared before the reader starts (steady-state reads block).
+            socket.setSoTimeout(8000);
             DataInputStream in = new DataInputStream(socket.getInputStream());
             out = new DataOutputStream(socket.getOutputStream());
 
             Protocol.writeFrame(out, new Protocol.PayloadWriter().id(Protocol.HELLO)
-                    .i32(Protocol.VERSION)
+                    .utf(net.openvoxel.engine.EngineVersion.get())
                     .utf(session.username != null ? session.username : "Player")
                     .utf(session.uuid != null ? session.uuid : "")
                     .utf(session.token != null ? session.token : "")
@@ -133,8 +140,23 @@ public class NetClient {
             float health = 20f;
             try { health = r.f32(); }
             catch (java.io.EOFException ignored) { }
+            // Server view-distance cap (appended after health; EOF-tolerant).
+            // The client's render-distance setting is clamped to this.
+            try {
+                net.openvoxel.engine.VoxelEngine.getEngine()
+                        .setServerViewDistanceCap(r.u8());
+            } catch (java.io.EOFException ignored) { }
 
             running = true;
+            // Fresh connection: don't carry the last server's weather over
+            // (the new server pushes its own within ~2 s of spawning).
+            net.openvoxel.engine.particles.Weather.set(Protocol.WEATHER_CLEAR);
+            net.openvoxel.engine.rendering.SkyState.reset();
+            // The render-distance listener fired during setServerViewDistanceCap
+            // above, but send() drops frames pre-running. Re-apply now that the
+            // connection is live so the server learns our distance immediately.
+            VoxelEngine.getEngine().applyRenderDistance();
+            socket.setSoTimeout(0); // handshake done; steady-state reads block
             Thread reader = new Thread(() -> readLoop(in), "net-reader");
             reader.setDaemon(true);
             reader.start();
@@ -204,6 +226,35 @@ public class NetClient {
                         pingMs = (System.nanoTime() - ts) / 1_000_000f;
                         break;
                     }
+                    case Protocol.GAME_MODE: {
+                        // Authoritative per-player game mode. The client
+                        // only reads it (E palette gate); the server enforces
+                        // the real rule on CREATIVE_SET_HELD.
+                        net.openvoxel.engine.entity.PlayerEntity lp =
+                                net.openvoxel.engine.VoxelEngine.getEngine().getLocalPlayer();
+                        if (lp != null) lp.gameMode = r.u8();
+                        break;
+                    }
+                    case Protocol.WEATHER: {
+                        // Authoritative weather for this player (the server
+                        // picks the form from the local biome). Rendering is
+                        // a local particle column — no per-particle traffic.
+                        net.openvoxel.engine.particles.Weather.set(r.u8());
+                        break;
+                    }
+                    case Protocol.TIME: {
+                        // Authoritative world clock (20 tps, 24000/day). The
+                        // client advances locally between pushes so sun/moon
+                        // phase is smooth and identical for every player.
+                        net.openvoxel.engine.rendering.SkyState.sync(r.u32());
+                        break;
+                    }
+                    case Protocol.CLOUDS: {
+                        // Sky cloud cover 0..255 — drives the cloud layer
+                        // and overcast sky dimming. Eased client-side.
+                        net.openvoxel.engine.rendering.SkyState.setClouds(r.u8());
+                        break;
+                    }
                     case Protocol.PLAYER_JOIN: {
                         String uuid = r.utf(), username = r.utf();
                         RemotePlayers.Player p = remotePlayers.add(uuid, username);
@@ -228,17 +279,16 @@ public class NetClient {
                         break;
                     }
                     case Protocol.PLAYER_STATE: {
-                        String uuid = r.utf();
-                        double x = r.f64(), y = r.f64(), z = r.f64();
-                        float yaw = r.f32(), pitch = r.f32();
-                        int flags = 0;
-                        try { flags = r.u8(); }
-                        catch (IOException e) { /* older server: no pose flags */ }
-                        remotePlayers.updateState(uuid, x, y, z, yaw, pitch, flags);
+                        int entityId = r.i32();
+                        double x = r.f32(), y = r.f32(), z = r.f32();
+                        float yaw = (float) Protocol.yawFromWire(r.u16());
+                        float pitch = (float) Protocol.pitchFromWire(r.i16());
+                        int flags = r.u8();
+                        remotePlayers.updateStateById(entityId, x, y, z, yaw, pitch, flags);
                         break;
                     }
                     case Protocol.PLAYER_SWING: {
-                        remotePlayers.startSwing(r.utf());
+                        remotePlayers.startSwingById(r.i32());
                         break;
                     }
                     case Protocol.CHAT: {
@@ -347,10 +397,11 @@ public class NetClient {
                             String extra = cap(r.utf(), Protocol.UI_MAX_TEXT);
                             int ex = r.u8(), ey = r.u8(), ew = r.u8(), eh = r.u8();
                             String windowId = cap(r.utf(), Protocol.UI_MAX_ID);
+                            int color = r.i32(); // text color 0xRRGGBB, -1 = theme (v15)
                             if (type >= ServerUiScreen.TYPE_LABEL
                                     && type <= ServerUiScreen.TYPE_WINDOW) {
                                 els.add(new ServerUiScreen.Element(
-                                        type, id, text, value, extra, ex, ey, ew, eh, windowId));
+                                        type, id, text, value, extra, ex, ey, ew, eh, windowId, color));
                             }
                         }
                         final int fUiId = uiId;
@@ -390,6 +441,55 @@ public class NetClient {
                                         uiId, elementId, text, value));
                         break;
                     }
+                    case Protocol.ASSET: {
+                        // Server-pushed plugin asset (v14): write to the
+                        // disk cache; Texture resolves cache-first, so the
+                        // file must simply exist before first render.
+                        DataInputStream data = frameData(frame);
+                        String path = data.readUTF();
+                        int len = data.readInt();
+                        byte[] bytes = new byte[len];
+                        data.readFully(bytes);
+                        java.io.File root = Texture.assetCacheRoot();
+                        if (root != null && isSafeAssetPath(path)) {
+                            java.io.File out = new java.io.File(root,
+                                    path.replace('/', java.io.File.separatorChar));
+                            out.getParentFile().mkdirs();
+                            java.nio.file.Files.write(out.toPath(), bytes);
+                        }
+                        break;
+                    }
+                    case Protocol.ITEM_REGISTRY: {
+                        // Server-owned item registry (v12): custom materials
+                        // arrive at join, before any stack-bearing packet.
+                        // Parsed fully, then applied atomically — the push
+                        // REPLACES the previous session's set (switching
+                        // servers must not collide with stale local ids).
+                        Protocol.PayloadReader pr = new Protocol.PayloadReader(frame, 1);
+                        int count = pr.u8();
+                        java.util.List<Material.SyncedDef> defs = new java.util.ArrayList<>(count);
+                        for (int i = 0; i < count; i++) {
+                            int id = pr.i32();
+                            String name = pr.utf();
+                            String model = pr.utf();
+                            String texture = pr.utf();
+                            int maxStack = pr.i32();
+                            Material.Behavior behavior = Material.Behavior.values()[pr.u8()];
+                            String target = pr.utf();
+                            boolean animated = pr.u8() != 0;
+                            int tagCount = pr.u8();
+                            java.util.Set<String> tags = new java.util.LinkedHashSet<>();
+                            for (int t = 0; t < tagCount; t++) tags.add(pr.utf());
+                            defs.add(new Material.SyncedDef(name, id,
+                                    model.isEmpty() ? null : model,
+                                    texture.isEmpty() ? null : texture,
+                                    maxStack, tags, behavior,
+                                    target.isEmpty() ? null : target, animated));
+                        }
+                        Material.applySyncedRegistry(defs);
+                        System.out.println("[items] server registry applied: " + count + " custom materials");
+                        break;
+                    }
                     case Protocol.INVENTORY_SYNC: {
                         // Server-authoritative inventory push (v10). Parsed on
                         // the reader, applied on the render thread — the local
@@ -407,8 +507,10 @@ public class NetClient {
                             slots[i] = data.readUnsignedShort();
                             stacks[i] = StackIO.read(data); // null = empty slot
                         }
+                        int hotbarSelection = data.readUnsignedByte();
                         ClientMain.runOnMainThread(() ->
-                                clientInventory.applySync(windowId, full, slots, stacks));
+                                clientInventory.applySync(windowId, full, slots, stacks,
+                                        hotbarSelection));
                         break;
                     }
                     case Protocol.CONTAINER_OPEN: {
@@ -430,6 +532,20 @@ public class NetClient {
                         int windowId = frameData(frame).readUnsignedShort();
                         ClientMain.runOnMainThread(() ->
                                 clientInventory.closeContainer(windowId));
+                        break;
+                    }
+                    case Protocol.PARTICLE: {
+                        // Plugin-driven effect: exact spawn, rendered by the
+                        // particle engine on the render thread (thread-safe
+                        // queue — we're on the net thread here).
+                        String style = r.utf();
+                        double x = r.f64(), y = r.f64(), z = r.f64();
+                        int count = r.u16();
+                        int color = r.i32();
+                        float vx = r.f32(), vy = r.f32(), vz = r.f32();
+                        float sizeScale = r.f32();
+                        net.openvoxel.engine.particles.ParticleEngine.spawnDirect(
+                                style, x, y, z, count, color, vx, vy, vz, sizeScale);
                         break;
                     }
                     default: break;
@@ -488,21 +604,51 @@ public class NetClient {
                 .utf(message).toArray());
     }
 
+    /** Client's effective render distance — the server streams and prunes
+     *  chunks by this so its sentChunks set stays in lockstep with what
+     *  this client actually holds. Sent on join and on every live change. */
+    public void sendRenderDistance(int distance) {
+        send(new Protocol.PayloadWriter().id(Protocol.SET_RENDER_DISTANCE)
+                .u8(distance).toArray());
+    }
+
     /** Death-screen respawn request (v6): server answers with SPAWN + HEALTH. */
     public void sendRespawn() {
         send(new Protocol.PayloadWriter().id(Protocol.RESPAWN).toArray());
     }
 
-    public void sendPlayerPos(double x, double y, double z, float yawDeg, float pitchDeg, float health,
+    public void sendPlayerPos(double x, double y, double z, float yawDeg, float pitchDeg,
                               int poseFlags) {
         send(new Protocol.PayloadWriter().id(Protocol.PLAYER_POS)
-                .f64(x).f64(y).f64(z).f32(yawDeg).f32(pitchDeg).f32(health)
+                .f32((float) x).f32((float) y).f32((float) z)
+                .u16(Protocol.yawToWire(yawDeg)).i16(Protocol.pitchToWire(pitchDeg))
                 .u8(poseFlags).toArray());
     }
 
     /** Interact (attack/use) arm swing — relayed to other players. */
     public void sendSwing() {
         send(new Protocol.PayloadWriter().id(Protocol.PLAYER_SWING).toArray());
+    }
+
+    /** Creative palette pick: ask the server to put this block in the main
+     *  hand (v11). The INV sync applies it; nothing is granted locally. */
+    public void sendCreativeSetHeld(int blockTypeId) {
+        send(new Protocol.PayloadWriter().id(Protocol.CREATIVE_SET_HELD)
+                .i32(blockTypeId).toArray());
+    }
+
+    /** Rejects absolute paths and traversal before an ASSET packet is
+     *  written into the client cache. */
+    private static boolean isSafeAssetPath(String path) {
+        if (path.isEmpty() || path.contains("..") || path.indexOf(92) >= 0
+                || path.contains(":")) return false;
+        return !path.startsWith("/") && !path.startsWith("~");
+    }
+
+    /** In-world key press edge (v13): the server posts PlayerKeyPressEvent. */
+    public void sendKeyPress(int glfwKey) {
+        send(new Protocol.PayloadWriter().id(Protocol.KEY_PRESS)
+                .i32(glfwKey).toArray());
     }
 
     /** Sneak while riding/sitting: ask the server to stand us up (v8).

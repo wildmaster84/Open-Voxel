@@ -75,7 +75,7 @@ public class Slider extends Widget {
         GLUIRenderer.drawPanel(x, ty, fillW, trackH, b[0], b[1], b[2], b[3]);
 
         float[] bc = hovered || dragging ? Theme.BLUE : Theme.BORDER;
-        GLUIRenderer.drawBorder(x, ty, width, trackH, 1.5f, bc[0], bc[1], bc[2], bc[3]);
+        GLUIRenderer.drawBorder(x, ty, width, trackH, 1f, bc[0], bc[1], bc[2], bc[3]);
 
         float knobW = Math.min(10f, height * 0.5f);
         float kx = x + fillW - knobW / 2f;

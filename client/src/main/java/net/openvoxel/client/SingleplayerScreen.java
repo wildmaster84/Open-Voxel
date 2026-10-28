@@ -144,7 +144,7 @@ public class SingleplayerScreen extends Screen {
             } else {
                 GLUIRenderer.drawPanel(x, y, width, height, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], 0.9f);
             }
-            GLUIRenderer.drawBorder(x, y, width, height, 1.5f, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
+        GLUIRenderer.drawBorder(x, y, width, height, 1f, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
 
             float fh = GLUIRenderer.getFontHeight();
             float textTop = y + (height - fh * 2f - 2f) / 2f;

@@ -13,6 +13,9 @@ import org.lwjgl.glfw.GLFW;
  */
 public class TextField extends Widget {
     private String text = "";
+    /** Caret position (0..text.length()). Sits at the end unless moved
+     *  with the arrow keys, so append-only callers are unaffected. */
+    private int cursor;
     private final String placeholder;
     private int maxLength = 64;
     private boolean focused = false;
@@ -23,16 +26,18 @@ public class TextField extends Widget {
     }
 
     public String getText() { return text; }
-    public void setText(String t) { text = t == null ? "" : t; }
+    public void setText(String t) { text = t == null ? "" : t; cursor = text.length(); }
     public void setFocused(boolean f) { focused = f; }
     public TextField maxLength(int n) { maxLength = n; return this; }
+    public int getCursor() { return cursor; }
 
     /** Unicode char from GLFW char callback (routed by Screen). */
     public void charTyped(int codepoint) {
         if (!focused) return;
         if (codepoint < 32 || codepoint == 127) return;
         if (text.length() >= maxLength) return;
-        text += (char) codepoint;
+        text = text.substring(0, cursor) + (char) codepoint + text.substring(cursor);
+        cursor++;
     }
 
     private static boolean ctrlDown() {
@@ -62,7 +67,30 @@ public class TextField extends Widget {
             return true;
         }
         if (key == GLFW.GLFW_KEY_BACKSPACE) {
-            if (!text.isEmpty()) text = text.substring(0, text.length() - 1);
+            if (cursor > 0) {
+                text = text.substring(0, cursor - 1) + text.substring(cursor);
+                cursor--;
+            }
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_DELETE) {
+            if (cursor < text.length()) text = text.substring(0, cursor) + text.substring(cursor + 1);
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_LEFT) {
+            cursor = Math.max(0, cursor - 1);
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_RIGHT) {
+            cursor = Math.min(text.length(), cursor + 1);
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_HOME) {
+            cursor = 0;
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_END) {
+            cursor = text.length();
             return true;
         }
         if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
@@ -91,9 +119,9 @@ public class TextField extends Widget {
     protected void renderWidget() {
         GLUIRenderer.drawPanel(x, y, width, height, Theme.SUNKEN[0], Theme.SUNKEN[1], Theme.SUNKEN[2], Theme.SUNKEN[3]);
         if (focused) {
-            GLUIRenderer.drawBorder(x, y, width, height, 2.0f, Theme.BLUE[0], Theme.BLUE[1], Theme.BLUE[2], Theme.BLUE[3]);
+        GLUIRenderer.drawBorder(x, y, width, height, 1f, Theme.BLUE[0], Theme.BLUE[1], Theme.BLUE[2], Theme.BLUE[3]);
         } else {
-            GLUIRenderer.drawBorder(x, y, width, height, 2.0f, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
+        GLUIRenderer.drawBorder(x, y, width, height, 1f, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
         }
 
         float fontH = GLUIRenderer.getFontHeight();
@@ -109,22 +137,26 @@ public class TextField extends Widget {
         // Tail-scroll: once the text is wider than the field, show the END of
         // it (the caret) — drop leading characters until the rest fits.
         String shown = text;
-        int from = 0;
+        int from = 0, to = shown.length();
         if (GLUIRenderer.getTextWidth(shown) > innerW) {
-            from = shown.length();
+            // Window around the CARET (mid-text edits stay visible), grown
+            // outward until the field is full.
+            from = Math.min(cursor, shown.length());
+            to = from;
             while (from > 0
-                    && GLUIRenderer.getTextWidth(shown.substring(from - 1)) <= innerW) {
+                    && GLUIRenderer.getTextWidth(shown.substring(from - 1, to)) <= innerW) {
                 from--;
             }
-            // from is now the first index whose tail still fits; if the loop
-            // never advanced (single huge glyph), show at least the last char.
-            if (from > 0) from--; // one extra char of headroom so the cut isn't tight
+            while (to < shown.length()
+                    && GLUIRenderer.getTextWidth(shown.substring(from, to + 1)) <= innerW) {
+                to++;
+            }
         }
-        GLUIRenderer.drawText(shown.substring(from), x + pad, textY, Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
+        GLUIRenderer.drawText(shown.substring(from, to), x + pad, textY, Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
 
         // Blinking caret at end of text while focused.
         if (focused && (System.currentTimeMillis() / 500) % 2 == 0) {
-            float caretX = x + pad + GLUIRenderer.getTextWidth(shown.substring(from)) + 2f;
+            float caretX = x + pad + GLUIRenderer.getTextWidth(shown.substring(from, Math.min(cursor, to))) + 2f;
             GLUIRenderer.drawRect(caretX, y + 6f, 2f, height - 12f, 1f, 1f, 1f, 1f);
         }
     }

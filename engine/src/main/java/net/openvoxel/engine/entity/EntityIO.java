@@ -43,6 +43,9 @@ public final class EntityIO {
             p.inventory().toNbt().write(out);
             writeHand(out, p.mainHand());
             writeHand(out, p.offHand());
+            // Game mode trails the hands (EOF-tolerant read): records
+            // written before gamemode existed load as the field default.
+            out.writeByte(p.gameMode);
         }
         if (e.type == EntityType.ITEM) {
             ItemEntity it = (ItemEntity) e;
@@ -82,6 +85,11 @@ public final class EntityIO {
                 p.setOffHand(readHand(in));
             } catch (EOFException preInventoryRecord) {
                 // Record written before inventories existed: empty hands.
+            }
+            try {
+                p.gameMode = in.readUnsignedByte();
+            } catch (EOFException preGameModeRecord) {
+                // Record written before gamemode existed: keep default.
             }
             e = p;
         } else if (typeId == 2) { // ITEM

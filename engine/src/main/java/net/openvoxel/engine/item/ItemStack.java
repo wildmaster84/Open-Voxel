@@ -45,7 +45,19 @@ public final class ItemStack {
 
     public String displayName() {
         String n = data.getString("name");
-        return n != null ? n : material.itemName();
+        if (n != null) return n;
+        // Fallback: prettify the registry id ("block:oak_log" -> "Oak Log").
+        String raw = material.itemName();
+        int colon = raw.indexOf(':');
+        if (colon >= 0) raw = raw.substring(colon + 1);
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (String w : raw.split("_")) {
+            if (w.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(Character.toUpperCase(w.charAt(0)));
+            if (w.length() > 1) sb.append(w.substring(1));
+        }
+        return sb.toString();
     }
 
     public List<String> lore() {

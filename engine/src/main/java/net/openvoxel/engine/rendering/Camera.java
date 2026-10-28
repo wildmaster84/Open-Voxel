@@ -108,6 +108,12 @@ public class Camera {
         return renderDistance;
     }
 
+    /** Live update — World/Renderer read this every frame, so chunk
+     *  load/unload and fog follow immediately, no rebuild needed. */
+    public void setRenderDistance(int renderDistance) {
+        this.renderDistance = renderDistance;
+    }
+
     /**
      * F5 view mode: 0 = first person, 1 = third person (behind), 2 = third
      * person (front, facing the player — MC-style). In front mode the camera

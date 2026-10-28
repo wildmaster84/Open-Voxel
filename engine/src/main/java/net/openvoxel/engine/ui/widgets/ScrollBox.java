@@ -2,7 +2,6 @@ package net.openvoxel.engine.ui.widgets;
 
 import net.openvoxel.engine.ui.GLUIRenderer;
 import net.openvoxel.engine.ui.Theme;
-import org.lwjgl.opengl.GL11;
 
 /**
  * UMG-style ScrollBox: children are stacked vertically (each keeps its own
@@ -14,7 +13,6 @@ public class ScrollBox extends Container {
 
     private static final float SCROLL_STEP = 28f;
     private static final float BAR_W = 6f;
-    private static final java.nio.FloatBuffer MV = org.lwjgl.BufferUtils.createFloatBuffer(16);
 
     private float spacing;
     private float scrollOffset;
@@ -59,32 +57,42 @@ public class ScrollBox extends Container {
 
         // Clip the viewport in true window coords: glScissor ignores the
         // modelview, so map the rect through the current transform (ScaleBox).
-        MV.clear();
-        GL11.glGetFloatv(GL11.GL_MODELVIEW_MATRIX, MV);
-        float m0 = MV.get(0), m1 = MV.get(1), m4 = MV.get(4), m5 = MV.get(5);
-        float m12 = MV.get(12), m13 = MV.get(13);
+        // The UI batch draws with whatever scissor is active at flush time,
+        // so: flush the pre-clip batch, set the clip, draw children (batched),
+        // flush again inside the clip, then restore.
+        GLUIRenderer.flush();
+        org.joml.Matrix4f mv = GLUIRenderer.getModelView();
+        // JOML is m<column><row>: translation lives in m30/m31 (NOT m03/m13).
+        float m0 = mv.m00(), m1 = mv.m01(), m4 = mv.m10(), m5 = mv.m11();
+        float m12 = mv.m30(), m13 = mv.m31();
         float wx0 = m0 * x + m4 * y + m12;
         float wy0 = m1 * x + m5 * y + m13;
         float wx1 = m0 * (x + width) + m4 * (y + height) + m12;
         float wy1 = m1 * (x + width) + m5 * (y + height) + m13;
         int winH = GLUIRenderer.getWindowHeight();
+        // glScissor takes PHYSICAL framebuffer pixels; the mapped rect is in
+        // window (UI) coordinates. On DPI-scaled displays the framebuffer is
+        // bigger than the window, so scale the rect before clipping.
+        float sx = GLUIRenderer.getFbScaleX(), sy = GLUIRenderer.getFbScaleY();
+        int physH = Math.round(winH * sy);
         // Save any outer clip (nested ScrollBox, PlayerPreview-style passes):
         // an unconditional glDisable afterwards would destroy it. NOTE: int[]
         // glGetIntegerv variant -- the IntBuffer one returns garbage on this
         // JDK/LWJGL combo (see PlayerPreview).
         int[] savedScissor = new int[4];
-        GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, savedScissor);
-        boolean scissorWas = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
-        GL11.glEnable(GL11.GL_SCISSOR_TEST);
-        GL11.glScissor(Math.round(wx0), Math.round(winH - wy1),
-                Math.max(0, Math.round(wx1 - wx0)), Math.max(0, Math.round(wy1 - wy0)));
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+        gfx.getScissorBox(savedScissor);
+        boolean scissorWas = gfx.isScissorEnabled();
+        gfx.setScissor(true, Math.round(wx0 * sx), Math.round(physH - wy1 * sy),
+                Math.max(0, Math.round((wx1 - wx0) * sx)), Math.max(0, Math.round((wy1 - wy0) * sy)));
         for (Widget child : children) {
             if (child.isVisible()) child.render();
         }
+        GLUIRenderer.flush(); // children draw with the clip active
         if (scissorWas) {
-            GL11.glScissor(savedScissor[0], savedScissor[1], savedScissor[2], savedScissor[3]);
+            gfx.setScissor(true, savedScissor[0], savedScissor[1], savedScissor[2], savedScissor[3]);
         } else {
-            GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            gfx.setScissor(false, 0, 0, 0, 0);
         }
 
         // Scrollbar, drawn unclipped in design space (the active GL transform

@@ -1,0 +1,14 @@
+{
+  "id": "cloud_puff",
+  "count": 1,
+  "lifetime": [1.0, 1.4],
+  "size": [0.12, 0.16],
+  "shrink": true,
+  "gravity": -0.4,
+  "drag": 0.99,
+  "bounce": 0,
+  "velocity": { "base": [0, 0.15, 0], "spread": [0.1, 0.05, 0.1] },
+  "offset": [0, 0, 0],
+  "color": { "from": "#f4f4f8", "variation": 0.04 },
+  "alpha": [0.8, 0.0]
+}

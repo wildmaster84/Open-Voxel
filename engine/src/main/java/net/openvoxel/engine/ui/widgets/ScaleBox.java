@@ -1,6 +1,7 @@
 package net.openvoxel.engine.ui.widgets;
 
-import org.lwjgl.opengl.GL11;
+import net.openvoxel.engine.ui.GLUIRenderer;
+
 
 /**
  * UMG-style ScaleBox: children are laid out in a fixed DESIGN coordinate
@@ -34,13 +35,13 @@ public class ScaleBox extends Container {
     @Override
     protected void renderWidget() {
         computeTransform();
-        GL11.glPushMatrix();
-        GL11.glTranslatef(offsetX, offsetY, 0f);
-        GL11.glScalef(scale, scale, 1f);
+        GLUIRenderer.pushMatrix();
+        GLUIRenderer.translate(offsetX, offsetY);
+        GLUIRenderer.scale(scale, scale);
         for (Widget child : children) {
             if (child.isVisible()) child.render();
         }
-        GL11.glPopMatrix();
+        GLUIRenderer.popMatrix();
     }
 
     @Override

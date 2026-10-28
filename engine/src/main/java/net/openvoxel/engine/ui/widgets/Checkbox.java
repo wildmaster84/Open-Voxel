@@ -37,7 +37,7 @@ public class Checkbox extends Widget {
         float[] bg = hovered ? Theme.HOVER : Theme.SUNKEN;
         GLUIRenderer.drawPanel(x, y, box, box, bg[0], bg[1], bg[2], bg[3]);
         float[] bc = hovered ? Theme.BLUE : Theme.BORDER;
-        GLUIRenderer.drawBorder(x, y, box, box, 2f, bc[0], bc[1], bc[2], bc[3]);
+        GLUIRenderer.drawBorder(x, y, box, box, 1f, bc[0], bc[1], bc[2], bc[3]);
         if (checked) {
             float inset = Math.max(3f, box * 0.22f);
             float[] f = Theme.BLUE;

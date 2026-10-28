@@ -30,6 +30,26 @@ public final class ProjectStore {
         return root().resolve(safe(name));
     }
 
+    /**
+     * Imports an image from an absolute filesystem path into the project's
+     * assets folder ({@code ui-projects/<name>/assets/}) and returns the
+     * src the widget should use ({@code assets/<filename>}) so the project
+     * is self-contained and the export references a stable relative path.
+     * Returns null when {@code path} is not an existing file (nothing to
+     * import — the caller treats the value as a normal classpath src).
+     */
+    public static String importImage(String path, String projectName) throws IOException {
+        if (path == null || path.trim().isEmpty()) return null;
+        Path src = Paths.get(path.trim());
+        if (!src.isAbsolute() || !java.nio.file.Files.isRegularFile(src)) return null;
+        Path assetsDir = projectDir(projectName).resolve("assets");
+        java.nio.file.Files.createDirectories(assetsDir);
+        Path dest = assetsDir.resolve(src.getFileName());
+        java.nio.file.Files.copy(src, dest,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return "assets/" + dest.getFileName();
+    }
+
     public static Path save(ScreenModel model) throws IOException {
         Path dir = projectDir(model.name);
         Files.createDirectories(dir);
@@ -52,6 +72,16 @@ public final class ProjectStore {
         Files.createDirectories(dir);
         Path file = dir.resolve(JavaExporter.className(model.name) + ".java");
         Files.write(file, JavaExporter.export(model).getBytes(StandardCharsets.UTF_8));
+        return file;
+    }
+
+    /** Exports the paste-ready plugin UI class (<Name>Ui.java) that builds
+     *  the screen through the server-driven Ui API. */
+    public static Path exportPlugin(ScreenModel model) throws IOException {
+        Path dir = projectDir(model.name);
+        Files.createDirectories(dir);
+        Path file = dir.resolve(PluginUiExporter.className(model.name) + ".java");
+        Files.write(file, PluginUiExporter.export(model).getBytes(StandardCharsets.UTF_8));
         return file;
     }
 

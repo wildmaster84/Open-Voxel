@@ -1,10 +1,11 @@
 package net.openvoxel.engine.rendering;
 
-import org.lwjgl.opengl.GL20;
-import org.lwjgl.opengl.GL30;
-
 import java.util.ArrayList;
 import java.util.List;
+
+import net.openvoxel.engine.gfx.Gfx;
+import net.openvoxel.engine.gfx.GfxMesh;
+import net.openvoxel.engine.gfx.GfxProgram;
 
 /**
  * GPU-side mesh for one chunk. One interleaved VBO per texture batch:
@@ -13,22 +14,41 @@ import java.util.List;
  */
 public class ChunkMesh {
     private static final int STRIDE = 8 * Float.BYTES;
+    /** pos(3) uv(2) ao(1) skylight(1) blocklight(1) — matches the layout
+     *  the mesher emits and the shader reads. */
+    private static final int[] LAYOUT = {3, 2, 1, 1, 1};
 
     private static final class Batch {
         final Texture texture;
-        final int vaoId;
-        final int vboId;
+        final GfxMesh mesh;
         final int vertexCount;
-        Batch(Texture texture, int vaoId, int vboId, int vertexCount) {
+        Batch(Texture texture, GfxMesh mesh, int vertexCount) {
             this.texture = texture;
-            this.vaoId = vaoId;
-            this.vboId = vboId;
+            this.mesh = mesh;
             this.vertexCount = vertexCount;
         }
     }
 
     private final List<Batch> opaqueBatches = new ArrayList<>(4);
     private final List<Batch> transBatches  = new ArrayList<>(2);
+
+    /** Chunk-local Y bounds of the geometry (set from the mesher's result).
+     *  Conservative full-column defaults until set — used to tighten the
+     *  renderer's frustum test. */
+    private float minY = 0f;
+    private float maxY = net.openvoxel.engine.world.Chunk.HEIGHT;
+
+    public void setBounds(float minY, float maxY) {
+        this.minY = minY;
+        this.maxY = maxY;
+    }
+
+    public float minY() { return minY; }
+    public float maxY() { return maxY; }
+
+    /** True when this chunk has any translucent geometry — lets the
+     *  translucent pass skip most chunks before the frustum test. */
+    public boolean hasTranslucent() { return !transBatches.isEmpty(); }
 
     /** Shared staging buffer for uploads. Persistent on purpose: a fresh
      *  direct buffer per upload becomes garbage the moment add() returns,
@@ -41,7 +61,10 @@ public class ChunkMesh {
     // Thread-local keeps the persistent-buffer driver workaround (see
     // comment above) while making cross-thread use safe.
     private static final ThreadLocal<java.nio.FloatBuffer> staging =
-            ThreadLocal.withInitial(() -> org.lwjgl.BufferUtils.createFloatBuffer(1 << 16));
+            // 1 MB: big enough for any realistic chunk batch, so the buffer
+            // never grows (a mid-generation realloc = a direct-memory malloc
+            // on the render thread, which can block on GC).
+            ThreadLocal.withInitial(() -> org.lwjgl.BufferUtils.createFloatBuffer(1 << 18));
 
     /** Grows the shared staging buffer to fit n floats (contents lost). */
     private static java.nio.FloatBuffer stagingFit(int n) {
@@ -55,20 +78,16 @@ public class ChunkMesh {
         return buf;
     }
 
-    private int programId = -1;
-    private int uFrameOffsetLoc = -1;
-    private int uFrameScaleLoc  = -1;
+    private GfxProgram program;
 
-    public void setProgram(int programId) {
-        if (this.programId == programId) return;
-        this.programId = programId;
-        if (programId != 0) {
-            uFrameOffsetLoc = GL20.glGetUniformLocation(programId, "uFrameOffset");
-            uFrameScaleLoc  = GL20.glGetUniformLocation(programId, "uFrameScale");
-        } else {
-            uFrameOffsetLoc = -1;
-            uFrameScaleLoc  = -1;
+    public void setProgram(GfxProgram program) {
+        if (this.program != program) {
+            // New GL program: its uniform state is fresh — the frame-offset
+            // memo below must not skip the first set.
+            lastFrameOffset = Float.NaN;
+            lastFrameScale = Float.NaN;
         }
+        this.program = program;
     }
 
     public void addOpaque(Texture texture, float[] vertices) {
@@ -81,104 +100,78 @@ public class ChunkMesh {
 
     private void add(List<Batch> batches, Texture texture, float[] vertices) {
         if (vertices == null || vertices.length == 0) return;
-        int vertexCount = vertices.length / 8;
-
-        // One VAO per batch: attrib pointers are recorded once here instead
-        // of 5x glVertexAttribPointer + enable/disable per batch per frame.
-        int vao = GL30.glGenVertexArrays();
-        GL30.glBindVertexArray(vao);
-        int vbo = GL30.glGenBuffers();
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, vbo);
-        var buf = stagingFit(vertices.length);
+        int floatCount = vertices.length;
+        GfxMesh mesh = Gfx.get().createMesh(LAYOUT, true);
+        var buf = stagingFit(floatCount);
         buf.clear();
-        buf.put(vertices).flip();
-        GL30.glBufferData(GL30.GL_ARRAY_BUFFER, buf, GL30.GL_STATIC_DRAW);
-
-        GL30.glVertexAttribPointer(0, 3, GL30.GL_FLOAT, false, STRIDE, 0L);
-        GL30.glVertexAttribPointer(1, 2, GL30.GL_FLOAT, false, STRIDE, 3L * Float.BYTES);
-        GL30.glVertexAttribPointer(2, 1, GL30.GL_FLOAT, false, STRIDE, 5L * Float.BYTES);
-        GL30.glVertexAttribPointer(3, 1, GL30.GL_FLOAT, false, STRIDE, 6L * Float.BYTES);
-        GL30.glVertexAttribPointer(4, 1, GL30.GL_FLOAT, false, STRIDE, 7L * Float.BYTES);
-        GL30.glEnableVertexAttribArray(0);
-        GL30.glEnableVertexAttribArray(1);
-        GL30.glEnableVertexAttribArray(2);
-        GL30.glEnableVertexAttribArray(3);
-        GL30.glEnableVertexAttribArray(4);
-
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-        GL30.glBindVertexArray(0);
-
-        batches.add(new Batch(texture, vao, vbo, vertexCount));
+        buf.put(vertices, 0, floatCount).flip();
+        Gfx.get().uploadMeshData(mesh, buf, floatCount);
+        batches.add(new Batch(texture, mesh, floatCount / 8));
     }
 
-    private void bindForDraw(Texture tex, int offLoc, int scaleLoc) {
-        GL30.glActiveTexture(GL30.GL_TEXTURE0);
-        tex.bind();
-
-        if (offLoc < 0 && scaleLoc < 0) return;
-
+    private void bindForDraw(Texture tex) {
+        tex.bind(); // unit 0
         if (tex instanceof AnimatedTexture) {
             AnimatedTexture animTex = (AnimatedTexture) tex;
-            if (offLoc   >= 0) GL20.glUniform1f(offLoc,   animTex.getFrameOffset());
-            if (scaleLoc >= 0) GL20.glUniform1f(scaleLoc, animTex.getFrameScale());
+            setFrameUniforms(animTex.getFrameOffset(), animTex.getFrameScale());
         } else {
-            if (offLoc   >= 0) GL20.glUniform1f(offLoc,   0f);
-            if (scaleLoc >= 0) GL20.glUniform1f(scaleLoc, 1f);
+            setFrameUniforms(0f, 1f);
         }
     }
 
-    private void drawBatches(List<Batch> batches) {
-        if (batches.isEmpty() || programId == 0) return;
+    // Memoized: these two uniforms were set per batch per chunk per frame
+    // (thousands of redundant glUniform calls); most batches are static
+    // (0/1) so the memo skips nearly all of them.
+    private static float lastFrameOffset = Float.NaN;
+    private static float lastFrameScale = Float.NaN;
 
-        final int offLoc   = uFrameOffsetLoc;
-        final int scaleLoc = uFrameScaleLoc;
+    private void setFrameUniforms(float off, float scl) {
+        if (off == lastFrameOffset && scl == lastFrameScale) {
+            RenderStats.uniSkipped++;
+            return;
+        }
+        Gfx.get().uniform1f(program, "uFrameOffset", off);
+        Gfx.get().uniform1f(program, "uFrameScale", scl);
+        RenderStats.uniIssued++;
+        lastFrameOffset = off;
+        lastFrameScale = scl;
+    }
+
+    public void drawOpaque() {
+        drawBatches(opaqueBatches, false);
+    }
+
+    public void drawTranslucent() {
+        if (transBatches.isEmpty() || program == null) return;
+
+        // Blend + polygon offset are set ONCE per pass by Renderer.drawPass —
+        // toggling them per chunk was 4 real GL state changes per translucent
+        // chunk, mid-pass, which thrashed the driver's command batching.
+        // Depth-write stays ON for translucent geometry (see drawPass): the
+        // nearest translucent face wins per pixel and interior far faces
+        // z-reject. Glass faces sit exactly on the block boundary plane —
+        // coplanar with a neighboring slab/stair's opaque face, where equal
+        // depths z-fight; the pass-level negative polygon offset pulls
+        // translucent depth slightly toward the camera so the winner is
+        // consistent.
+        drawBatches(transBatches, true);
+    }
+
+    private void drawBatches(List<Batch> batches, boolean trans) {
+        if (batches.isEmpty() || program == null) return;
 
         for (Batch b : batches) {
             if (b.vertexCount <= 0) continue;
 
-            bindForDraw(b.texture, offLoc, scaleLoc);
-
-            GL30.glBindVertexArray(b.vaoId);
-            GL30.glDrawArrays(GL30.GL_TRIANGLES, 0, b.vertexCount);
+            if (trans) RenderStats.transDraws++; else RenderStats.drawCalls++;
+            bindForDraw(b.texture);
+            Gfx.get().drawMesh(b.mesh, false);
         }
-
-        GL30.glBindVertexArray(0);
-    }
-
-    public void drawOpaque() {
-        drawBatches(opaqueBatches);
-    }
-
-    public void drawTranslucent() {
-        if (transBatches.isEmpty() || programId == 0) return;
-
-        GL30.glEnable(GL30.GL_BLEND);
-        GL30.glBlendFunc(GL30.GL_SRC_ALPHA, GL30.GL_ONE_MINUS_SRC_ALPHA);
-        // Depth-write stays ON for translucent geometry: with it off, every
-        // liquid/glass cube blended its far-side interior faces into view
-        // (the hollow-glass-box look, since backface culling is off and cube
-        // windings aren't cull-consistent). With depth-write on, the nearest
-        // translucent face wins per pixel and interior far faces z-reject.
-        // Translucent-behind-translucent hard-clips instead of blending,
-        // which reads fine for liquids and glass panes.
-        // Glass faces sit exactly on the block boundary plane — coplanar with
-        // the opaque face of a neighboring slab/stair, where equal depths
-        // z-fight. A small negative polygon offset pulls translucent depth
-        // slightly toward the camera so the winner is consistent.
-        GL30.glEnable(GL30.GL_POLYGON_OFFSET_FILL);
-        GL30.glPolygonOffset(-1f, -1f);
-
-        drawBatches(transBatches);
-
-        GL30.glDisable(GL30.GL_POLYGON_OFFSET_FILL);
-        GL30.glDisable(GL30.GL_BLEND);
     }
 
     public void delete() {
-        for (Batch b : opaqueBatches) GL30.glDeleteVertexArrays(b.vaoId);
-        for (Batch b : opaqueBatches) GL30.glDeleteBuffers(b.vboId);
-        for (Batch b : transBatches)  GL30.glDeleteVertexArrays(b.vaoId);
-        for (Batch b : transBatches)  GL30.glDeleteBuffers(b.vboId);
+        for (Batch b : opaqueBatches) Gfx.get().deleteMesh(b.mesh);
+        for (Batch b : transBatches)  Gfx.get().deleteMesh(b.mesh);
         opaqueBatches.clear();
         transBatches.clear();
     }

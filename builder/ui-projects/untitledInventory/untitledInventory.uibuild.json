@@ -7,164 +7,11 @@
   "widgets": [
     {
       "visible": true,
-      "children": [
-        {
-          "visible": true,
-          "children": [{
-            "visible": true,
-            "w": 80,
-            "anchor": "tl",
-            "x": 328,
-            "h": 20,
-            "y": 160,
-            "id": "label1",
-            "type": "label",
-            "props": {
-              "textScale": "0.9",
-              "text": "Inventory",
-              "color": "TEXT",
-              "align": "center",
-              "center": "false"
-            }
-          }],
-          "w": 80,
-          "anchor": "tl",
-          "x": 328,
-          "h": 36,
-          "y": 136,
-          "id": "panel1",
-          "type": "panel",
-          "props": {
-            "border": "BORDER",
-            "bg": "PANEL",
-            "borderWidth": "2"
-          }
-        },
-        {
-          "visible": true,
-          "children": [
-            {
-              "visible": true,
-              "w": 28,
-              "anchor": "tl",
-              "x": 420,
-              "h": 28,
-              "y": 140,
-              "id": "button1",
-              "type": "button",
-              "props": {
-                "hover": "HOVER",
-                "action": "",
-                "textScale": "1",
-                "text": "Btn",
-                "bg": "PANEL"
-              }
-            },
-            {
-              "visible": true,
-              "w": 28,
-              "anchor": "tl",
-              "x": 452,
-              "h": 27.999996,
-              "y": 140,
-              "id": "button2",
-              "type": "button",
-              "props": {
-                "hover": "HOVER",
-                "action": "",
-                "textScale": "1",
-                "text": "Btn",
-                "bg": "PANEL"
-              }
-            },
-            {
-              "visible": true,
-              "w": 28,
-              "anchor": "tl",
-              "x": 484,
-              "h": 27.999996,
-              "y": 140,
-              "id": "button3",
-              "type": "button",
-              "props": {
-                "hover": "HOVER",
-                "action": "",
-                "textScale": "1",
-                "text": "Btn",
-                "bg": "PANEL"
-              }
-            },
-            {
-              "visible": true,
-              "w": 28,
-              "anchor": "tl",
-              "x": 516,
-              "h": 27.999996,
-              "y": 140,
-              "id": "button4",
-              "type": "button",
-              "props": {
-                "hover": "HOVER",
-                "action": "",
-                "textScale": "1",
-                "text": "Btn",
-                "bg": "PANEL"
-              }
-            },
-            {
-              "visible": true,
-              "w": 28,
-              "anchor": "tl",
-              "x": 548,
-              "h": 27.999996,
-              "y": 140,
-              "id": "button5",
-              "type": "button",
-              "props": {
-                "hover": "HOVER",
-                "action": "",
-                "textScale": "1",
-                "text": "Btn",
-                "bg": "PANEL"
-              }
-            },
-            {
-              "visible": true,
-              "w": 28,
-              "anchor": "tl",
-              "x": 580,
-              "h": 27.999996,
-              "y": 140,
-              "id": "button6",
-              "type": "button",
-              "props": {
-                "hover": "HOVER",
-                "action": "",
-                "textScale": "1",
-                "text": "Btn",
-                "bg": "PANEL"
-              }
-            }
-          ],
-          "w": 196,
-          "anchor": "tl",
-          "x": 416,
-          "h": 36,
-          "y": 136,
-          "id": "panel3",
-          "type": "panel",
-          "props": {
-            "border": "BORDER",
-            "bg": "PANEL",
-            "borderWidth": "2"
-          }
-        }
-      ],
-      "w": 384,
+      "w": 438,
       "anchor": "c",
-      "x": 236,
-      "h": 176,
-      "y": 128,
+      "x": 208,
+      "h": 200,
+      "y": 164,
       "id": "Inventory",
       "type": "panel",
       "props": {
@@ -175,65 +22,31 @@
     },
     {
       "visible": true,
-      "w": 72,
-      "anchor": "tl",
-      "x": 244,
-      "h": 116,
-      "y": 180,
-      "id": "playerpreview1",
-      "type": "playerpreview",
-      "props": {
-        "skin": "",
-        "model": "",
-        "zoom": "1.3",
-        "pose": "idle",
-        "yaw": "180",
-        "spin": "true"
-      }
-    },
-    {
-      "visible": true,
       "children": [
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 332,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot13",
+          "x": 300,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot41",
           "type": "itemslot",
           "props": {
             "count": "0",
             "action": "",
             "item": "",
-            "slotId": "player:30"
+            "slotId": "player:0"
           }
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 332,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot1",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:20"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 332,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot2",
+          "x": 300,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot51",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -244,44 +57,12 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 332,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot3",
-          "type": "itemslot",
-          "props": {
-            "count": "32",
-            "action": "",
-            "item": "glass",
-            "slotId": "player:0"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 360,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot4",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "stone",
-            "slotId": "player:1"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 360,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot5",
+          "x": 334,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot54",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -292,76 +73,12 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 360,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot6",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:21"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 360,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot7",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:31"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 388,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot8",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:32"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 388,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot9",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:22"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 388,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot10",
+          "x": 368,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot55",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -372,44 +89,12 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 388,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot11",
-          "type": "itemslot",
-          "props": {
-            "count": "64",
-            "action": "",
-            "item": "torch",
-            "slotId": "player:2"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 416,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot12",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:3"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 416,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot14",
+          "x": 402,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot56",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -420,124 +105,12 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 416,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot15",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:23"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 416,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot16",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:33"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 444,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot17",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:34"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 444,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot18",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:24"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 444,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot19",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:14"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 444,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot20",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:4"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 472,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot21",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:5"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 472,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot22",
+          "x": 470,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot58",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -548,76 +121,28 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 472,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot23",
+          "x": 436,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot57",
           "type": "itemslot",
           "props": {
             "count": "0",
             "action": "",
             "item": "",
-            "slotId": "player:25"
+            "slotId": "player:14"
           }
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 472,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot24",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:35"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 500,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot25",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:36"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 500,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot26",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:26"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 500,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot27",
+          "x": 504,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot59",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -628,44 +153,12 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 500,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot28",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:6"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 528,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot29",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:7"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 528,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot30",
+          "x": 538,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot60",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -676,108 +169,12 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 528,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot31",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:27"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 528,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot32",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:37"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 556,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot33",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:38"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 556,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot34",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:28"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 584,
-          "h": 24,
-          "y": 268,
-          "id": "itemslot35",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:39"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 584,
-          "h": 24,
-          "y": 240,
-          "id": "itemslot36",
-          "type": "itemslot",
-          "props": {
-            "count": "0",
-            "action": "",
-            "item": "",
-            "slotId": "player:29"
-          }
-        },
-        {
-          "visible": true,
-          "w": 24,
-          "anchor": "tl",
-          "x": 584,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot37",
+          "x": 606,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot62",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -788,12 +185,364 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 556,
-          "h": 24,
-          "y": 212,
-          "id": "itemslot38",
+          "x": 606,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot63",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:29"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 572,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot64",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:28"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 538,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot65",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:27"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 470,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot67",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:25"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 504,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot66",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:26"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 436,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot68",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:24"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 402,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot69",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:23"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 368,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot70",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:22"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 334,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot71",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:21"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 368,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot73",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:32"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 470,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot76",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:35"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 436,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot75",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:34"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 538,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot78",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:37"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 334,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot42",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:1"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 368,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot43",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:2"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 504,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot77",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:36"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 606,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot80",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:39"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 436,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot45",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:4"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 470,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot46",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:5"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 402,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot44",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:3"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 606,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot47",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:9"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 504,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot48",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:6"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 572,
+          "h": 30,
+          "y": 208,
+          "id": "itemslot61",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -804,12 +553,60 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 556,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot39",
+          "x": 538,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot49",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:7"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 402,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot74",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:33"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 334,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot72",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:31"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 572,
+          "h": 30,
+          "y": 174,
+          "id": "itemslot50",
           "type": "itemslot",
           "props": {
             "count": "0",
@@ -820,27 +617,271 @@
         },
         {
           "visible": true,
-          "w": 24,
+          "w": 30,
           "anchor": "tl",
-          "x": 584,
-          "h": 24,
-          "y": 184,
-          "id": "itemslot40",
+          "x": 572,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot79",
           "type": "itemslot",
           "props": {
             "count": "0",
             "action": "",
             "item": "",
-            "slotId": "player:9"
+            "slotId": "player:38"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 300,
+          "h": 30,
+          "y": 276,
+          "id": "itemslot53",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:30"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 300,
+          "h": 30,
+          "y": 242,
+          "id": "itemslot52",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:20"
           }
         }
       ],
-      "w": 284,
+      "w": 344,
       "anchor": "tl",
-      "x": 328,
-      "h": 116,
-      "y": 180,
-      "id": "panel2",
+      "x": 296,
+      "h": 140,
+      "y": 170,
+      "id": "InventorySlots",
+      "type": "panel",
+      "props": {
+        "border": "BORDER",
+        "bg": "PANEL",
+        "borderWidth": "2"
+      }
+    },
+    {
+      "visible": true,
+      "children": [
+        {
+          "visible": true,
+          "w": 74,
+          "anchor": "tl",
+          "x": 216,
+          "h": 118,
+          "y": 172,
+          "id": "playerpreview1",
+          "type": "playerpreview",
+          "props": {
+            "skin": "",
+            "zoom": "1.3",
+            "model": "",
+            "pose": "idle",
+            "yaw": "180",
+            "spin": "true"
+          }
+        }
+      ],
+      "w": 76,
+      "anchor": "tl",
+      "x": 214,
+      "h": 120,
+      "y": 170,
+      "id": "player",
+      "type": "panel",
+      "props": {
+        "border": "BORDER",
+        "bg": "PANEL",
+        "borderWidth": "2"
+      }
+    },
+    {
+      "visible": true,
+      "children": [
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 300,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot1",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:40"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 334,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot2",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:41"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 368,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot3",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:42"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 402,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot4",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:43"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 436,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot5",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:44"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 470,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot6",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:45"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 504,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot7",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:46"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 538,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot8",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:47"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 572,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot9",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:48"
+          }
+        },
+        {
+          "visible": true,
+          "w": 30,
+          "anchor": "tl",
+          "x": 606,
+          "h": 30,
+          "y": 324,
+          "id": "itemslot10",
+          "type": "itemslot",
+          "props": {
+            "count": "0",
+            "action": "",
+            "item": "",
+            "slotId": "player:49"
+          }
+        }
+      ],
+      "w": 344,
+      "anchor": "tl",
+      "x": 296,
+      "h": 38,
+      "y": 320,
+      "id": "hotbar",
       "type": "panel",
       "props": {
         "border": "BORDER",

@@ -1,8 +1,17 @@
 package net.openvoxel.client;
 
 import net.openvoxel.engine.VoxelEngine;
+import net.openvoxel.engine.Settings;
+import net.openvoxel.engine.gui.PlayerInventory;
+import net.openvoxel.engine.input.InputHandler;
+import net.openvoxel.engine.item.ItemLoader;
+import net.openvoxel.engine.item.Material;
+import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.UIManager;
+import net.openvoxel.engine.world.AbstractBlock;
 import net.openvoxel.client.net.AppearanceLoader;
+import net.openvoxel.client.net.ClientInventory;
+import net.openvoxel.engine.net.Protocol;
 import net.openvoxel.client.net.NetClient;
 import net.openvoxel.client.net.RemoteWorld;
 import net.openvoxel.server.GameServer;
@@ -33,7 +42,15 @@ public class ClientMain {
     private static SessionInfo session;
     private static GameServer integratedServer; // singleplayer only
     private static NetClient net;
+    /** Bumped on every join attempt; in-flight join workers compare it to
+     *  detect that a newer join superseded them. */
+    private static final java.util.concurrent.atomic.AtomicInteger joinGen =
+            new java.util.concurrent.atomic.AtomicInteger();
     private static int tickCounter;
+    /** Last state actually sent to the server (send-on-change gate). */
+    private static double lastSentX = Double.NEGATIVE_INFINITY, lastSentY, lastSentZ;
+    private static float lastSentYaw, lastSentPitch;
+    private static int lastSentFlags = -1;
     // Placeholder size for menu screens: Screen rebuilds on window resize,
     // so the constructor dimensions only matter until the first resize.
     private static final int DEFAULT_WINDOW_W = 1280;
@@ -45,13 +62,32 @@ public class ClientMain {
         CrashReport.install();
         CrashReport.setStateSupplier(ClientMain::describeState);
         session = SessionInfo.fromArgs(args);
+        // Client settings live next to the saves; the launch profile's
+        // render distance only seeds them on first run.
+        // Same for vsync: the --vsync launch arg seeds the first run,
+        // the settings file wins after that.
+        Settings.get().vsync = session.vsync != 0;
+        Settings.get().attach(
+                new java.io.File("./saves"), session.renderDistance);
         if (session.isLoggedIn()) {
             // Prefix only — enough to correlate with the auth server's
             // "device mismatch" log line, not enough to matter if leaked.
             System.out.println("[auth] device: " + session.deviceId.substring(0, 16) + "...");
         }
 
-        VoxelEngine engine = new VoxelEngine(session.vsync, session.renderDistance);
+        VoxelEngine engine = new VoxelEngine(Settings.get().vsync ? 1 : 0, session.renderDistance);
+        // Tell the server whenever the effective render distance changes so
+        // chunk streaming stays in sync with client-side unloading.
+        engine.setRenderDistanceListener(d -> {
+            NetClient n = net;
+            if (n != null) n.sendRenderDistance(d);
+        });
+        // Block items derive locally from the shared BlockType enum; custom
+        // items arrive from the server via ITEM_REGISTRY at join (v12).
+        ItemLoader.registerBlockItems();
+        // Server-pushed plugin assets (v14) cache on disk; Texture
+        // resolves this directory before classpath resources.
+        Texture.setAssetCacheRoot(new java.io.File("asset-cache"));
         String version = ClientMain.class.getPackage().getImplementationVersion();
         engine.setVersion(version == null ? "0.0.0-Debug" : version);
         engine.setExitToMenuHandler(ClientMain::backToMenu);
@@ -153,24 +189,51 @@ public class ClientMain {
                     "\"" + entry.address + "\" is not a valid host[:port] address."));
             return;
         }
-        String serverId = hp[0] + ":" + hp[1];
-        if (session.isLoggedIn()) {
+        final String serverId = hp[0] + ":" + hp[1];
+        final int gen = joinGen.incrementAndGet();
+        // Feedback first: the auth POST + TCP connect below run OFF the
+        // render thread and can take seconds — the click must not freeze
+        // the frame, but it also must not look like a dead button.
+        UIManager.get().closeAllGUIs();
+        UIManager.get().openGUI(new ConnectingScreen(DEFAULT_WINDOW_W, DEFAULT_WINDOW_H, entry.address));
+        if (!session.isLoggedIn()) {
+            join(hp[0], Integer.parseInt(hp[1]), serverId);
+            return;
+        }
+        // /session/join is a blocking HTTP POST (up to 15s against a dead
+        // auth server) — it used to run on the render thread and froze the
+        // game on every Join click. Off-thread; results marshal back.
+        Thread t = new Thread(() -> {
             String err = registerJoinIntent(serverId);
+            if (gen != joinGen.get()) return; // superseded by a newer join/leave
             if (err != null) {
                 System.out.println("[multiplayer] /session/join failed: " + err);
-                backToMenuWithError("Cannot join multiplayer", err);
+                ClientMain.runOnMainThread(() ->
+                        backToMenuWithError("Cannot join multiplayer", err));
                 return;
             }
-        }
-        join(hp[0], Integer.parseInt(hp[1]), serverId);
+            ClientMain.runOnMainThread(() ->
+                    join(hp[0], Integer.parseInt(hp[1]), serverId));
+        }, "net-join");
+        t.setDaemon(true);
+        t.start();
     }
 
     private static void join(String host, int port, String serverId) {
         pendingLeave.set(null);
+        // Feedback while the (off-thread, below) connect runs; replaced by
+        // world entry on success or the error screen on failure.
+        UIManager.get().closeAllGUIs();
+        UIManager.get().openGUI(new ConnectingScreen(DEFAULT_WINDOW_W, DEFAULT_WINDOW_H,
+                host + ":" + port));
         RemoteWorld world = new RemoteWorld();
         net = new NetClient(world, new NetClient.Listener() {
             @Override
             public void onWelcome(double x, double y, double z, float health) {
+                // connect() runs on the net-connect worker; engine/UI state
+                // is render-thread-only — marshal the world entry back.
+                ClientMain.runOnMainThread(() -> {
+                if (net == null) return; // disconnected while connecting
                 VoxelEngine engine = VoxelEngine.getEngine();
                 UIManager.get().closeAllGUIs();
                 engine.enterWorld(world);
@@ -227,6 +290,41 @@ public class ClientMain {
                 engine.setInteractHook(() -> {
                     if (conn != null && conn.isRunning()) conn.sendSwing();
                 });
+                // Creative palette: the server grants the main hand (v11).
+                // Client-side gate mirrors the server's: survival players
+                // can't even ask (the server would refuse anyway).
+                PlayerInventory.selectionHook = type -> {
+                    if (engine.getLocalPlayer().gameMode != Protocol.MODE_CREATIVE) return;
+                    if (conn != null && conn.isRunning()) conn.sendCreativeSetHeld(type.getId());
+                };
+                // Key presses relay to the server for plugin keybinds (v13).
+                InputHandler.keyPressHook = key -> {
+                    if (conn != null && conn.isRunning()) conn.sendKeyPress(key.code());
+                };
+                // Mouse wheel selects hotbar slots: pointer semantics, the
+                // main hand simply points at the selected slot. Predicted
+                // locally for instant HUD feedback, confirmed by the
+                // selection byte riding every INVENTORY_SYNC.
+                InputHandler.hotbarScrollHook = step -> {
+                    net.openvoxel.engine.entity.PlayerEntity p = engine.getLocalPlayer();
+                    if (p == null) return;
+                    int sel = Math.floorMod(p.hotbarSelection() + step, 10);
+                    p.setHotbarSelection(sel);
+                    java.util.function.Consumer<net.openvoxel.engine.item.ItemStack> vis =
+                            ClientInventory.mainHandVisualHook;
+                    if (vis != null) vis.accept(p.mainHand());
+                    if (conn != null && conn.isRunning())
+                    conn.sendSlotClick(0, 40 + sel, Protocol.CLICK_HOTBAR);
+                };
+                // First-person block-in-hand follows the authoritative hand:
+                // a server-confirmed block item shows in the view; anything
+                // else (empty hand, plain items) leaves the palette's pick.
+                ClientInventory.mainHandVisualHook = stack -> {
+                    if (stack != null && stack.material() != null
+                            && stack.material().block() != null) {
+                        engine.getCamera().setBlockInHand(new AbstractBlock(stack.material().block()));
+                    }
+                };
                 // Phase 6: right-clicking a container block will also send
                 // OPEN_CONTAINER (NetClient.sendOpenContainer) once the
                 // container UI exists. The client tracks no block entities,
@@ -257,13 +355,29 @@ public class ClientMain {
                     // Apply queued chunk/block data from the net reader on
                     // THIS thread — world mutation stays render-thread-only.
                     conn.applyPendingEdits();
+                    // Bandwidth: send only on change (move/look/pose) plus a
+                    // 0.8s heartbeat. The server relays what it receives, so
+                    // an idle player costs ~one 22-byte frame per second
+                    // instead of 42 bytes x 20Hz.
                     Vector3d pos = engine.getCamera().getPosition();
-                    conn.sendPlayerPos(pos.x, pos.y, pos.z,
-                            -engine.getCamera().getYaw(), engine.getCamera().getPitch(),
-                            engine.getLocalPlayer().health, engine.getPoseFlags());
+                    float yaw = -engine.getCamera().getYaw();
+                    float pitch = engine.getCamera().getPitch();
+                    int flags = engine.getPoseFlags();
+                    boolean changed = Math.abs(pos.x - lastSentX) > 0.01
+                            || Math.abs(pos.y - lastSentY) > 0.01
+                            || Math.abs(pos.z - lastSentZ) > 0.01
+                            || Math.abs(yaw - lastSentYaw) > 0.5f
+                            || Math.abs(pitch - lastSentPitch) > 0.5f
+                            || flags != lastSentFlags;
+                    if (changed || (tickCounter & 15) == 0) {
+                        conn.sendPlayerPos(pos.x, pos.y, pos.z, yaw, pitch, flags);
+                        lastSentX = pos.x; lastSentY = pos.y; lastSentZ = pos.z;
+                        lastSentYaw = yaw; lastSentPitch = pitch; lastSentFlags = flags;
+                    }
                 });
 
                 System.out.println("[net] joined " + host + ":" + port);
+                });
             }
             @Override
             public void onKicked(String reason) {
@@ -323,24 +437,41 @@ public class ClientMain {
         // Installed before connect() so no early INVENTORY_SYNC is missed;
         // the listener fires on the render thread (runOnMainThread).
         InventoryBinder.install(net);
-        try {
-            net.connect(host, port, session, serverId);
-        } catch (IOException e) {
-            System.out.println("[net] connect failed: " + e.getMessage());
-            InventoryBinder.uninstall();
-            net = null;
-            UIManager.get().closeAllGUIs();
-            UIManager.get().openGUI(new ErrorScreen(DEFAULT_WINDOW_W, DEFAULT_WINDOW_H, "Couldn't connect", e.getMessage()));
-        }
+        // Connect OFF the render thread: DNS + TCP + handshake can take
+        // seconds (dead server, filtered host) and used to freeze the frame
+        // on a Join click. onWelcome marshals back (see the listener above).
+        final NetClient client = net;
+        Thread connector = new Thread(() -> {
+            try {
+                client.connect(host, port, session, serverId);
+            } catch (IOException e) {
+                ClientMain.runOnMainThread(() -> {
+                    System.out.println("[net] connect failed: " + e.getMessage());
+                    if (net != client) return; // superseded by a newer join/leave
+                    InventoryBinder.uninstall();
+                    net = null;
+                    UIManager.get().closeAllGUIs();
+                    UIManager.get().openGUI(new ErrorScreen(DEFAULT_WINDOW_W, DEFAULT_WINDOW_H,
+                            "Couldn't connect", e.getMessage()));
+                });
+            }
+        }, "net-connect");
+        connector.setDaemon(true);
+        connector.start();
     }
 
     /** Back to the menu; drops the connection (and integrated server, if any). */
     public static void disconnect() {
+        joinGen.incrementAndGet(); // invalidate any in-flight join worker
         // Null BEFORE closing so the reader thread's onDisconnected sees this
         // as user-initiated and doesn't queue a "Connection lost".
         NetClient c = net;
         net = null;
         InventoryBinder.uninstall(); // phase 6: drop the dead session binding
+        // v12: the server-pushed item set belongs to THIS session — drop it
+        // so the next join starts from the local baseline (no cross-server
+        // id collisions). No-op in singleplayer (integrated = baseline).
+        Material.clearSyncedRegistry();
         if (c != null) c.disconnect();
         // Remote player GL resources die with the world.
         if (c != null) { c.getRemotePlayers().clear(); c.getFallingBlocks().clear(); c.getItemDrops().clear(); }
