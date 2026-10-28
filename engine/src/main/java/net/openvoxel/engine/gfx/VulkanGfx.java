@@ -1410,6 +1410,29 @@ public final class VulkanGfx implements Gfx {
         if (unit >= 0 && unit < boundTexture.length) boundTexture[unit] = handle;
     }
 
+    // ---- 2D texture arrays: GL-only for now (block batching). The Vulkan
+    // path falls back to per-texture batches if this ever throws at draw
+    // time; implementing layered VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+    // arrays is future work. ----
+
+    @Override
+    public long createTextureArray(int layers, int width, int height) {
+        throw new UnsupportedOperationException(
+                "texture arrays not yet implemented in the Vulkan backend");
+    }
+
+    @Override
+    public void uploadTextureArrayLayer(long handle, int layer, java.nio.ByteBuffer rgbaPixels, int width, int height) {
+        throw new UnsupportedOperationException(
+                "texture arrays not yet implemented in the Vulkan backend");
+    }
+
+    @Override
+    public void bindTextureArray(long handle, int unit) {
+        throw new UnsupportedOperationException(
+                "texture arrays not yet implemented in the Vulkan backend");
+    }
+
     @Override
     public void deleteTexture(long handle) {
         VkTexture t = textures.remove(handle);

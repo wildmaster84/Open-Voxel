@@ -13,10 +13,11 @@ import net.openvoxel.engine.gfx.GfxProgram;
  * shader uniform, so meshes never need rebuilding for lighting changes.
  */
 public class ChunkMesh {
-    private static final int STRIDE = 8 * Float.BYTES;
-    /** pos(3) uv(2) ao(1) skylight(1) blocklight(1) — matches the layout
-     *  the mesher emits and the shader reads. */
-    private static final int[] LAYOUT = {3, 2, 1, 1, 1};
+    private static final int STRIDE = 9 * Float.BYTES;
+    /** pos(3) uv(2) layer(1) ao(1) skylight(1) blocklight(1) — matches the
+     *  layout the mesher emits and the shader reads. The layer indexes the
+     *  shared block texture array (GL_TEXTURE_2D_ARRAY). */
+    private static final int[] LAYOUT = {3, 2, 1, 1, 1, 1};
 
     private static final class Batch {
         final Texture texture;
@@ -61,10 +62,11 @@ public class ChunkMesh {
     // Thread-local keeps the persistent-buffer driver workaround (see
     // comment above) while making cross-thread use safe.
     private static final ThreadLocal<java.nio.FloatBuffer> staging =
-            // 1 MB: big enough for any realistic chunk batch, so the buffer
-            // never grows (a mid-generation realloc = a direct-memory malloc
-            // on the render thread, which can block on GC).
-            ThreadLocal.withInitial(() -> org.lwjgl.BufferUtils.createFloatBuffer(1 << 18));
+            // 4 MB: texture-array merging made chunk batches big (one batch
+            // per chunk instead of one per texture), so the old 1 MB initial
+            // size forced a mid-drain direct-memory malloc on the render
+            // thread. 4 MB covers realistic merged chunks without growing.
+            ThreadLocal.withInitial(() -> org.lwjgl.BufferUtils.createFloatBuffer(1 << 20));
 
     /** Grows the shared staging buffer to fit n floats (contents lost). */
     private static java.nio.FloatBuffer stagingFit(int n) {
@@ -85,7 +87,6 @@ public class ChunkMesh {
             // New GL program: its uniform state is fresh — the frame-offset
             // memo below must not skip the first set.
             lastFrameOffset = Float.NaN;
-            lastFrameScale = Float.NaN;
         }
         this.program = program;
     }
@@ -101,21 +102,33 @@ public class ChunkMesh {
     private void add(List<Batch> batches, Texture texture, float[] vertices) {
         if (vertices == null || vertices.length == 0) return;
         int floatCount = vertices.length;
-        GfxMesh mesh = Gfx.get().createMesh(LAYOUT, true);
+        // Chunk batches are write-once: a remesh builds a whole new ChunkMesh,
+        // this buffer is never re-uploaded. STATIC_DRAW lets the driver pick
+        // device-local memory; DYNAMIC_DRAW forced big merged batches through
+        // a slow allocation path (~1ms+ per upload on Intel GL).
+        GfxMesh mesh = Gfx.get().createMesh(LAYOUT, false);
         var buf = stagingFit(floatCount);
         buf.clear();
         buf.put(vertices, 0, floatCount).flip();
         Gfx.get().uploadMeshData(mesh, buf, floatCount);
-        batches.add(new Batch(texture, mesh, floatCount / 8));
+        batches.add(new Batch(texture, mesh, floatCount / 9));
     }
 
     private void bindForDraw(Texture tex) {
-        tex.bind(); // unit 0
-        if (tex instanceof AnimatedTexture) {
-            AnimatedTexture animTex = (AnimatedTexture) tex;
-            setFrameUniforms(animTex.getFrameOffset(), animTex.getFrameScale());
+        if (tex == BlockTextureArray.ARRAY) {
+            // Merged static batch: every 16x16 face texture is a layer in
+            // the shared array; the per-vertex layer picks the tile.
+            BlockTextureArray.ARRAY.bind();
+            setFrameUniforms(0f);
+        } else if (tex instanceof AnimatedTexture) {
+            // Animated batch (liquids): its own native-size array, one layer
+            // per frame; the current frame is the offset uniform.
+            ((AnimatedTexture) tex).bindArray();
+            setFrameUniforms(((AnimatedTexture) tex).getFrameOffset());
         } else {
-            setFrameUniforms(0f, 1f);
+            // Unlayered fallback (shouldn't happen for block faces).
+            tex.bind(); // unit 0
+            setFrameUniforms(0f);
         }
     }
 
@@ -123,18 +136,15 @@ public class ChunkMesh {
     // (thousands of redundant glUniform calls); most batches are static
     // (0/1) so the memo skips nearly all of them.
     private static float lastFrameOffset = Float.NaN;
-    private static float lastFrameScale = Float.NaN;
 
-    private void setFrameUniforms(float off, float scl) {
-        if (off == lastFrameOffset && scl == lastFrameScale) {
+    private void setFrameUniforms(float off) {
+        if (off == lastFrameOffset) {
             RenderStats.uniSkipped++;
             return;
         }
         Gfx.get().uniform1f(program, "uFrameOffset", off);
-        Gfx.get().uniform1f(program, "uFrameScale", scl);
         RenderStats.uniIssued++;
         lastFrameOffset = off;
-        lastFrameScale = scl;
     }
 
     public void drawOpaque() {

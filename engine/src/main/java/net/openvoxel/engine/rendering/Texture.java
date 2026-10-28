@@ -28,11 +28,11 @@ public class Texture {
     protected final String filepath;
 
     /** Decoded RGBA pixels, held until first upload. Null after upload. */
-    private ByteBuffer pendingPixels;
+    protected ByteBuffer pendingPixels;
     /** Byte offset into pendingPixels where the kept region starts (texture
      *  size cap). The stbi buffer itself stays at position 0 so it can
      *  always be freed by its true base address. */
-    private int pendingPixelOffset;
+    protected int pendingPixelOffset;
 
     /** Set -Dopenvoxel.headless=true to skip GL/image loading (tests/tools). */
     private static final boolean HEADLESS = Boolean.getBoolean("openvoxel.headless");
@@ -44,13 +44,101 @@ public class Texture {
      *  rely on the caller having bound first). */
     public static volatile long lastBound;
 
+    // ---- texture-array layer support (chunk-shader batching) ----
+    /** Base layer in the shared block texture array; -1 = not layered. */
+    private int arrayLayer = -1;
+    /** Number of layers this texture occupies (1 for static, frame count
+     *  for animated strips — one layer per frame). */
+    private int arrayLayerCount = 1;
+    /** True when decoded pixels haven't been pushed into the array yet
+     *  (first use, or after reload()). Render thread clears it. */
+    protected boolean arrayLayerDirty;
+
     public static void setAssetCacheRoot(java.io.File dir) { assetCacheRoot = dir; }
     public static java.io.File assetCacheRoot() { return assetCacheRoot; }
+
+    /**
+     * Assigns this texture contiguous layers in the shared block texture
+     * array. Static tiles take 1 layer; animated strips take one layer per
+     * frame (the chunk shader picks the frame by adding uFrameOffset to the
+     * vertex layer). Must be called before the texture is used on chunk
+     * faces. Any thread (only allocates an index).
+     */
+    public void initArrayLayers(int layerCount) {
+        if (arrayLayer >= 0) return; // already assigned
+        this.arrayLayerCount = Math.max(1, layerCount);
+        this.arrayLayer = BlockTextureArray.allocateLayers(this, this.arrayLayerCount);
+        this.arrayLayerDirty = true;
+    }
+
+    public boolean hasArrayLayer() { return arrayLayer >= 0; }
+
+    /** Base layer index for chunk-face vertices (the frame offset is added
+     *  in the shader for animated textures). */
+    public int arrayLayerIndex() { return arrayLayer; }
+
+    /**
+     * Batch key for the mesher: all static layered textures merge into one
+     * draw per chunk via the shared sentinel. Animated layered textures key
+     * to themselves — their per-frame layer offset is a per-batch uniform.
+     */
+    public Texture batchKey() {
+        if (arrayLayer < 0 || this instanceof AnimatedTexture) return this;
+        return BlockTextureArray.ARRAY;
+    }
+
+    /**
+     * Pushes decoded pixels into the shared array. Render thread only.
+     * Pixels are already GL bottom-up (stbi flip-on-load), so a static tile
+     * uploads verbatim and an animated frame f is rows [f*16, f*16+16) of
+     * the flipped strip — byte-identical to what the old V-scroll sampled.
+     */
+    void uploadArrayLayers() {
+        if (arrayLayer < 0 || !arrayLayerDirty) return;
+        if (pendingPixels == null) redecodeForArray(); // consumed by a 2D bind first
+        if (pendingPixels == null) return;
+        long array = BlockTextureArray.handle();
+        if (array == 0) return;
+        int tileBytes = BlockTextureArray.TILE * BlockTextureArray.TILE * 4;
+        if (width == BlockTextureArray.TILE && height == BlockTextureArray.TILE) {
+            // Static tile: whole buffer, one layer.
+            ByteBuffer view = pendingPixels;
+            if (pendingPixelOffset > 0) {
+                view = pendingPixels.duplicate();
+                view.position(pendingPixelOffset);
+            }
+            net.openvoxel.engine.gfx.Gfx.get().uploadTextureArrayLayer(
+                    array, arrayLayer, view, width, height);
+        } else {
+            // Only 16x16 tiles fit the shared array; anything else must not
+            // be registered here (AnimatedTexture keeps its own native-size
+            // array — see AnimatedTexture.uploadArrayLayers).
+            System.err.println("[texture] non-16x16 texture in the shared block"
+                    + " array cannot upload: " + filepath + " " + width + "x" + height);
+        }
+        arrayLayerDirty = false;
+    }
+
+    /** Re-decodes pixels from disk for array (re)upload after they were
+     *  consumed by a 2D upload or freed. Frees any stale buffer first. */
+    protected void redecodeForArray() {
+        if (pendingPixels != null) {
+            STBImage.stbi_image_free(pendingPixels);
+            pendingPixels = null;
+        }
+        pendingPixelOffset = 0;
+        decode();
+    }
 
     public Texture(String filepath) {
         this.filepath = filepath;
         if (HEADLESS) { id = 0; width = 16; height = 16; return; }
         decode();
+    }
+
+    /** Sentinel/batch-key constructor: no path, no decode. */
+    protected Texture() {
+        this.filepath = "<array>";
     }
 
     /** Texture from raw PNG bytes (downloaded skins). */
@@ -79,13 +167,23 @@ public class Texture {
                     // obviously-not-animated sizes static.
                     if (iw > 0 && ih > iw && ih % iw == 0) {
                         if (ih / iw <= 32) {
-                            return new AnimatedTexture(filepath, 0.2f);
+                            AnimatedTexture t = new AnimatedTexture(filepath, 0.2f);
+                            t.initArrayLayers(t.frameCount()); // chunk batching
+                            return t;
                         }
                     }
                 }
             }
         }
-        return new Texture(filepath);
+        Texture t = new Texture(filepath);
+        if (t.getWidth() == BlockTextureArray.TILE && t.getHeight() == BlockTextureArray.TILE) {
+            t.initArrayLayers(1); // chunk batching
+        } else {
+            System.err.println("[texture] non-16x16 texture cannot join the"
+                    + " texture array (renders wrong on chunk faces): " + filepath
+                    + " " + t.getWidth() + "x" + t.getHeight());
+        }
+        return t;
     }
 
     /** Decodes pixels without touching GL. Safe on any thread. */
@@ -193,6 +291,7 @@ public class Texture {
             STBImage.stbi_image_free(pendingPixels); // stale pre-cleanup pixels
             pendingPixels = null;
         }
+        arrayLayerDirty = true; // re-decoded pixels must re-enter the array
         decode(); // upload happens on next bind()
         // Actual upload happens on next bind().
     }

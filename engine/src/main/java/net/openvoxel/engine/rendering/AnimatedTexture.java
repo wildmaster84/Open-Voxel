@@ -17,6 +17,12 @@ public class AnimatedTexture extends Texture {
 	private int currentFrame = 0;
 	private int step = 0;
 
+	// ---- own texture array (native frame size — NOT the shared 16x16
+	// block array: liquid strips are 512px+ per frame). One layer per
+	// animation frame; created lazily on the render thread. ----
+	private long arrayHandle;
+	private boolean arrayRegistered;
+
 	public AnimatedTexture(String filepath, float frameDurationSeconds) {
 		this(filepath, frameDurationSeconds, null);
 	}
@@ -105,25 +111,89 @@ public class AnimatedTexture extends Texture {
 	}
 
 	public float getFrameOffset() {
-		int totalHeight = this.height;
-		int framePixels = this.width;
-		if (totalHeight <= 0 || framePixels <= 0)
-			return 0f;
-		float frameHeightFraction = (float) framePixels / (float) totalHeight;
-		float texel = 1.0f / (float) totalHeight;
-		float pad = 0.5f * texel;
-		return currentFrame * frameHeightFraction + pad;
+		// Layer mode: the offset IS the frame index — the chunk shader adds
+		// it to the per-vertex base layer. (The old V-scroll math is gone:
+		// each frame is its own 16x16 layer, so no strip fractions, no
+		// half-texel padding.)
+		return currentFrame;
 	}
 
 	public float getFrameScale() {
-		int totalHeight = this.height;
-		int framePixels = this.width;
-		if (totalHeight <= 0 || framePixels <= 0)
-			return 1f;
-		float frameHeightFraction = (float) framePixels / (float) totalHeight;
-		float texel = 1.0f / (float) totalHeight;
-		float pad = 0.5f * texel;
-		return frameHeightFraction - 2.0f * pad;
+		return 1f; // unused in layer mode; kept for API compatibility
+	}
+
+	/** Number of animation frames (= layers this texture occupies). */
+	public int frameCount() { return frames; }
+
+	@Override
+	public void initArrayLayers(int layerCount) {
+		// Animated strips can't share the 16x16 block array — each gets its
+		// own GL_TEXTURE_2D_ARRAY sized to its frames (see uploadArrayLayers).
+		if (arrayRegistered) return;
+		arrayRegistered = true;
+		arrayLayerDirty = true; // ensureReady() creates + uploads on first frame
+		BlockTextureArray.registerAnimated(this);
+	}
+
+	@Override
+	public boolean hasArrayLayer() { return arrayRegistered; }
+
+	/** Own array: faces always start at layer 0; the frame is the uniform. */
+	@Override
+	public int arrayLayerIndex() { return arrayRegistered ? 0 : -1; }
+
+	/** Binds this texture's private array for the chunk shader (unit 0). */
+	public void bindArray() {
+		// Not yet uploaded (first frame race / failed creation): bind the
+		// shared array rather than handle 0 — sampling an incomplete texture
+		// can push drivers onto a slow per-draw path.
+		long h = arrayHandle != 0 ? arrayHandle : BlockTextureArray.handle();
+		net.openvoxel.engine.gfx.Gfx.get().bindTextureArray(h, 0);
+	}
+
+	@Override
+	void uploadArrayLayers() {
+		if (!arrayRegistered || !arrayLayerDirty) return;
+		if (pendingPixels == null) redecodeForArray(); // consumed by a 2D bind
+		if (pendingPixels == null) return;
+		// Frame stride is WIDTH rows — this is exactly the region the old
+		// V-scroll sampled per frame (f*frac .. (f+1)*frac of the strip).
+		// For square strips height/frames == width; for odd-width strips
+		// (water_flow 1021px) it differs — width is the correct one.
+		int frameH = frames > 1 ? width : height;
+		long t0 = System.nanoTime();
+		if (arrayHandle == 0) {
+			arrayHandle = net.openvoxel.engine.gfx.Gfx.get()
+					.createTextureArray(frames, width, frameH);
+		}
+		int frameBytes = width * frameH * 4;
+		for (int f = 0; f < frames; f++) {
+			java.nio.ByteBuffer view = pendingPixels.duplicate();
+			view.position(pendingPixelOffset + f * frameBytes);
+			view.limit(view.position() + frameBytes);
+			net.openvoxel.engine.gfx.Gfx.get().uploadTextureArrayLayer(
+					arrayHandle, f, view, width, frameH);
+		}
+		arrayLayerDirty = false;
+		RenderStats.log("ARRAY-UPLOADED " + filepath + " layers=" + frames
+				+ " " + width + "x" + frameH + " tookMs="
+				+ String.format("%.1f", (System.nanoTime() - t0) / 1e6));
+		// Strip pixels are tens of MB (512x16384 etc.) — the array now owns
+		// the content, so free the decoded buffer. A later 2D bind()
+		// re-decodes on demand (see below).
+		STBImage.stbi_image_free(pendingPixels);
+		pendingPixels = null;
+		pendingPixelOffset = 0;
+	}
+
+	@Override
+	public void bind() {
+		// uploadArrayLayers frees the decoded strip; a 2D consumer (items,
+		// UI) re-decodes on demand. Runs at most once per texture.
+		if (id == 0 && pendingPixels == null) {
+			try { redecodeForArray(); } catch (Throwable ignored) {}
+		}
+		super.bind();
 	}
 
 }
