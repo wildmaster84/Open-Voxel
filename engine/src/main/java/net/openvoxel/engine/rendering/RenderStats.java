@@ -25,6 +25,8 @@ public final class RenderStats {
     public static final float[] ms = new float[SEC.length];
     /** Smoothed (EMA 0.15) section times for the steady-state line. */
     public static final float[] emaMs = new float[SEC.length];
+    /** EMA of total render() time — the steady-state log line's headline. */
+    public static float emaTotalMs;
     /** Last frame's total render() time (ms). */
     public static float totalMs;
     /** GC pause time during the last frame (ms). */
@@ -94,6 +96,7 @@ public final class RenderStats {
             emaMs[i] += (ms[i] - emaMs[i]) * 0.15f;
             total += ms[i];
         }
+        emaTotalMs += (total - emaTotalMs) * 0.15f;
         totalMs = total;
 
         worstAge++;
@@ -115,11 +118,13 @@ public final class RenderStats {
             worstCapturedNs = System.nanoTime();
         }
         if (total > thresholdMs) dumpSlowFrame(total); // rate-limited file log
+        dumpSteady(); // one line every 5s regardless of frame speed
     }
 
     // ---- slow-frame / event logging to a file the developer can read ----
     private static java.io.PrintWriter logWriter;
     private static long lastFrameDumpNs;
+    private static long lastSteadyNs;
 
     /** Appends one timestamped line to %APPDATA%\OpenVoxel\render-profile.log
      *  (best-effort; IO failures disable logging silently). */
@@ -160,6 +165,24 @@ public final class RenderStats {
           .append(" chunks=").append(chunksDrawn).append('/').append(chunksTested)
           .append(" gen=").append(genQueue).append('/').append(genInvalidated).append('/').append(genBuilt)
           .append(" drainUp=").append(drainUploads).append('/').append(String.format("%.2f", drainUpMs));
+        log(sb.toString());
+    }
+
+    /** One line every 5 seconds with the EMA breakdown — shows where the
+     *  steady-state frame time sits even when nothing crosses the slow
+     *  threshold (e.g. one backend running 0.25ms/frame slower than another). */
+    private static void dumpSteady() {
+        long now = System.nanoTime();
+        if (now - lastSteadyNs < 5_000_000_000L) return;
+        lastSteadyNs = now;
+        StringBuilder sb = new StringBuilder(128);
+        sb.append("STEADY rend=").append(String.format("%.2f", emaTotalMs));
+        for (int i = 0; i < SEC.length; i++) {
+            if (emaMs[i] >= 0.02f) sb.append(' ').append(SEC[i])
+                    .append('=').append(String.format("%.2f", emaMs[i]));
+        }
+        sb.append(" draws=").append(drawCalls).append(" trans=").append(transDraws)
+          .append(" chunks=").append(chunksDrawn).append('/').append(chunksTested);
         log(sb.toString());
     }
 
