@@ -69,7 +69,15 @@ public class Renderer {
     });
     private final ChunkMesher mesher;
 
-    private static final int MAX_UPLOADS_PER_FRAME = 4;
+    private static final int MAX_UPLOADS_PER_FRAME = 6;
+    /** CPU ms the drain may spend uploading meshes per frame. The count cap
+     *  alone let 4 big merged-batch uploads (~1.4ms each) eat 6-8ms EVERY
+     *  frame with vsync on: generation outpaces 60fps rendering, so the
+     *  queue always has work and each frame pays the full cap — rend hit
+     *  ~11ms and most of the 16.6ms vblank budget was gone before tick/ui
+     *  ran. The budget defers the rest to the next frame; at uncapped fps
+     *  the loop rarely reaches it, so behavior there is unchanged. */
+    private static final float DRAIN_BUDGET_MS = 6.0f;
     private static final int MAX_BUILDS_PER_FRAME = 2;
 
     private final OutlineRenderer outline = new OutlineRenderer();
@@ -299,6 +307,12 @@ public class Renderer {
         int invalidated = 0;
         int uploads = 0;
         while (uploads < MAX_UPLOADS_PER_FRAME) {
+            // Always process at least one mesh so the queue can never stall;
+            // after that, stop when the frame's upload budget is spent.
+            if (uploads > 0
+                    && (System.nanoTime() - tDrain0) / 1_000_000f >= DRAIN_BUDGET_MS) {
+                break;
+            }
             // Player edits first — never wait behind generation meshes.
             PendingMesh pm = pendingEditUpdates.poll();
             if (pm == null) pm = pendingUpdates.poll();
