@@ -398,13 +398,19 @@ public final class OpenGLGfx implements Gfx {
 
     @Override
     public GfxMesh createMesh(int[] attribSizes, boolean dynamic) {
-        long key = meshPoolKey(attribSizes, dynamic);
+        return createMesh(Gfx.VertexLayout.floats(attribSizes), dynamic);
+    }
+
+    @Override
+    public GfxMesh createMesh(Gfx.VertexLayout layout, boolean dynamic) {
+        int[] encoded = layout.encoded;
+        long key = meshPoolKey(encoded, dynamic);
         java.util.ArrayDeque<OpenGLMesh> pool = meshPool.get(key);
         OpenGLMesh recycled = (pool == null) ? null : pool.poll();
         if (recycled != null) {
             // Exact-layout guard: the pool key is a hash, so verify before
             // trusting a recycled VAO's attrib pointers.
-            if (java.util.Arrays.equals(recycled.attribSizes, attribSizes)
+            if (java.util.Arrays.equals(recycled.layout.encoded, encoded)
                     && (dynamic ? recycled.usage == GL15.GL_DYNAMIC_DRAW
                                  : recycled.usage == GL15.GL_STATIC_DRAW)) {
                 return recycled;
@@ -428,15 +434,7 @@ public final class OpenGLGfx implements Gfx {
             // Dynamic meshes upload via glBufferData into the same VBO every
             // frame and are never re-pointed — they need creation arming.
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, vbo);
-            int stride = 0;
-            for (int size : attribSizes) stride += size;
-            stride *= Float.BYTES;
-            long offset = 0;
-            for (int i = 0; i < attribSizes.length; i++) {
-                GL30.glVertexAttribPointer(i, attribSizes[i], GL11.GL_FLOAT, false, stride, offset);
-                GL30.glEnableVertexAttribArray(i);
-                offset += attribSizes[i] * (long) Float.BYTES;
-            }
+            pointAttribs(vao, vbo, layout, 0);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
         }
         // Static meshes are NOT armed here: every static upload path
@@ -456,18 +454,15 @@ public final class OpenGLGfx implements Gfx {
             bindVao(0);
         }
         bindVao(0);
-        int strideFloats = 0;
-        for (int size : attribSizes) strideFloats += size;
         OpenGLMesh m = new OpenGLMesh(vao, vbo,
-                dynamic ? GL15.GL_DYNAMIC_DRAW : GL15.GL_STATIC_DRAW, strideFloats);
-        m.attribSizes = attribSizes;
+                dynamic ? GL15.GL_DYNAMIC_DRAW : GL15.GL_STATIC_DRAW, layout);
         return m;
     }
 
     @Override
     public void uploadMeshData(GfxMesh mesh, java.nio.FloatBuffer data, int floatCount) {
         OpenGLMesh m = (OpenGLMesh) mesh;
-        m.count = floatCount / m.strideFloats;
+        m.count = floatCount * Float.BYTES / m.strideBytes;
         if (m.dynamic) {
             bindVao(m.vao);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
@@ -525,7 +520,7 @@ public final class OpenGLGfx implements Gfx {
         m.regionOffset = reg[0];
         m.regionClass = (int) reg[1];
         long tB = System.nanoTime();
-        pointAttribs(m.vao, persistVbo, m.attribSizes, reg[0]);
+        pointAttribs(m.vao, persistVbo, m.layout, reg[0]);
         float bMs = (System.nanoTime() - tB) / 1_000_000f;
         net.openvoxel.engine.rendering.RenderStats.drainAttribMs += bMs;
         if (bMs > net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs)
@@ -565,7 +560,7 @@ public final class OpenGLGfx implements Gfx {
         // whatever chunk now owns that region — "wrong chunk" geometry and
         // giant screen-filling triangles when standing inside it.
         long tA = System.nanoTime();
-        pointAttribs(m.vao, m.vbo, m.attribSizes, 0);
+        pointAttribs(m.vao, m.vbo, m.layout, 0);
         float aMs = (System.nanoTime() - tA) / 1_000_000f;
         net.openvoxel.engine.rendering.RenderStats.drainAttribMs += aMs;
         if (aMs > net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs)
@@ -591,6 +586,96 @@ public final class OpenGLGfx implements Gfx {
         net.openvoxel.engine.rendering.RenderStats.drainSubMs += ms;
         if (ms > net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs)
             net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs = ms;
+    }
+
+    /** Packed-layout upload: byte-identical flow to the FloatBuffer path
+     *  (dynamic → glBufferData; static → persistent store SubData, legacy
+     *  spill on full/oversize), but for ByteBuffer vertex data. */
+    @Override
+    public void uploadMeshData(GfxMesh mesh, java.nio.ByteBuffer data, int byteCount) {
+        OpenGLMesh m = (OpenGLMesh) mesh;
+        m.count = byteCount / m.strideBytes;
+        if (m.dynamic) {
+            bindVao(m.vao);
+            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
+            GL30.glBufferData(GL30.GL_ARRAY_BUFFER, data, m.usage);
+            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
+            bindVao(0);
+            return;
+        }
+        if (byteCount == 0) return;
+        long bytes = byteCount;
+        if (m.legacy || persistVbo == 0) {
+            legacyUploadBytes(m, data);
+            return;
+        }
+        int c = regionClassFor(bytes);
+        if (bytes > (1L << c)) {
+            m.legacy = true;
+            legacyUploadBytes(m, data);
+            return;
+        }
+        long[] reg = allocRegion(c);
+        if (reg == null) {
+            if (System.nanoTime() - lastSpillLogNanos > 1_000_000_000L) {
+                lastSpillLogNanos = System.nanoTime();
+                net.openvoxel.engine.rendering.RenderStats.log("PERSIST-SPILL cls=" + c
+                        + " bytes=" + bytes);
+            }
+            if (m.regionClass >= 0) {
+                freeRegion(m.regionOffset, m.regionClass);
+                m.regionOffset = 0;
+                m.regionClass = -1;
+            }
+            legacyUploadBytes(m, data);
+            return;
+        }
+        if (m.regionClass >= 0) freeRegion(m.regionOffset, m.regionClass);
+        m.regionOffset = reg[0];
+        m.regionClass = (int) reg[1];
+        pointAttribs(m.vao, persistVbo, m.layout, reg[0]);
+        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, persistVbo);
+        GL30.glBufferSubData(GL30.GL_ARRAY_BUFFER, m.regionOffset, data);
+        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
+    }
+
+    private void legacyUploadBytes(OpenGLMesh m, java.nio.ByteBuffer data) {
+        if (m.vbo == 0) m.vbo = GL30.glGenBuffers();
+        // ALWAYS re-point (see legacyUpload): a recycled mesh may arrive
+        // with its VAO aimed at a freed persistent-store region.
+        pointAttribs(m.vao, m.vbo, m.layout, 0);
+        long t = System.nanoTime();
+        bindVao(m.vao);
+        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
+        long bytes = data.remaining();
+        if (bytes <= m.vboBytes) {
+            GL30.glBufferSubData(GL30.GL_ARRAY_BUFFER, 0, data);
+        } else {
+            long cap = Math.max(bytes + (bytes >> 2), 1L << 20);
+            GL30.glBufferData(GL30.GL_ARRAY_BUFFER, cap, m.usage);
+            GL30.glBufferSubData(GL30.GL_ARRAY_BUFFER, 0, data);
+            m.vboBytes = cap;
+        }
+        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
+        bindVao(0);
+        float ms = (System.nanoTime() - t) / 1_000_000f;
+        net.openvoxel.engine.rendering.RenderStats.drainSubMs += ms;
+        if (ms > net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs)
+            net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs = ms;
+    }
+
+    /** Element buffer for indexed chunk meshes. The EBO binding is VAO
+     *  state, so the bind happens with the mesh's VAO current — unbinding
+     *  the EBO while a VAO is bound would clear the VAO's binding. */
+    @Override
+    public void uploadIndexData(GfxMesh mesh, java.nio.ByteBuffer indices, int indexCount) {
+        OpenGLMesh m = (OpenGLMesh) mesh;
+        bindVao(m.vao);
+        if (m.ebo == 0) m.ebo = GL30.glGenBuffers();
+        GL30.glBindBuffer(GL30.GL_ELEMENT_ARRAY_BUFFER, m.ebo);
+        GL30.glBufferData(GL30.GL_ELEMENT_ARRAY_BUFFER, indices, GL15.GL_STATIC_DRAW);
+        bindVao(0); // leaves the VAO's EBO binding intact
+        m.indexCount = indexCount;
     }
 
     private void ensurePersistStore() {
@@ -705,7 +790,7 @@ public final class OpenGLGfx implements Gfx {
     }
 
     /** Re-points a VAO's attribute pointers at (buffer, baseOffset). */
-    private void pointAttribs(int vao, int buffer, int[] attribSizes, long baseOffset) {
+    private void pointAttribs(int vao, int buffer, Gfx.VertexLayout layout, long baseOffset) {
         bindVao(vao);
         if (!attribVerified) {
             attribVerified = true;
@@ -714,17 +799,26 @@ public final class OpenGLGfx implements Gfx {
                     + " actualBound=" + actual + " stVao=" + stVao);
         }
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, buffer);
-        int stride = 0;
-        for (int s : attribSizes) stride += s;
-        stride *= Float.BYTES;
+        int stride = layout.strideBytes;
         long off = baseOffset;
-        for (int i = 0; i < attribSizes.length; i++) {
-            GL30.glVertexAttribPointer(i, attribSizes[i], GL11.GL_FLOAT, false, stride, off);
+        int[] counts = layout.counts, types = layout.types;
+        for (int i = 0; i < counts.length; i++) {
+            int glType, compBytes;
+            boolean normalized;
+            switch (types[i]) {
+                case Gfx.VertexLayout.T_USHORT_NORM:
+                    glType = GL11.GL_UNSIGNED_SHORT; normalized = true; compBytes = 2; break;
+                case Gfx.VertexLayout.T_UBYTE_NORM:
+                    glType = GL11.GL_UNSIGNED_BYTE; normalized = true; compBytes = 1; break;
+                default:
+                    glType = GL11.GL_FLOAT; normalized = false; compBytes = 4; break;
+            }
+            GL30.glVertexAttribPointer(i, counts[i], glType, normalized, stride, off);
             // Enable must live HERE, not only at creation: static meshes skip
             // creation arming entirely (upload arms them), and a disabled
             // attribute reads constant zero — degenerate triangles, blank world.
             GL30.glEnableVertexAttribArray(i);
-            off += attribSizes[i] * (long) Float.BYTES;
+            off += counts[i] * (long) compBytes;
         }
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
         bindVao(0);
@@ -769,7 +863,12 @@ public final class OpenGLGfx implements Gfx {
                     + " glErr=0x" + Integer.toHexString(err)
                     + " regionOff=" + m.regionOffset + " legacy=" + m.legacy);
         }
-        GL30.glDrawArrays(asLines ? GL11.GL_LINES : GL11.GL_TRIANGLES, 0, m.count);
+        if (m.indexCount > 0) {
+            GL11.glDrawElements(asLines ? GL11.GL_LINES : GL11.GL_TRIANGLES,
+                    m.indexCount, GL11.GL_UNSIGNED_SHORT, 0L);
+        } else {
+            GL30.glDrawArrays(asLines ? GL11.GL_LINES : GL11.GL_TRIANGLES, 0, m.count);
+        }
     }
 
     @Override
@@ -788,11 +887,16 @@ public final class OpenGLGfx implements Gfx {
      * invisible.
      */
     public void warmMeshPool(int[] attribSizes, int count) {
+        warmMeshPool(Gfx.VertexLayout.floats(attribSizes), count);
+    }
+
+    /** Typed-layout variant (packed chunk meshes). */
+    public void warmMeshPool(Gfx.VertexLayout layout, int count) {
         java.util.ArrayList<GfxMesh> made = new java.util.ArrayList<>(count);
-        for (int i = 0; i < count; i++) made.add(createMesh(attribSizes, false));
+        for (int i = 0; i < count; i++) made.add(createMesh(layout, false));
         for (GfxMesh m : made) deleteMesh(m);
         net.openvoxel.engine.rendering.RenderStats.log(
-                "MESH-POOL-WARM layout=" + java.util.Arrays.toString(attribSizes)
+                "MESH-POOL-WARM layout=" + java.util.Arrays.toString(layout.encoded)
                         + " count=" + count);
     }
 
@@ -807,7 +911,7 @@ public final class OpenGLGfx implements Gfx {
             m.regionClass = -1;
             m.regionOffset = -1;
         }
-        long key = meshPoolKey(m.attribSizes,
+        long key = meshPoolKey(m.layout.encoded,
                 m.usage == GL15.GL_DYNAMIC_DRAW);
         java.util.ArrayDeque<OpenGLMesh> pool =
                 meshPool.computeIfAbsent(key, k -> new java.util.ArrayDeque<>());
@@ -816,6 +920,7 @@ public final class OpenGLGfx implements Gfx {
             // — the next uploadMeshData refills it. count=0 means a recycled
             // mesh that somehow gets drawn before upload is a no-op.
             m.count = 0;
+            m.indexCount = 0; // EBO object kept; next uploadIndexData refills
             if (m.vbo != 0) {
                 GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
                 GL30.glBufferData(GL30.GL_ARRAY_BUFFER, 0L, m.usage);
@@ -827,6 +932,7 @@ public final class OpenGLGfx implements Gfx {
         }
         GL30.glDeleteVertexArrays(m.vao);
         if (m.vbo != 0) GL30.glDeleteBuffers(m.vbo);
+        if (m.ebo != 0) GL30.glDeleteBuffers(m.ebo);
     }
 
     private static final class OpenGLMesh implements GfxMesh {
@@ -836,15 +942,18 @@ public final class OpenGLGfx implements Gfx {
         final int usage;
         final boolean dynamic;
         int count;
-        final int strideFloats;
-        int[] attribSizes;
+        int ebo;        // element buffer (0 = none); EBO binding lives in the VAO
+        int indexCount; // >0 → drawMesh draws indexed (TRIANGLES only)
+        final Gfx.VertexLayout layout;
+        final int strideBytes;
         boolean legacy;       // persistent store unavailable/exhausted
         long regionOffset = -1;
         int regionClass = -1;
-        OpenGLMesh(int vao, int vbo, int usage, int strideFloats) {
+        OpenGLMesh(int vao, int vbo, int usage, Gfx.VertexLayout layout) {
             this.vao = vao; this.vbo = vbo; this.usage = usage;
             this.dynamic = usage == GL15.GL_DYNAMIC_DRAW;
-            this.strideFloats = strideFloats;
+            this.layout = layout;
+            this.strideBytes = layout.strideBytes;
         }
     }
 

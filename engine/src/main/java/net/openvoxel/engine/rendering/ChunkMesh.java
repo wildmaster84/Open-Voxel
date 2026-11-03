@@ -8,16 +8,20 @@ import net.openvoxel.engine.gfx.GfxMesh;
 import net.openvoxel.engine.gfx.GfxProgram;
 
 /**
- * GPU-side mesh for one chunk. One interleaved VBO per texture batch:
- * x,y,z, u,v, ao, skylight, blockLight (8 floats per vertex). Day/night is a
- * shader uniform, so meshes never need rebuilding for lighting changes.
+ * GPU-side mesh for one chunk. One interleaved VBO per texture batch, in the
+ * mesher's packed 16-byte format (pos u16-norm, uv u16-norm, layer u16 raw,
+ * ao/sky/block/pad u8-norm — see ChunkMesher). Day/night is a shader
+ * uniform, so meshes never need rebuilding for lighting changes.
  */
 public class ChunkMesh {
-    private static final int STRIDE = 9 * Float.BYTES;
-    /** pos(3) uv(2) layer(1) ao(1) skylight(1) blocklight(1) — matches the
-     *  layout the mesher emits and the shader reads. The layer indexes the
-     *  shared block texture array (GL_TEXTURE_2D_ARRAY). */
-    private static final int[] LAYOUT = {3, 2, 1, 1, 1, 1};
+    private static final int STRIDE = ChunkMesher.BYTES_PER_VERTEX;
+    /** Packed layout matching the mesher's emit and the shader's read:
+     *  pos(3, u16-norm) uv(2, u16-norm) layer(1, u16 raw index)
+     *  light(4, u8-norm: ao, skylight, blockLight, pad). */
+    static final Gfx.VertexLayout PACKED = new Gfx.VertexLayout(
+            new int[]{3, 2, 1, 4},
+            new int[]{Gfx.VertexLayout.T_USHORT_NORM, Gfx.VertexLayout.T_USHORT_NORM,
+                    Gfx.VertexLayout.T_USHORT_NORM, Gfx.VertexLayout.T_UBYTE_NORM});
     private static long lastSlowAddNanos;
 
     private static final class Batch {
@@ -62,20 +66,19 @@ public class ChunkMesh {
     // second renderer or off-thread upload would race a shared static.
     // Thread-local keeps the persistent-buffer driver workaround (see
     // comment above) while making cross-thread use safe.
-    private static final ThreadLocal<java.nio.FloatBuffer> staging =
-            // 4 MB: texture-array merging made chunk batches big (one batch
-            // per chunk instead of one per texture), so the old 1 MB initial
-            // size forced a mid-drain direct-memory malloc on the render
-            // thread. 4 MB covers realistic merged chunks without growing.
-            ThreadLocal.withInitial(() -> org.lwjgl.BufferUtils.createFloatBuffer(1 << 20));
+    private static final ThreadLocal<java.nio.ByteBuffer> staging =
+            // 2 MB: packed meshes are 2.25x smaller than the old float
+            // format, so 2 MB covers realistic merged chunks (old worst
+            // case ~1.3 MB -> ~0.6 MB packed) without a mid-drain malloc.
+            ThreadLocal.withInitial(() -> org.lwjgl.BufferUtils.createByteBuffer(1 << 21));
 
-    /** Grows the shared staging buffer to fit n floats (contents lost). */
-    private static java.nio.FloatBuffer stagingFit(int n) {
-        java.nio.FloatBuffer buf = staging.get();
+    /** Grows the shared staging buffer to fit n bytes (contents lost). */
+    private static java.nio.ByteBuffer stagingFit(int n) {
+        java.nio.ByteBuffer buf = staging.get();
         if (buf.capacity() < n) {
             int cap = buf.capacity();
             while (cap < n) cap <<= 1;
-            buf = org.lwjgl.BufferUtils.createFloatBuffer(cap);
+            buf = org.lwjgl.BufferUtils.createByteBuffer(cap);
             staging.set(buf);
         }
         return buf;
@@ -102,7 +105,7 @@ public class ChunkMesh {
 
     private void add(List<Batch> batches, Texture texture, ChunkMesher.Verts vertices) {
         if (vertices == null || vertices.size == 0) return;
-        int floatCount = vertices.size;
+        int byteCount = vertices.size;
         long tw0 = System.nanoTime();
         float innerPre = RenderStats.drainAllocMs + RenderStats.drainAttribMs
                 + RenderStats.drainSubMs;
@@ -114,24 +117,32 @@ public class ChunkMesh {
         // device-local memory; DYNAMIC_DRAW forced big merged batches through
         // a slow allocation path (~1ms+ per upload on Intel GL).
         long t0 = System.nanoTime();
-        GfxMesh mesh = Gfx.get().createMesh(LAYOUT, false);
+        GfxMesh mesh = Gfx.get().createMesh(PACKED, false);
         float createMs = (System.nanoTime() - t0) / 1_000_000f;
         RenderStats.drainCreateMs += createMs;
         if (createMs > RenderStats.drainCreateMaxMs) RenderStats.drainCreateMaxMs = createMs;
         t0 = System.nanoTime();
-        var buf = stagingFit(floatCount);
+        var buf = stagingFit(byteCount);
         buf.clear();
-        buf.put(vertices.data, 0, floatCount).flip();
+        buf.put(vertices.data, 0, byteCount).flip();
         float copyMs = (System.nanoTime() - t0) / 1_000_000f;
         RenderStats.drainCopyMs += copyMs;
         if (copyMs > RenderStats.drainCopyMaxMs) RenderStats.drainCopyMaxMs = copyMs;
         long tu0 = System.nanoTime();
-        Gfx.get().uploadMeshData(mesh, buf, floatCount);
+        Gfx.get().uploadMeshData(mesh, buf, byteCount);
+        if (vertices.idxSize > 0) {
+            // Indexed batch: attach the u16 element buffer (idxSize bytes
+            // = idxSize/2 indices). Same staging buffer — indices are
+            // always smaller than the vertex data, so it already fits.
+            buf.clear();
+            buf.put(vertices.idx, 0, vertices.idxSize).flip();
+            Gfx.get().uploadIndexData(mesh, buf, vertices.idxSize / 2);
+        }
         float uploadMs = (System.nanoTime() - tu0) / 1_000_000f;
         RenderStats.drainUploadWholeMs += uploadMs;
         if (uploadMs > RenderStats.drainUploadWholeMaxMs) RenderStats.drainUploadWholeMaxMs = uploadMs;
         long tb0 = System.nanoTime();
-        batches.add(new Batch(texture, mesh, floatCount / 9));
+        batches.add(new Batch(texture, mesh, byteCount / STRIDE));
         float bAddMs = (System.nanoTime() - tb0) / 1_000_000f;
         RenderStats.drainBAddMs += bAddMs;
         if (bAddMs > RenderStats.drainBAddMaxMs) RenderStats.drainBAddMaxMs = bAddMs;
@@ -161,7 +172,7 @@ public class ChunkMesh {
                             RenderStats.drainSubMs - subPre)
                     + ") bAdd=" + String.format("%.2f", bAddMs)
                     + " resid=" + String.format("%.2f", resid)
-                    + " floats=" + floatCount);
+                    + " bytes=" + byteCount + " idxBytes=" + vertices.idxSize);
         }
     }
 

@@ -14,6 +14,7 @@ import net.openvoxel.engine.world.block.model.BlockModel;
 
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -25,7 +26,16 @@ import java.util.Map;
  * factor as a uniform, so the time of day never forces a remesh.
  */
 public final class ChunkMesher {
-    private static final int FLOATS_PER_VERTEX = 9; // x,y,z,u,v,layer,ao,skylight,blockLight
+    /** Packed vertex: pos 3xu16-norm (x,z /16, y /512), uv 2xu16-norm,
+     *  layer 1xu16 raw index, ao/sky/block/pad 4xu8-norm = 16 bytes.
+     *  The shader (CHUNK_VERT) rescales. 2.25x smaller than the old
+     *  9-float layout — less VRAM, faster uploads. */
+    static final int BYTES_PER_VERTEX = 16;
+    // Offsets within the packed vertex.
+    private static final int OFF_Y = 2; // u16-norm, /512
+    /** ushort indices can address at most 65535 vertices; leave headroom
+     *  for one quad's worth when deciding to split a batch. */
+    private static final int MAX_BATCH_VERTS = 65535 - 6;
 
     /** Fixed directional face shading (MC values): baked into the AO channel
      *  so the vertex format and shader stay unchanged. Interior/cross quads
@@ -35,16 +45,39 @@ public final class ChunkMesher {
         return (face >= 0 && face < 6) ? FACE_SHADE[face] : 1.0f;
     }
 
+    // ---- packed-vertex helpers (little-endian) ----
+    /** t in [0,1] -> 0..65535, clamped. */
+    private static int quant16(float t) {
+        int q = Math.round(t * 65535f);
+        return q < 0 ? 0 : (q > 65535 ? 65535 : q);
+    }
+    /** t in [0,1] -> 0..255, clamped. */
+    private static int quant8(float t) {
+        int q = Math.round(t * 255f);
+        return q < 0 ? 0 : (q > 255 ? 255 : q);
+    }
+    private static void putU16(byte[] d, int p, int v) {
+        d[p] = (byte) v;
+        d[p + 1] = (byte) (v >>> 8);
+    }
+    /** Which of the 6 incoming strip verts are unique, in write order. */
+    private static final int[] DEDUP_VERTS = {0, 1, 2, 5};
+
     /** Vertex batch: a pooled CAPACITY array plus the live float count.
      *  Consumers must read {@code size}, never {@code data.length} — the
      *  array is bucket-rounded and can be up to ~1.5x oversized. */
     public static final class Verts {
-        public final float[] data;
+        public final byte[] data;
         public final int size;
-        Verts(float[] data, int size) { this.data = data; this.size = size; }
+        /** Packed u16 indices (LE), idxSize bytes; 0 = non-indexed batch. */
+        public final byte[] idx;
+        public final int idxSize;
+        Verts(byte[] data, int size, byte[] idx, int idxSize) {
+            this.data = data; this.size = size; this.idx = idx; this.idxSize = idxSize;
+        }
     }
 
-    /** Capacity-bucketed float[] pool. Meshing churns hundreds of MB of
+    /** Capacity-bucketed byte[] pool. Meshing churns hundreds of MB of
      *  vertex arrays per load storm; all of it became garbage right after
      *  GPU upload and drove multi-ms GC pauses mid-frame (JFR: ~350 MB/s of
      *  float[] churn). The mesher borrows, the renderer's drain returns
@@ -54,7 +87,7 @@ public final class ChunkMesher {
      *  and every takeArray still allocated. Lengths handed to consumers
      *  travel in {@link Verts#size}. */
     private static final java.util.concurrent.ConcurrentHashMap<Integer,
-            java.util.concurrent.ConcurrentLinkedQueue<float[]>> ARRAY_POOL =
+            java.util.concurrent.ConcurrentLinkedQueue<byte[]>> ARRAY_POOL =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final int POOL_PER_LENGTH = 8;
     private static final long POOL_MAX_BYTES = 64L << 20;
@@ -69,27 +102,27 @@ public final class ChunkMesher {
         return b;
     }
 
-    static float[] takeArray(int n) {
+    static byte[] takeArray(int n) {
         int cap = bucketFor(n);
-        java.util.concurrent.ConcurrentLinkedQueue<float[]> q = ARRAY_POOL.get(cap);
+        java.util.concurrent.ConcurrentLinkedQueue<byte[]> q = ARRAY_POOL.get(cap);
         if (q != null) {
-            float[] a = q.poll();
+            byte[] a = q.poll();
             if (a != null) {
-                poolBytes.addAndGet(-(long) cap * 4L);
+                poolBytes.addAndGet(-cap);
                 return a;
             }
         }
-        return new float[cap];
+        return new byte[cap];
     }
 
-    static void releaseArray(float[] a) {
+    static void releaseArray(byte[] a) {
         if (a == null || a.length == 0) return;
-        long bytes = (long) a.length * 4L;
+        long bytes = a.length;
         if (poolBytes.addAndGet(bytes) > POOL_MAX_BYTES) {
             poolBytes.addAndGet(-bytes);
             return; // pool full — let GC take it
         }
-        java.util.concurrent.ConcurrentLinkedQueue<float[]> q =
+        java.util.concurrent.ConcurrentLinkedQueue<byte[]> q =
                 ARRAY_POOL.computeIfAbsent(a.length,
                         k -> new java.util.concurrent.ConcurrentLinkedQueue<>());
         if (q.size() >= POOL_PER_LENGTH) {
@@ -103,37 +136,58 @@ public final class ChunkMesher {
      *  upload (or when dropping a stale mesh) — arrays must not be
      *  referenced afterwards. */
     public static void releaseMeshArrays(Result r) {
-        for (Verts v : r.opaque.values()) releaseArray(v.data);
-        for (Verts v : r.translucent.values()) releaseArray(v.data);
+        for (Piece p : r.opaque) { releaseArray(p.verts.data); releaseArray(p.verts.idx); }
+        for (Piece p : r.translucent) { releaseArray(p.verts.data); releaseArray(p.verts.idx); }
+    }
+
+    /** One uploaded batch: a texture plus its vertex/index data. A texture
+     *  can hold several pieces when a batch split at MAX_BATCH_VERTS. */
+    public static final class Piece {
+        public final Texture texture;
+        public final Verts verts;
+        Piece(Texture texture, Verts verts) { this.texture = texture; this.verts = verts; }
     }
 
     /** One growable vertex buffer per texture. */
     private static final class Batch {
-        float[] data = takeArray(256 * 6 * 7);
+        final Texture texture;
+        byte[] data = takeArray(256 * 6 * BYTES_PER_VERTEX);
         int size;
+        byte[] idx = takeArray(256 * 12); // 6 u16 indices per quad
+        int idxSize;
+        Batch(Texture texture) { this.texture = texture; }
         void ensure(int more) {
             int need = size + more;
             if (need > data.length) {
-                float[] nd = takeArray(Math.max(need, data.length + (data.length >> 1)));
+                byte[] nd = takeArray(Math.max(need, data.length + (data.length >> 1)));
                 System.arraycopy(data, 0, nd, 0, size);
                 releaseArray(data);
                 data = nd;
+            }
+        }
+        void ensureIdx(int more) {
+            int need = idxSize + more;
+            if (need > idx.length) {
+                byte[] nd = takeArray(Math.max(need, idx.length + (idx.length >> 1)));
+                System.arraycopy(idx, 0, nd, 0, idxSize);
+                releaseArray(idx);
+                idx = nd;
             }
         }
         Verts toVerts() {
             // Hand over the capacity array AS-IS: no exact-size copy (that
             // copy was the pool miss generator — every final size unique)
             // and no release; the renderer returns the array after upload.
-            Verts v = new Verts(data, size);
-            data = null; // batch is done — a second toVerts() fails loudly
+            Verts v = new Verts(data, size, idx, idxSize);
+            data = null; idx = null; // batch is done — a second toVerts() fails loudly
             return v;
         }
     }
 
     /** Result of meshing one chunk: opaque + translucent vertex batches per texture. */
     public static final class Result {
-        public final Map<Texture, Verts> opaque;
-        public final Map<Texture, Verts> translucent;
+        public final List<Piece> opaque;
+        public final List<Piece> translucent;
         /** Skylight versions of the 4 neighbor chunks at mesh time (-1 if unloaded). */
         public final int[] neighborLightVersions = new int[4];
         /** Chunk blockVersion at mesh start; renderer drops meshes built from
@@ -143,7 +197,7 @@ public final class ChunkMesher {
          *  frustum test reject empty vertical spans (caves, sky) cheaply. */
         public final float minY;
         public final float maxY;
-        Result(Map<Texture, Verts> opaque, Map<Texture, Verts> translucent,
+        Result(List<Piece> opaque, List<Piece> translucent,
                int[] neighborLightVersions, int blockVersionAtBuild,
                float minY, float maxY) {
             this.opaque = opaque;
@@ -205,6 +259,10 @@ public final class ChunkMesher {
 
         Map<Texture, Batch> opaque = new HashMap<>(16);
         Map<Texture, Batch> trans  = new HashMap<>(8);
+        // Batches closed early by the ushort-index vertex limit; assembled
+        // into the result as extra pieces of the same texture.
+        List<Batch> opaqueOverflow = new ArrayList<>(0);
+        List<Batch> transOverflow = new ArrayList<>(0);
 
         final int baseX = cx * Chunk.SIZE;
         final int baseZ = cz * Chunk.SIZE;
@@ -247,7 +305,9 @@ public final class ChunkMesher {
                             if (tex == null) continue;
                             int cullFace = model.noCull ? -1 : faceForQuad(model, q);
                             if (cullFace >= 0 && !shouldDrawFace(type, state, cullFace, world, cx, cz, chunk, x, y, z)) continue;
-                            Batch b = batchMap.computeIfAbsent(tex.batchKey(), k -> new Batch());
+                            Batch b = roomFor(batchMap,
+                                    translucentBlock ? transOverflow : opaqueOverflow,
+                                    tex, batchMap.get(tex.batchKey()));
                             emitModelQuad(b, model.quads[q], x, y, z, wx, wy, wz, cullFace, topOffset, type, tex);
                         }
                     } else {
@@ -293,7 +353,9 @@ public final class ChunkMesher {
                             }
                             Texture tex = type.getTextureForFace(face >= 0 ? face : 0, state);
                             if (tex == null) continue;
-                            Batch b = batchMap.computeIfAbsent(tex.batchKey(), k -> new Batch());
+                            Batch b = roomFor(batchMap,
+                                    translucentBlock ? transOverflow : opaqueOverflow,
+                                    tex, batchMap.get(tex.batchKey()));
                             emitQuad(b, type, state, quads[q], face, x, y, z, wx, wy, wz, topOffset, tex);
                         }
                     }
@@ -301,30 +363,53 @@ public final class ChunkMesher {
             }
         }
 
-        Map<Texture, Verts> o = new HashMap<>(opaque.size());
-        for (Map.Entry<Texture, Batch> e : opaque.entrySet()) o.put(e.getKey(), e.getValue().toVerts());
-        Map<Texture, Verts> t = new HashMap<>(trans.size());
-        for (Map.Entry<Texture, Batch> e : trans.entrySet()) t.put(e.getKey(), e.getValue().toVerts());
-        // Y bounds across all batches (stride 9 = FLOATS_PER_VERTEX: y is
-        // float 1). One linear scan per chunk — negligible next to the
+        List<Piece> o = new ArrayList<>(opaque.size() + opaqueOverflow.size());
+        for (Map.Entry<Texture, Batch> e : opaque.entrySet())
+            o.add(new Piece(e.getKey(), e.getValue().toVerts()));
+        for (Batch b : opaqueOverflow) o.add(new Piece(b.texture, b.toVerts()));
+        List<Piece> t = new ArrayList<>(trans.size() + transOverflow.size());
+        for (Map.Entry<Texture, Batch> e : trans.entrySet())
+            t.add(new Piece(e.getKey(), e.getValue().toVerts()));
+        for (Batch b : transOverflow) t.add(new Piece(b.texture, b.toVerts()));
+        // Y bounds across all batches (packed stride 16: y is the u16-norm
+        // at offset 2, scaled /512). One linear scan per chunk — negligible next to the
         // meshing itself.
         float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
-        for (Verts v : o.values()) {
-            for (int i = 1; i < v.size; i += FLOATS_PER_VERTEX) {
-                float y = v.data[i];
+        for (Piece pc : o) {
+            Verts v = pc.verts;
+            for (int i = OFF_Y; i < v.size; i += BYTES_PER_VERTEX) {
+                float y = ((v.data[i] & 0xFF) | (v.data[i + 1] << 8)) * (512f / 65535f);
                 if (y < minY) minY = y;
                 if (y > maxY) maxY = y;
             }
         }
-        for (Verts v : t.values()) {
-            for (int i = 1; i < v.size; i += FLOATS_PER_VERTEX) {
-                float y = v.data[i];
+        for (Piece pc : t) {
+            Verts v = pc.verts;
+            for (int i = OFF_Y; i < v.size; i += BYTES_PER_VERTEX) {
+                float y = ((v.data[i] & 0xFF) | (v.data[i + 1] << 8)) * (512f / 65535f);
                 if (y < minY) minY = y;
                 if (y > maxY) maxY = y;
             }
         }
         if (minY > maxY) { minY = 0f; maxY = 0f; } // fully empty chunk
         return new Result(o, t, neighborLightVersions, blockVersionAtBuild, minY, maxY);
+    }
+
+    /** Returns a batch with room for one more quad, splitting (and stashing
+     *  the full batch) when a ushort-indexed batch would exceed 65535
+     *  vertices. Pathological only (a full-height single-texture shell),
+     *  but a silent wrap would scramble the chunk. */
+    private static Batch roomFor(Map<Texture, Batch> map, List<Batch> overflow,
+                                 Texture tex, Batch b) {
+        if (b == null) {
+            b = new Batch(tex.batchKey());
+            map.put(tex.batchKey(), b);
+        } else if (b.size / BYTES_PER_VERTEX > MAX_BATCH_VERTS) {
+            overflow.add(b);
+            b = new Batch(tex.batchKey());
+            map.put(tex.batchKey(), b);
+        }
+        return b;
     }
 
     // ---- face culling (property-driven) ----
@@ -476,8 +561,22 @@ public final class ChunkMesher {
         }
         float layer = layerOf(tex);
 
-        b.ensure(6 * FLOATS_PER_VERTEX);
-        for (int v = 0; v < 6; v++) {
+        // Face quads arrive as (c0,c1,c2, c0,c2,c3) — verts 3/4 duplicate
+        // 0/2, so 4 unique verts + 6 indices suffice (33% fewer vertex
+        // shader invocations, and the GPU's post-transform cache fetches
+        // each shared corner once). Custom-model quads aren't guaranteed to
+        // follow the pattern: verify by exact compare and fall back to
+        // 6 verts + 6 linear indices when it doesn't hold.
+        boolean dedupe = verts[15] == verts[0] && verts[16] == verts[1] && verts[17] == verts[2]
+                && verts[18] == verts[3] && verts[19] == verts[4]
+                && verts[20] == verts[10] && verts[21] == verts[11] && verts[22] == verts[12]
+                && verts[23] == verts[13] && verts[24] == verts[14];
+        int vCount = dedupe ? 4 : 6;
+        b.ensure(vCount * BYTES_PER_VERTEX);
+        b.ensureIdx(12);
+        int base = b.size / BYTES_PER_VERTEX;
+        for (int i = 0; i < vCount; i++) {
+            int v = dedupe ? DEDUP_VERTS[i] : i;
             int src = v * 5;
             float lx = verts[src], lz = verts[src + 2];
             float y = verts[src + 1];
@@ -489,16 +588,31 @@ public final class ChunkMesher {
             // the texture clips at the surface instead of squashing. Side faces
             // only — V maps to Y there (bottom-anchored, seamless across cells).
             if (face > 1 && y > 0.99f && topOffset != 0f) vv += topOffset;
-            b.data[b.size++] = verts[src]     + lx0;
-            b.data[b.size++] = y + ly0 + (y > 0.99f ? topOffset : 0f);
-            b.data[b.size++] = verts[src + 2] + lz0;
-            b.data[b.size++] = u;
-            b.data[b.size++] = vv;
-            b.data[b.size++] = layer;
-            b.data[b.size++] = ao;
-            b.data[b.size++] = skylight;
-            b.data[b.size++] = blockLight;
+            int p = b.size;
+            putU16(b.data, p,      quant16((verts[src] + lx0) * (1f / 16f)));
+            putU16(b.data, p + 2,  quant16((y + ly0 + (y > 0.99f ? topOffset : 0f)) * (1f / 512f)));
+            putU16(b.data, p + 4,  quant16((verts[src + 2] + lz0) * (1f / 16f)));
+            putU16(b.data, p + 6,  quant16(u));
+            putU16(b.data, p + 8,  quant16(vv));
+            putU16(b.data, p + 10, (int) layer); // raw array-layer index
+            b.data[p + 12] = (byte) quant8(ao);
+            b.data[p + 13] = (byte) quant8(skylight);
+            b.data[p + 14] = (byte) quant8(blockLight);
+            b.data[p + 15] = 0;
+            b.size += BYTES_PER_VERTEX;
         }
+        if (dedupe) {
+            // (c0,c1,c2) + (c0,c2,c3) — same triangles the 6-vert strip drew.
+            putU16(b.idx, b.idxSize,      base);
+            putU16(b.idx, b.idxSize + 2,  base + 1);
+            putU16(b.idx, b.idxSize + 4,  base + 2);
+            putU16(b.idx, b.idxSize + 6,  base);
+            putU16(b.idx, b.idxSize + 8,  base + 2);
+            putU16(b.idx, b.idxSize + 10, base + 3);
+        } else {
+            for (int i = 0; i < 6; i++) putU16(b.idx, b.idxSize + i * 2, base + i);
+        }
+        b.idxSize += 12;
     }
 
     /** Classifies an interior (non-boundary) quad's facing from the block's
@@ -570,21 +684,46 @@ public final class ChunkMesher {
         float shade = faceShade(cullFace);
         float layer = layerOf(tex);
 
-        b.ensure(6 * FLOATS_PER_VERTEX);
-        for (int v = 0; v < 6; v++) {
+        // Same dedupe as emitQuad: (c0,c1,c2, c0,c2,c3) → 4 verts + 6
+        // indices; model quads that don't follow the pattern (checked by
+        // exact compare) fall back to 6 verts + linear indices.
+        boolean dedupe = verts[15] == verts[0] && verts[16] == verts[1] && verts[17] == verts[2]
+                && verts[18] == verts[3] && verts[19] == verts[4]
+                && verts[20] == verts[10] && verts[21] == verts[11] && verts[22] == verts[12]
+                && verts[23] == verts[13] && verts[24] == verts[14];
+        int vCount = dedupe ? 4 : 6;
+        b.ensure(vCount * BYTES_PER_VERTEX);
+        b.ensureIdx(12);
+        int base = b.size / BYTES_PER_VERTEX;
+        for (int i = 0; i < vCount; i++) {
+            int v = dedupe ? DEDUP_VERTS[i] : i;
             int src = v * 5;
             float lx = verts[src], ly = verts[src + 1], lz = verts[src + 2];
             float ao = (useAO ? FaceRenderer.vertexAO(world, gx, gy, gz, cullFace, lx, ly, lz) : 1f) * shade;
-            b.data[b.size++] = verts[src]     + lx0;
-            b.data[b.size++] = ly + ly0 + (ly > 0.99f ? topOffset : 0f);
-            b.data[b.size++] = verts[src + 2] + lz0;
-            b.data[b.size++] = verts[src + 3];
-            b.data[b.size++] = verts[src + 4];
-            b.data[b.size++] = layer;
-            b.data[b.size++] = ao;
-            b.data[b.size++] = skylight;
-            b.data[b.size++] = blockLight;
+            int p = b.size;
+            putU16(b.data, p,      quant16((verts[src] + lx0) * (1f / 16f)));
+            putU16(b.data, p + 2,  quant16((ly + ly0 + (ly > 0.99f ? topOffset : 0f)) * (1f / 512f)));
+            putU16(b.data, p + 4,  quant16((verts[src + 2] + lz0) * (1f / 16f)));
+            putU16(b.data, p + 6,  quant16(verts[src + 3]));
+            putU16(b.data, p + 8,  quant16(verts[src + 4]));
+            putU16(b.data, p + 10, (int) layer); // raw array-layer index
+            b.data[p + 12] = (byte) quant8(ao);
+            b.data[p + 13] = (byte) quant8(skylight);
+            b.data[p + 14] = (byte) quant8(blockLight);
+            b.data[p + 15] = 0;
+            b.size += BYTES_PER_VERTEX;
         }
+        if (dedupe) {
+            putU16(b.idx, b.idxSize,      base);
+            putU16(b.idx, b.idxSize + 2,  base + 1);
+            putU16(b.idx, b.idxSize + 4,  base + 2);
+            putU16(b.idx, b.idxSize + 6,  base);
+            putU16(b.idx, b.idxSize + 8,  base + 2);
+            putU16(b.idx, b.idxSize + 10, base + 3);
+        } else {
+            for (int i = 0; i < 6; i++) putU16(b.idx, b.idxSize + i * 2, base + i);
+        }
+        b.idxSize += 12;
     }
 
     private static boolean isLiquidAt(World world, int x, int y, int z) {

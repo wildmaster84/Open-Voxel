@@ -19,12 +19,15 @@ public final class ShaderSources {
     // ---- chunk terrain (Renderer) ----
     public static final String CHUNK_VERT =
         "#version 330 core\n" +
+        // Packed vertex format (16B/vertex, matches ChunkMesher):
+        // pos = 3 normalized ushorts (x,z in [0,1] -> *16, y -> *512),
+        // uv = 2 normalized ushorts, layer = 1 normalized ushort holding the
+        // RAW layer index (*65535 recovers it), light = 4 normalized ubytes
+        // (ao, skylight, blockLight, pad) already in 0..1.
         "layout(location = 0) in vec3 position;\n" +
         "layout(location = 1) in vec2 texCoord;\n" +
         "layout(location = 2) in float texLayer;\n" +
-        "layout(location = 3) in float ao;\n" +
-        "layout(location = 4) in float skylight;\n" +
-        "layout(location = 5) in float blockLight;\n" +
+        "layout(location = 3) in vec4 lightPack;\n" +
         "out vec2 vTexCoord;\n" +
         "out float vLayer;\n" +
         "out float vAO;\n" +
@@ -34,12 +37,13 @@ public final class ShaderSources {
         "uniform mat4 view;\n" +
         "uniform vec3 uChunkOffset;\n" +
         "void main() {\n" +
-        "  gl_Position = projection * view * vec4(position + uChunkOffset, 1.0);\n" +
+        "  vec3 localPos = vec3(position.x * 16.0, position.y * 512.0, position.z * 16.0);\n" +
+        "  gl_Position = projection * view * vec4(localPos + uChunkOffset, 1.0);\n" +
         "  vTexCoord = texCoord;\n" +
-        "  vLayer = texLayer;\n" +
-        "  vAO = ao;\n" +
-        "  vSkylight = skylight;\n" +
-        "  vBlockLight = blockLight;\n" +
+        "  vLayer = texLayer * 65535.0;\n" +
+        "  vAO = lightPack.x;\n" +
+        "  vSkylight = lightPack.y;\n" +
+        "  vBlockLight = lightPack.z;\n" +
         "}";
     public static final String CHUNK_FRAG =
         "#version 330 core\n" +

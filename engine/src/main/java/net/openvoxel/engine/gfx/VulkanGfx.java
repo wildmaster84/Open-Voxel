@@ -918,10 +918,10 @@ public final class VulkanGfx implements Gfx {
             for (VkMesh m : pendingCopies) {
                 int src = m.lastUploadSlot;
                 int dst = (src + 1) % FRAMES;
-                int fc = m.floatCounts[src];
-                if (fc > 0 && m.addr[dst] != 0 && m.capacityBytes[dst] >= (long) fc * 4) {
-                    MemoryUtil.memCopy(m.addr[src], m.addr[dst], (long) fc * 4);
-                    m.floatCounts[dst] = fc;
+                int fc = m.byteCounts[src];
+                if (fc > 0 && m.addr[dst] != 0 && m.capacityBytes[dst] >= fc) {
+                    MemoryUtil.memCopy(m.addr[src], m.addr[dst], fc);
+                    m.byteCounts[dst] = fc;
                 }
                 m.pendingCopy = false;
             }
@@ -1115,24 +1115,27 @@ public final class VulkanGfx implements Gfx {
 
     private static final class VkMesh implements GfxMesh {
         final int[] attribs;
-        final int strideFloats;
+        final Gfx.VertexLayout layout;
+        final int strideBytes;
         final boolean dynamic;
         final long[] buffers = new long[FRAMES];
         final long[] memory = new long[FRAMES];
         final long[] addr = new long[FRAMES];
         final long[] capacityBytes = new long[FRAMES];
-        final int[] floatCounts = new int[FRAMES];
+        final int[] byteCounts = new int[FRAMES];
+        long ibo;        // element buffer for indexed meshes (0 = none)
+        long iboMem;
+        int indexCount;  // >0 → drawMesh draws indexed (TRIANGLES only)
         final ByteBuffer[] mapped = new ByteBuffer[FRAMES];
         /** Dynamic meshes: byte offset of this frame's upload in the arena. */
         final int[] regionOffset = new int[FRAMES];
         int lastUploadSlot;
         boolean pendingCopy;
-        VkMesh(int[] attribs, boolean dynamic) {
-            this.attribs = attribs;
+        VkMesh(Gfx.VertexLayout layout, boolean dynamic) {
+            this.layout = layout;
+            this.attribs = layout.encoded.clone();
             this.dynamic = dynamic;
-            int s = 0;
-            for (int a : attribs) s += a;
-            this.strideFloats = s;
+            this.strideBytes = layout.strideBytes;
         }
     }
 
@@ -1563,10 +1566,12 @@ public final class VulkanGfx implements Gfx {
 
     @Override
     public GfxMesh createMesh(int[] attribSizes, boolean dynamic) {
-        for (int a : attribSizes) {
-            if (a < 1 || a > 4) throw new IllegalArgumentException("attrib size " + a + " unsupported");
-        }
-        VkMesh m = new VkMesh(attribSizes.clone(), dynamic);
+        return createMesh(new Gfx.VertexLayout(attribSizes, new int[attribSizes.length]), dynamic);
+    }
+
+    @Override
+    public GfxMesh createMesh(Gfx.VertexLayout layout, boolean dynamic) {
+        VkMesh m = new VkMesh(layout, dynamic);
         liveMeshes.add(m);
         return m;
     }
@@ -1581,7 +1586,7 @@ public final class VulkanGfx implements Gfx {
             // 0-size VkBuffer reports no valid memory types and allocation
             // fails ("no memory type with properties 6"). Mark the mesh
             // empty — draws already skip count <= 0.
-            m.floatCounts[0] = m.floatCounts[1] = 0;
+            m.byteCounts[0] = m.byteCounts[1] = 0;
             return;
         }
         if (m.dynamic) {
@@ -1600,7 +1605,7 @@ public final class VulkanGfx implements Gfx {
             dst.position((int) arenaCursor[slot]);
             dst.asFloatBuffer().put(data.duplicate()); // never consume the caller's position
             m.regionOffset[slot] = (int) arenaCursor[slot];
-            m.floatCounts[slot] = floatCount;
+            m.byteCounts[slot] = floatCount * 4;
             arenaCursor[slot] += aligned;
             return;
         }
@@ -1629,7 +1634,64 @@ public final class VulkanGfx implements Gfx {
         m.mapped[0] = m.mapped[1] = null;
         m.addr[0] = m.addr[1] = 0;
         m.capacityBytes[0] = m.capacityBytes[1] = newCap;
-        m.floatCounts[0] = m.floatCounts[1] = floatCount;
+        m.byteCounts[0] = m.byteCounts[1] = floatCount * 4;
+    }
+
+    /** Packed-layout upload (ByteBuffer vertex data). Static meshes only —
+     *  the packed format exists for chunk meshes, which are write-once. */
+    @Override
+    public void uploadMeshData(GfxMesh meshHandle, ByteBuffer data, int byteCount) {
+        VkMesh m = (VkMesh) meshHandle;
+        if (m.dynamic) throw new UnsupportedOperationException("packed dynamic meshes");
+        if (byteCount <= 0) {
+            m.byteCounts[0] = m.byteCounts[1] = 0;
+            return;
+        }
+        // Same fresh-allocation-per-upload static flow as the FloatBuffer
+        // path (see there): device-local buffer, staging copy, old buffer
+        // dies via queueDelete a frame later.
+        long newCap = Math.max((long) byteCount * 2, 4096);
+        long[] mem = new long[1];
+        long buf = createBuffer(newCap,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem, null, null);
+        uploadBufferAsyncBytes(buf, data, byteCount);
+        long ob = m.buffers[0], om = m.memory[0];
+        if (ob != 0) {
+            queueDelete(() -> {
+                vkDestroyBuffer(device, ob, null);
+                vkFreeMemory(device, om, null);
+            });
+        }
+        m.buffers[0] = m.buffers[1] = buf;
+        m.memory[0] = m.memory[1] = mem[0];
+        m.mapped[0] = m.mapped[1] = null;
+        m.addr[0] = m.addr[1] = 0;
+        m.capacityBytes[0] = m.capacityBytes[1] = newCap;
+        m.byteCounts[0] = m.byteCounts[1] = byteCount;
+    }
+
+    /** Element buffer for indexed chunk meshes: device-local buffer via
+     *  the same staging-copy flow as static vertex uploads. */
+    @Override
+    public void uploadIndexData(GfxMesh meshHandle, java.nio.ByteBuffer indices, int indexCount) {
+        VkMesh m = (VkMesh) meshHandle;
+        long bytes = (long) indexCount * 2L;
+        long[] mem = new long[1];
+        long buf = createBuffer(Math.max(bytes * 2, 4096),
+                VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem, null, null);
+        uploadBufferAsyncBytes(buf, indices, bytes);
+        long ob = m.ibo, om = m.iboMem;
+        if (ob != 0) {
+            queueDelete(() -> {
+                vkDestroyBuffer(device, ob, null);
+                vkFreeMemory(device, om, null);
+            });
+        }
+        m.ibo = buf;
+        m.iboMem = mem[0];
+        m.indexCount = indexCount;
     }
 
     /** Stages `data` (bytes long) into a host-visible buffer and copies it
@@ -1643,13 +1705,24 @@ public final class VulkanGfx implements Gfx {
      *  round-trip per upload (~1ms), which is the 3-4ms drain burst when
      *  several chunk meshes upload in one frame. */
     private void uploadBufferAsync(long dst, FloatBuffer data, long bytes) {
+        uploadBufferAsync(dst, bytes, stage -> stage.asFloatBuffer().put(data.duplicate()));
+    }
+
+    /** ByteBuffer variant for packed vertex layouts. */
+    private void uploadBufferAsyncBytes(long dst, ByteBuffer data, long bytes) {
+        uploadBufferAsync(dst, bytes, stage -> stage.put(data.duplicate()));
+    }
+
+    private void uploadBufferAsync(long dst, long bytes,
+                                   java.util.function.Consumer<ByteBuffer> stager) {
         long[] smem = new long[1];
         ByteBuffer[] smap = new ByteBuffer[1];
         long[] saddr = new long[1];
         long staging = createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 smem, smap, saddr);
-        smap[0].clear().asFloatBuffer().put(data.duplicate()); // never consume the caller's position
+        smap[0].clear();
+        stager.accept(smap[0]); // never consume the caller's position
         VkCommandBuffer cmd = beginOneOff();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkBufferCopy.Buffer region = org.lwjgl.vulkan.VkBufferCopy.calloc(1, stack);
@@ -1726,6 +1799,10 @@ public final class VulkanGfx implements Gfx {
                     vkFreeMemory(device, m.memory[s], null);
                 }
             }
+            if (m.ibo != 0) {
+                vkDestroyBuffer(device, m.ibo, null);
+                vkFreeMemory(device, m.iboMem, null);
+            }
         });
     }
 
@@ -1747,7 +1824,7 @@ public final class VulkanGfx implements Gfx {
         if (p == null || meshHandle == null) return;
         VkMesh m = (VkMesh) meshHandle;
         int slot = frameSlot;
-        int total = m.floatCounts[slot] / m.strideFloats;
+        int total = m.byteCounts[slot] / m.strideBytes;
         int count = requestedCount >= 0 ? requestedCount : total - firstVertex;
         if (count <= 0 || firstVertex < 0 || firstVertex + count > total) return;
         if (!passActive) clear(true, true);
@@ -1776,10 +1853,15 @@ public final class VulkanGfx implements Gfx {
         }
         pVb1.put(0, m.dynamic ? arenaBuf[slot] : m.buffers[slot]);
         pVbOff1.put(0, m.dynamic
-                ? (long) m.regionOffset[slot] + (long) firstVertex * m.strideFloats * 4
+                ? (long) m.regionOffset[slot] + (long) firstVertex * m.strideBytes
                 : 0);
         vkCmdBindVertexBuffers(cmd, 0, pVb1, pVbOff1);
-        vkCmdDraw(cmd, count, 1, m.dynamic ? 0 : firstVertex, 0);
+        if (m.indexCount > 0) {
+            vkCmdBindIndexBuffer(cmd, m.ibo, 0, VK_INDEX_TYPE_UINT16);
+            vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
+        } else {
+            vkCmdDraw(cmd, count, 1, m.dynamic ? 0 : firstVertex, 0);
+        }
     }
 
     /** Copies the program's uniform cache into a fresh UBO slice. GL
@@ -1868,13 +1950,37 @@ public final class VulkanGfx implements Gfx {
         }
     }
 
-    private static int attribFormat(int floats) {
-        switch (floats) {
-            case 1: return VK_FORMAT_R32_SFLOAT;
-            case 2: return VK_FORMAT_R32G32_SFLOAT;
-            case 3: return VK_FORMAT_R32G32B32_SFLOAT;
-            default: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    /** VkFormat for one encoded attribute entry: (type << 4) | count. */
+    private static int attribFormat(int enc) {
+        int type = enc >>> 4, count = enc & 15;
+        switch (type) {
+            case Gfx.VertexLayout.T_USHORT_NORM:
+                switch (count) {
+                    case 1: return VK_FORMAT_R16_UNORM;
+                    case 2: return VK_FORMAT_R16G16_UNORM;
+                    case 3: return VK_FORMAT_R16G16B16_UNORM;
+                    default: return VK_FORMAT_R16G16B16A16_UNORM;
+                }
+            case Gfx.VertexLayout.T_UBYTE_NORM:
+                switch (count) {
+                    case 1: return VK_FORMAT_R8_UNORM;
+                    case 2: return VK_FORMAT_R8G8_UNORM;
+                    case 3: return VK_FORMAT_R8G8B8_UNORM;
+                    default: return VK_FORMAT_R8G8B8A8_UNORM;
+                }
+            default: // T_FLOAT
+                switch (count) {
+                    case 1: return VK_FORMAT_R32_SFLOAT;
+                    case 2: return VK_FORMAT_R32G32_SFLOAT;
+                    case 3: return VK_FORMAT_R32G32B32_SFLOAT;
+                    default: return VK_FORMAT_R32G32B32A32_SFLOAT;
+                }
         }
+    }
+
+    /** Bytes occupied by one encoded attribute entry. */
+    private static int attribBytes(int enc) {
+        return (enc & 15) * Gfx.VertexLayout.componentBytes(enc >>> 4);
     }
 
     private long createPipeline(VkProgram p, PipeKey key) {
@@ -1892,7 +1998,7 @@ public final class VulkanGfx implements Gfx {
                     .stage(VK_SHADER_STAGE_FRAGMENT_BIT).module(p.fsModule)
                     .pName(stack.UTF8("main"));
             int stride = 0;
-            for (int a : key.attribs) stride += a * 4;
+            for (int a : key.attribs) stride += attribBytes(a);
             VkVertexInputBindingDescription.Buffer bindDescs = VkVertexInputBindingDescription.calloc(1, stack);
             bindDescs.get(0).binding(0).stride(stride)
                     .inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
@@ -1902,7 +2008,7 @@ public final class VulkanGfx implements Gfx {
             for (int i = 0; i < key.attribs.length; i++) {
                 attribs.get(i).binding(0).location(i)
                         .format(attribFormat(key.attribs[i])).offset(off);
-                off += key.attribs[i] * 4;
+                off += attribBytes(key.attribs[i]);
             }
             VkPipelineVertexInputStateCreateInfo vertexInput =
                     VkPipelineVertexInputStateCreateInfo.calloc(stack)
