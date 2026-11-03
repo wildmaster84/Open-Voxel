@@ -131,6 +131,11 @@ public final class ItemDrops {
             // the engine rate-limits by dt).
             net.openvoxel.engine.particles.ParticleEngine.ambientFromNbt(
                     e.stack().data(), e.position.x, e.position.y + 0.3, e.position.z, dt);
+            // NBT-attached sounds, same contract: a "sounds" tag plays the
+            // def while the drop exists (rate-based, or one loop per drop).
+            net.openvoxel.engine.audio.SoundEngine.ambientFromNbt(
+                    e.stack().data(), "drop:" + e.entityId,
+                    e.position.x, e.position.y + 0.3, e.position.z, dt);
 
             // MC-style idle animation (client-side cosmetic only): a slow
             // spin + gentle bob once the drop is resting.

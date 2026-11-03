@@ -1,0 +1,12 @@
+{
+  "files": [
+    "stone_step1",
+    "stone_step2"
+  ],
+  "volume": 0.5,
+  "volumeJitter": 0.15,
+  "pitchJitter": 0.1,
+  "refDistance": 3,
+  "maxDistance": 16,
+  "category": "block"
+}

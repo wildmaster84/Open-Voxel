@@ -35,23 +35,105 @@ public final class ChunkMesher {
         return (face >= 0 && face < 6) ? FACE_SHADE[face] : 1.0f;
     }
 
+    /** Vertex batch: a pooled CAPACITY array plus the live float count.
+     *  Consumers must read {@code size}, never {@code data.length} — the
+     *  array is bucket-rounded and can be up to ~1.5x oversized. */
+    public static final class Verts {
+        public final float[] data;
+        public final int size;
+        Verts(float[] data, int size) { this.data = data; this.size = size; }
+    }
+
+    /** Capacity-bucketed float[] pool. Meshing churns hundreds of MB of
+     *  vertex arrays per load storm; all of it became garbage right after
+     *  GPU upload and drove multi-ms GC pauses mid-frame (JFR: ~350 MB/s of
+     *  float[] churn). The mesher borrows, the renderer's drain returns
+     *  arrays after upload. Keyed by bucketed CAPACITY (1024 * 1.5^k), not
+     *  exact length — the old exact-length pool never matched twice (final
+     *  mesh sizes are unique per chunk), so it was a 64 MB detour to the GC
+     *  and every takeArray still allocated. Lengths handed to consumers
+     *  travel in {@link Verts#size}. */
+    private static final java.util.concurrent.ConcurrentHashMap<Integer,
+            java.util.concurrent.ConcurrentLinkedQueue<float[]>> ARRAY_POOL =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int POOL_PER_LENGTH = 8;
+    private static final long POOL_MAX_BYTES = 64L << 20;
+    private static final java.util.concurrent.atomic.AtomicLong poolBytes =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Rounds a request up to the pool's geometric bucket grid. All pooled
+     *  arrays are born here, so every released length is already a bucket. */
+    private static int bucketFor(int n) {
+        int b = 1024;
+        while (b < n) b += (b >> 1);
+        return b;
+    }
+
+    static float[] takeArray(int n) {
+        int cap = bucketFor(n);
+        java.util.concurrent.ConcurrentLinkedQueue<float[]> q = ARRAY_POOL.get(cap);
+        if (q != null) {
+            float[] a = q.poll();
+            if (a != null) {
+                poolBytes.addAndGet(-(long) cap * 4L);
+                return a;
+            }
+        }
+        return new float[cap];
+    }
+
+    static void releaseArray(float[] a) {
+        if (a == null || a.length == 0) return;
+        long bytes = (long) a.length * 4L;
+        if (poolBytes.addAndGet(bytes) > POOL_MAX_BYTES) {
+            poolBytes.addAndGet(-bytes);
+            return; // pool full — let GC take it
+        }
+        java.util.concurrent.ConcurrentLinkedQueue<float[]> q =
+                ARRAY_POOL.computeIfAbsent(a.length,
+                        k -> new java.util.concurrent.ConcurrentLinkedQueue<>());
+        if (q.size() >= POOL_PER_LENGTH) {
+            poolBytes.addAndGet(-bytes);
+            return;
+        }
+        q.add(a);
+    }
+
+    /** Returns a Result's vertex arrays to the pool. Call after the GPU
+     *  upload (or when dropping a stale mesh) — arrays must not be
+     *  referenced afterwards. */
+    public static void releaseMeshArrays(Result r) {
+        for (Verts v : r.opaque.values()) releaseArray(v.data);
+        for (Verts v : r.translucent.values()) releaseArray(v.data);
+    }
+
     /** One growable vertex buffer per texture. */
     private static final class Batch {
-        float[] data = new float[256 * 6 * 7];
+        float[] data = takeArray(256 * 6 * 7);
         int size;
         void ensure(int more) {
             int need = size + more;
             if (need > data.length) {
-                data = Arrays.copyOf(data, Math.max(need, data.length + (data.length >> 1)));
+                float[] nd = takeArray(Math.max(need, data.length + (data.length >> 1)));
+                System.arraycopy(data, 0, nd, 0, size);
+                releaseArray(data);
+                data = nd;
             }
         }
-        float[] toArray() { return Arrays.copyOf(data, size); }
+        Verts toVerts() {
+            // Hand over the capacity array AS-IS: no exact-size copy (that
+            // copy was the pool miss generator — every final size unique)
+            // and no release; the renderer returns the array after upload.
+            Verts v = new Verts(data, size);
+            data = null; // batch is done — a second toVerts() fails loudly
+            return v;
+        }
     }
 
     /** Result of meshing one chunk: opaque + translucent vertex batches per texture. */
     public static final class Result {
-        public final Map<Texture, float[]> opaque;
-        public final Map<Texture, float[]> translucent;
+        public final Map<Texture, Verts> opaque;
+        public final Map<Texture, Verts> translucent;
         /** Skylight versions of the 4 neighbor chunks at mesh time (-1 if unloaded). */
         public final int[] neighborLightVersions = new int[4];
         /** Chunk blockVersion at mesh start; renderer drops meshes built from
@@ -61,7 +143,7 @@ public final class ChunkMesher {
          *  frustum test reject empty vertical spans (caves, sky) cheaply. */
         public final float minY;
         public final float maxY;
-        Result(Map<Texture, float[]> opaque, Map<Texture, float[]> translucent,
+        Result(Map<Texture, Verts> opaque, Map<Texture, Verts> translucent,
                int[] neighborLightVersions, int blockVersionAtBuild,
                float minY, float maxY) {
             this.opaque = opaque;
@@ -197,23 +279,23 @@ public final class ChunkMesher {
             }
         }
 
-        Map<Texture, float[]> o = new HashMap<>(opaque.size());
-        for (Map.Entry<Texture, Batch> e : opaque.entrySet()) o.put(e.getKey(), e.getValue().toArray());
-        Map<Texture, float[]> t = new HashMap<>(trans.size());
-        for (Map.Entry<Texture, Batch> e : trans.entrySet()) t.put(e.getKey(), e.getValue().toArray());
+        Map<Texture, Verts> o = new HashMap<>(opaque.size());
+        for (Map.Entry<Texture, Batch> e : opaque.entrySet()) o.put(e.getKey(), e.getValue().toVerts());
+        Map<Texture, Verts> t = new HashMap<>(trans.size());
+        for (Map.Entry<Texture, Batch> e : trans.entrySet()) t.put(e.getKey(), e.getValue().toVerts());
         // Y bounds across all batches (stride 8: y is float 1). One linear
         // scan per chunk — negligible next to the meshing itself.
         float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
-        for (float[] arr : o.values()) {
-            for (int i = 1; i < arr.length; i += FLOATS_PER_VERTEX) {
-                float y = arr[i];
+        for (Verts v : o.values()) {
+            for (int i = 1; i < v.size; i += FLOATS_PER_VERTEX) {
+                float y = v.data[i];
                 if (y < minY) minY = y;
                 if (y > maxY) maxY = y;
             }
         }
-        for (float[] arr : t.values()) {
-            for (int i = 1; i < arr.length; i += FLOATS_PER_VERTEX) {
-                float y = arr[i];
+        for (Verts v : t.values()) {
+            for (int i = 1; i < v.size; i += FLOATS_PER_VERTEX) {
+                float y = v.data[i];
                 if (y < minY) minY = y;
                 if (y > maxY) maxY = y;
             }

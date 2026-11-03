@@ -1,0 +1,32 @@
+{
+  "files": [
+    "block.stone.step",
+    "block.stone.break",
+    "block.stone.place",
+    "block.dirt.step",
+    "block.dirt.break",
+    "block.dirt.place",
+    "block.grass.step",
+    "block.grass.break",
+    "block.grass.place",
+    "block.sand.step",
+    "block.sand.break",
+    "block.sand.place",
+    "block.gravel.step",
+    "block.gravel.break",
+    "block.gravel.place",
+    "block.snow.step",
+    "block.snow.break",
+    "block.snow.place",
+    "block.wood.step",
+    "block.wood.break",
+    "block.wood.place",
+    "block.glass.step",
+    "block.glass.break",
+    "block.glass.place",
+    "ui.click",
+    "block.break",
+    "block.place",
+    "block.step"
+  ]
+}

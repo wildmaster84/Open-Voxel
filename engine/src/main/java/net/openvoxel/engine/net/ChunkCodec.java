@@ -28,9 +28,47 @@ public final class ChunkCodec {
 
     private ChunkCodec() {}
 
+    /** Pools for the N-long (1 MB) states scratch arrays. Every chunk on the
+     *  wire costs one here on BOTH sides (encode scratch, decode output —
+     *  JFR: ~1.5 GB/min combined during exploration), and the arrays are
+     *  transient: encode discards after writing bytes, the client's
+     *  applyChunkData copies cell-by-cell and drops it. Fixed length N, so
+     *  exact-size pooling always matches.
+     *
+     *  SEPARATE pools per side: a single shared pool starved the encoder —
+     *  its released scratch was instantly snatched by the net thread's
+     *  decode, which then parked the array in the pendingWorldEdits backlog
+     *  (the render thread is busy meshing during join storms), so every
+     *  encode found the pool empty and allocated 1 MB per chunk. Encode is
+     *  effectively single-threaded per connection, so a tiny pool suffices;
+     *  the decode pool must cover the in-flight apply backlog. */
+    private static final java.util.concurrent.ConcurrentLinkedQueue<long[]> ENC_POOL =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private static final java.util.concurrent.ConcurrentLinkedQueue<long[]> DEC_POOL =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private static final int ENC_POOL_MAX = 8;
+    private static final int DEC_POOL_MAX = 64;
+
+    private static long[] takeStates() {
+        long[] a = ENC_POOL.poll();
+        return a != null ? a : new long[N];
+    }
+
+    private static void releaseEncode(long[] a) {
+        if (a != null && a.length == N && ENC_POOL.size() < ENC_POOL_MAX)
+            ENC_POOL.offer(a);
+    }
+
+    /** Returns a decoded states array to the pool. Must not be referenced
+     *  afterwards. Called by RemoteWorld.applyChunkData (render thread). */
+    public static void releaseStates(long[] a) {
+        if (a != null && a.length == N && DEC_POOL.size() < DEC_POOL_MAX)
+            DEC_POOL.offer(a);
+    }
+
     /** Serialize a chunk's states (uncompressed payload — caller deflates). */
     public static byte[] encode(Chunk chunk) {
-        long[] states = new long[N];
+        long[] states = takeStates();
         long[] palette = new long[64];   // grows if needed
         int paletteSize = 0;
         // state -> palette index. Linear scan while the palette is small
@@ -124,6 +162,7 @@ public final class ChunkCodec {
                 if (slot != 0) {
                     for (int s = 56; s >= 0; s -= 8) out[o++] = (byte) (cur >>> s);
                 }
+                releaseEncode(states);
                 return out;
             }
         }
@@ -143,6 +182,7 @@ public final class ChunkCodec {
             out[o++] = (byte) (v >>> 8);
             out[o++] = (byte) v;
         }
+        releaseEncode(states);
         return out;
     }
 
@@ -151,7 +191,8 @@ public final class ChunkCodec {
         if (payload == null || payload.length < 1)
             throw new IllegalArgumentException("empty chunk payload");
         int fmt = payload[0] & 0xff;
-        long[] states = new long[N];
+        long[] pooled = DEC_POOL.poll();
+        long[] states = pooled != null ? pooled : new long[N];
 
         if (fmt == FMT_RAW) {
             if (payload.length < 1 + N * 8)

@@ -295,6 +295,29 @@ public enum BlockType {
     /** Foliage (leaves): never culls neighbors' faces; leaf-vs-leaf faces
      *  always draw (MC "fancy" leaves). Solid, but see-through geometry. */
     public boolean isFoliage()     { return false; }
+
+    /**
+     * Sound material for break/place/step effects — the engine plays
+     * {@code block.<group>.break|place|step} from sounds/index.json, so a
+     * new material is one entry here plus one sound def (pure data).
+     * Groups with no defs simply stay silent.
+     */
+    public String soundGroup() {
+        switch (this) {
+            case GRASS: case TALLGRASS: case FLOWER: return "grass";
+            case DIRT:                                 return "dirt";
+            case SAND:                                 return "sand";
+            case GRAVEL:                               return "gravel";
+            case SNOW: case SNOWY_GRASS:               return "snow";
+            case WATER:                                return "water";
+            case LAVA:                                 return "lava";
+            case GLASS:                               return "glass";
+            case OAK_LOG: case OAK_LEAVES: case DOOR: case DOOR_UPPER:
+            case PUMPKIN:                              return "wood";
+            default:                                   return "stone";
+        }
+    }
+
     /** Which render pass draws it. */
     public RenderLayer renderLayer() { return RenderLayer.OPAQUE; }
 

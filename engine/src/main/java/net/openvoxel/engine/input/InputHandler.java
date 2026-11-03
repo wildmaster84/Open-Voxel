@@ -24,6 +24,9 @@ public class InputHandler {
     private PhysicsEngine physics;
     private double lastMouseX, lastMouseY;
     private boolean firstMouse = true;
+    /** Cursor mode seen by the last cursor event; any transition
+     *  (menu open/close, focus loss/regain) invalidates the baseline. */
+    private int lastCursorMode = -1;
 
     private static final double CLICK_COOLDOWN_SEC = 0.05;
     private static final float PICK_MAX_DIST = 6.0f;
@@ -66,6 +69,7 @@ public class InputHandler {
     private boolean eWasDown = false;
     private boolean rWasDown = false;
     private boolean f3WasDown = false;
+    private boolean f6WasDown = false;
     private boolean f5WasDown = false;
     private boolean bWasDown = false;
     private boolean lWasDown = false;
@@ -98,6 +102,13 @@ public class InputHandler {
         camera.setInput(this);
 
         GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_DISABLED);
+        // Raw mouse motion: while captured, GLFW reports raw device deltas
+        // instead of clamped screen positions — immune to cursor teleports
+        // (mode switches, focus, clip-snaps) and to window-edge clamping.
+        // Only takes effect while the cursor is disabled; harmless in menus.
+        if (GLFW.glfwRawMouseMotionSupported()) {
+            GLFW.glfwSetInputMode(window, GLFW.GLFW_RAW_MOUSE_MOTION, GLFW.GLFW_TRUE);
+        }
         // Discrete key presses are reported to the server (v13) so plugins
         // can bind keys. PRESS edges only, and only in-world — a GUI that
         // captures typing (chat, inventory search) swallows the key.
@@ -127,14 +138,36 @@ public class InputHandler {
             java.util.function.IntConsumer hook = hotbarScrollHook;
             if (hook != null && dy != 0) hook.accept(dy > 0 ? -1 : 1);
         });
+        // Tab out / tab back in: the cursor position jumps while we're not
+        // looking (OS shows it, user moves it, refocus recaptures it). The
+        // first cursor event after any focus change must re-baseline instead
+        // of computing a delta from the pre-tab position — that delta was
+        // the "viewport snaps after alt-tab" bug.
+        GLFW.glfwSetWindowFocusCallback(window, (win, focused) -> {
+            firstMouse = true;
+        });
         GLFW.glfwSetCursorPosCallback(window, (win, xpos, ypos) -> {
-            if (paused) return;
-
-            if (firstMouse) {
+            // Any cursor-mode transition (menu open/close, tab out/back)
+            // invalidates the position baseline: the first event after a
+            // transition re-baselines instead of feeding a teleport-sized
+            // delta into the camera.
+            int cursorMode = GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR);
+            if (firstMouse || cursorMode != lastCursorMode) {
                 lastMouseX = xpos;
                 lastMouseY = ypos;
                 firstMouse = false;
+                lastCursorMode = cursorMode;
+                return;
             }
+
+            // Visible cursor (menu/GUI): no look input at all.
+            if (cursorMode != GLFW.GLFW_CURSOR_DISABLED) return;
+            if (paused) return;
+            if (GLFW.glfwGetWindowAttrib(window, GLFW.GLFW_FOCUSED) == GLFW.GLFW_FALSE) {
+                firstMouse = true; // re-baseline on refocus
+                return;
+            }
+
             double xoffset = xpos - lastMouseX;
             double yoffset = ypos - lastMouseY;
             lastMouseX = xpos;
@@ -506,6 +539,13 @@ public class InputHandler {
         if (f3Down && !f3WasDown) {
             net.openvoxel.engine.ui.DebugOverlay.toggle();
         }
+
+        // F6: profiler screen (spark-style sampling call tree).
+        boolean f6Down = GLFW.glfwGetKey(window, key("profiler")) == GLFW.GLFW_PRESS;
+        if (f6Down && !f6WasDown && !UIManager.get().hasActiveGUIs()) {
+            UIManager.get().openGUI(new net.openvoxel.engine.ui.ProfilerScreen(camera));
+        }
+        f6WasDown = f6Down;
 
         // R: respawn when dead.
         boolean rDown = GLFW.glfwGetKey(window, key("respawn")) == GLFW.GLFW_PRESS;
