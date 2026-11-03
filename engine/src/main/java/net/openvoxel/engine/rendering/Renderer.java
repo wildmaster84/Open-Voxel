@@ -43,8 +43,6 @@ public class Renderer {
     private static final class TransItem { ChunkMesh mesh; float relX, relY, relZ; }
     private final java.util.ArrayList<TransItem> transQueue = new java.util.ArrayList<>(64);
     private int transQueueLen;
-    /** First 12 floats of a translation-only column-major model matrix. */
-    private static final float[] MODEL_IDENT = {1,0,0,0, 0,1,0,0, 0,0,1,0};
     private final Matrix4f tmpProjView = new Matrix4f();
     /** Own-player model position in camera space: feet are 1.6 below the eye. */
     private static final org.joml.Vector3f REL_PLAYER_POS =
@@ -52,8 +50,18 @@ public class Renderer {
     private final FrustumIntersection tmpFrustum = new FrustumIntersection();
     private static final int[][] NB = {{0,-1},{0,1},{-1,0},{1,0}};
     private static final int[] OPP = {1, 0, 3, 2};
+    /** Hoisted enum snapshot — tick() iterated BlockType.values(), which
+     *  clones the backing array on EVERY call (per tick). */
+    private static final BlockType[] VALUES = BlockType.values();
+    /** Reused per-tick dedup set for animated-texture updates (was a fresh
+     *  newSetFromMap(IdentityHashMap) per tick). Render thread only. */
+    private final java.util.Set<Texture> seenAnimatedTextures =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
-    private final Map<Long, ChunkMesh> meshCache = new HashMap<>();
+    /** Primitive long-keyed mesh table — render thread only (drain / scan /
+     *  evict / clear). The boxed-key HashMap allocated a Long per chunk per
+     *  frame in the scan loop. */
+    private final LongObjectHashMap<ChunkMesh> meshCache = new LongObjectHashMap<>(2048);
     private final ConcurrentLinkedQueue<PendingMesh> pendingUpdates = new ConcurrentLinkedQueue<>();
 
     /** Debug-overlay stats (cheap, called at most a few times per second). */
@@ -61,7 +69,20 @@ public class Renderer {
     public int getPendingMeshCount() { return pendingUpdates.size(); }
     /** Block-edit remeshes — separate lane so player edits aren't starved by chunk generation. */
     private final ConcurrentLinkedQueue<PendingMesh> pendingEditUpdates = new ConcurrentLinkedQueue<>();
-    private final ConcurrentHashMap<Long, Boolean> meshStates = new ConcurrentHashMap<>();
+    /** BUILDING markers: a build is in flight (submitted, result queued or
+     *  meshing) — cleared the moment the result uploads, so "present" means
+     *  strictly "in flight". Touched by the render thread (scan / drain /
+     *  evict / clear), mesher workers (failure cleanup) and the net thread
+     *  (invalidateChunk) — concurrent-safe primitive set. */
+    private final LongOpenHashSet meshStates = new LongOpenHashSet();
+    /** Chunks invalidated WHILE a build was in flight: invalidateChunk
+     *  parks them here instead of submitting a duplicate build; the
+     *  post-upload path (and the build-failure path) consumes the mark and
+     *  re-invalidates. Two sets to keep the gen/edit lanes separate — an
+     *  edit parked behind a gen build must still rebuild on the fast lane.
+     *  Cleared for evicted chunks (removeMesh) and on teardown. */
+    private final LongOpenHashSet dirtyAgainGen = new LongOpenHashSet();
+    private final LongOpenHashSet dirtyAgainEdit = new LongOpenHashSet();
     private final Map<Long, int[]> uploadedLightVersions = new HashMap<>();
 
     private final AtomicInteger mesherThreadSeq = new AtomicInteger();
@@ -180,6 +201,16 @@ public class Renderer {
     private static final int CLOUD_RADIUS = 14;    // cells in each direction
     private static final float CLOUD_Y = 192f;
     private static final float CLOUD_WIND = 1.2f;  // blocks/s drift (+X)
+    /** Worst-case cloud mesh floats: cells x 2 triangles x 3 verts x 7
+     *  floats (pos3 + color4). Preallocated once — the old rebuild boxed
+     *  ~35k Floats into an ArrayList<Float> and allocated a fresh direct
+     *  buffer every time the anchor cell or cover bucket changed. */
+    private static final int CLOUD_MAX_FLOATS =
+            (2 * CLOUD_RADIUS + 1) * (2 * CLOUD_RADIUS + 1) * 42;
+    private final float[] cloudVerts = new float[CLOUD_MAX_FLOATS];
+    /** Persistent direct upload buffer (drivers may read it after
+     *  glBufferData returns — see the staging comment in ChunkMesh). */
+    private java.nio.FloatBuffer cloudUploadBuf;
 
     private static final class PendingMesh {
         final long key;
@@ -318,9 +349,11 @@ public class Renderer {
         }
 
         // A block may share one AnimatedTexture across all 6 faces — update
-        // each unique texture once.
-        java.util.Set<Texture> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-        for (BlockType type : BlockType.values()) {
+        // each unique texture once. (Set + values array hoisted out of the
+        // per-tick path: this allocated both every tick.)
+        java.util.Set<Texture> seen = seenAnimatedTextures;
+        seen.clear();
+        for (BlockType type : VALUES) {
             // Faces + model quads; rotated variants share refs (deduped by `seen`).
             type.forEachTexture(tex -> {
                 if (tex instanceof AnimatedTexture && seen.add(tex)) {
@@ -363,9 +396,6 @@ public class Renderer {
 
         matBuffer.clear(); view.get(matBuffer);
         shader.uniformMatrix4("view", matBuffer);
-
-        matBuffer.clear(); tmpModel.identity().get(matBuffer);
-        shader.uniformMatrix4("model", matBuffer);
 
         // Frustum culling: skip chunks entirely outside the view. At high
         // render distances the draw-call count (one per texture batch per
@@ -488,6 +518,14 @@ public class Renderer {
             if (upMs > RenderStats.drainUpMaxMs) RenderStats.drainUpMaxMs = upMs;
             RenderStats.drainUploads++;
             meshCache.put(pm.key, mesh);
+            // Build landed: the BUILDING marker now means strictly "in
+            // flight" (see invalidateChunk), so clear it — the scan path
+            // is gated by mesh != null for completed builds either way.
+            meshStates.remove(pm.key);
+            // Rebuild once more if the chunk was invalidated while this
+            // build was in flight (invalidateChunk parked it instead of
+            // submitting a duplicate build).
+            consumeDirtyAgain(pm.key, pm.cx, pm.cz);
 
             // Ground truth for drain stalls: when a single iteration is slow,
             // log the split (delete vs upload) plus the GC count delta — a
@@ -545,8 +583,17 @@ public class Renderer {
             int dcz = (int) k;
             Chunk dchunk = world.getChunkIfLoaded(dcx, dcz);
             if (dchunk == null) { deferredInvalidationSet.remove(k); continue; }
+            if (!meshStates.add(k)) {
+                // A build is already in flight (the scan path raced us to
+                // this chunk): park it — the post-upload path re-invalidates,
+                // which rebuilds with the post-change state either way.
+                dirtyAgainGen.add(k);
+                deferredInvalidationSet.remove(k);
+                continue;
+            }
             if (!submitMeshBuild(dcx, dcz, dchunk, false)) {
-                deferredInvalidations.add(key); // budget full again
+                meshStates.remove(k); // budget full: un-claim, re-defer
+                deferredInvalidations.add(key);
                 break;
             }
             deferredInvalidationSet.remove(k);
@@ -560,6 +607,12 @@ public class Renderer {
         int buildsThisFrame = 0;
         int[][] offsets = getOffsetsSortedByDistance(renderRadius);
         long tDrawAccum = 0; // diagnostic: time inside drawMeshIfVisible
+        // Per-chunk DRAW timing exists only for the F3 overlay's SCAN/DRAW
+        // split — it costs 2x System.nanoTime per chunk per frame otherwise.
+        // Gate it on the overlay; while it is closed the loop below is still
+        // timed once, so draw time folds into SCAN and the frame totals stay
+        // sane.
+        boolean profileDrawSplit = net.openvoxel.engine.ui.DebugOverlay.isVisible();
         org.joml.Vector3d camPos = camera.getPosition();
         double camX = camPos.x, camY = camPos.y, camZ = camPos.z;
         transQueueLen = 0; // translucent queue is rebuilt every frame
@@ -574,18 +627,23 @@ public class Renderer {
             long key = pack(cx, cz);
             ChunkMesh mesh = meshCache.get(key);
 
-            if (mesh == null && !meshStates.containsKey(key)
+            if (mesh == null && !meshStates.contains(key)
                     && buildsThisFrame < MAX_BUILDS_PER_FRAME
-                    && submitMeshBuild(cx, cz, chunk, false)) {
-                meshStates.put(key, Boolean.TRUE); // BUILDING
-                buildsThisFrame++;
+                    && meshStates.add(key)) { // claim BUILDING before submit:
+                // claiming first closes the window where a cross-thread
+                // invalidateChunk could double-submit the same build.
+                if (submitMeshBuild(cx, cz, chunk, false)) {
+                    buildsThisFrame++;
+                } else {
+                    meshStates.remove(key); // budget full: un-claim
+                }
             }
 
             if (mesh != null) {
-                long tD0 = System.nanoTime();
+                long tD0 = profileDrawSplit ? System.nanoTime() : 0L;
                 drawMeshIfVisible(mesh, cx, cz, camX, camY, camZ, frustum,
                         ChunkMesh::drawOpaque);
-                tDrawAccum += System.nanoTime() - tD0;
+                if (profileDrawSplit) tDrawAccum += System.nanoTime() - tD0;
             }
         }
         long tScan1 = System.nanoTime();
@@ -647,14 +705,27 @@ public class Renderer {
     /** MC-style center crosshair: shows exactly where the block pick ray
      *  lands. Drawn through the fixed-pipeline 2D path after the world pass
      *  so it never fights the 3D depth buffer. */
+    // GLFW size scratch + cached window size: this allocated two int[1] and
+    // hit glfwGetWindowSize every frame. The size is re-queried only when the
+    // camera's viewport revision moves (setAspect runs from the framebuffer
+    // size callback, which fires on every window resize).
+    private final int[] crosshairSizeW = new int[1];
+    private final int[] crosshairSizeH = new int[1];
+    private int crosshairW = -1, crosshairH = -1;
+    private int crosshairViewportRev = -1;
+
     private void drawCrosshair() {
-        long window = net.openvoxel.engine.ui.UIManager.get().getWindow();
-        int[] w = new int[1], h = new int[1];
-        org.lwjgl.glfw.GLFW.glfwGetWindowSize(window, w, h);
-        float cx = w[0] * 0.5f, cy = h[0] * 0.5f;
+        if (crosshairW < 0 || crosshairViewportRev != camera.getViewportRevision()) {
+            long window = net.openvoxel.engine.ui.UIManager.get().getWindow();
+            org.lwjgl.glfw.GLFW.glfwGetWindowSize(window, crosshairSizeW, crosshairSizeH);
+            crosshairW = crosshairSizeW[0];
+            crosshairH = crosshairSizeH[0];
+            crosshairViewportRev = camera.getViewportRevision();
+        }
+        float cx = crosshairW * 0.5f, cy = crosshairH * 0.5f;
         final float arm = 5f, thick = 1.5f;
 
-        net.openvoxel.engine.ui.GLUIRenderer.setup2DRendering(w[0], h[0]);
+        net.openvoxel.engine.ui.GLUIRenderer.setup2DRendering(crosshairW, crosshairH);
         // MC's crosshair: white with inverted-blend so it stays visible on
         // any background; plain alpha-white is fine here and matches the UI.
         net.openvoxel.engine.ui.GLUIRenderer.drawRect(cx - thick, cy - arm, thick * 2, arm * 2, 1f, 1f, 1f, 0.75f);
@@ -676,7 +747,7 @@ public class Renderer {
         long t0 = System.nanoTime();
         for (int i = 0; i < transQueueLen; i++) {
             TransItem ti = transQueue.get(i);
-            uploadModel(ti.relX, ti.relY, ti.relZ);
+            uploadChunkOffset(ti.relX, ti.relY, ti.relZ);
             ti.mesh.setProgram(shader.handle());
             drawer.accept(ti.mesh);
         }
@@ -691,9 +762,9 @@ public class Renderer {
                                    java.util.function.Consumer<ChunkMesh> drawer) {
         RenderStats.chunksTested++;
         // Camera-relative: the view matrix carries no translation, so chunk
-        // meshes (chunk-local vertices) are placed by a per-chunk model
-        // matrix whose translation is computed in f64 and cast to f32 —
-        // precision never degrades with distance from origin.
+        // meshes (chunk-local vertices) are placed by a per-chunk offset
+        // uniform computed in f64 and cast to f32 — precision never
+        // degrades with distance from origin.
         float relX = (float) (cx * (double) Chunk.SIZE - camX);
         float relY = (float) -(camY + Camera.EYE_OFFSET); // origin = eye
         float relZ = (float) (cz * (double) Chunk.SIZE - camZ);
@@ -707,7 +778,7 @@ public class Renderer {
             return;
         }
         RenderStats.chunksDrawn++;
-        uploadModel(relX, relY, relZ);
+        uploadChunkOffset(relX, relY, relZ);
         mesh.setProgram(shader.handle());
         drawer.accept(mesh);
         // Record translucent chunks for the translucent pass (same frame,
@@ -719,22 +790,54 @@ public class Renderer {
         }
     }
 
-    /** Translation-only model matrix written straight into matBuffer —
-     *  skips the Matrix4f identity/translation/get round-trip per chunk. */
-    private void uploadModel(float relX, float relY, float relZ) {
-        matBuffer.clear();
-        matBuffer.put(MODEL_IDENT).put(relX).put(relY).put(relZ).put(1f).flip();
-        shader.uniformMatrix4("model", matBuffer);
+    /** Per-chunk placement: a vec3 uniform instead of a mat4 — the old
+     *  model matrix was translation-only (identity rotation), so 3 floats
+     *  replace 16 per visible chunk per frame. The offsets are f64-computed
+     *  then f32-cast by the caller (see drawMeshIfVisible) — precision
+     *  never degrades with distance from origin. The chunk shader applies
+     *  it as position + uChunkOffset. */
+    private void uploadChunkOffset(float relX, float relY, float relZ) {
+        shader.uniform3f("uChunkOffset", relX, relY, relZ);
     }
 
     /** @param priority true for player block edits (fast lane), false for generation. */
     public void invalidateChunk(int cx, int cz, boolean priority) {
-        meshStates.remove(pack(cx, cz)); // allow rebuild
+        long key = pack(cx, cz);
+        if (!meshStates.add(key)) {
+            // A build is already in flight for this chunk (submitted, result
+            // queued, or meshing). The old code removed the marker and
+            // submitted anyway — during streaming waves the same chunk got
+            // remeshed several times over, each build discarding the last.
+            // Park the invalidation instead: the post-upload path (or the
+            // build-failure path) consumes it and rebuilds ONCE with the
+            // post-change state.
+            (priority ? dirtyAgainEdit : dirtyAgainGen).add(key);
+            return;
+        }
         Chunk chunk = world.getChunkIfLoaded(cx, cz);
-        if (chunk == null) return;
+        if (chunk == null) {
+            meshStates.remove(key); // allow rebuild (old behavior)
+            return;
+        }
         if (!submitMeshBuild(cx, cz, chunk, priority)) {
-            long key = pack(cx, cz);
+            meshStates.remove(key); // budget full: un-claim, defer
             if (deferredInvalidationSet.add(key)) deferredInvalidations.add(key);
+        }
+    }
+
+    /** Re-invalidate a chunk that changed while a build was in flight (see
+     *  invalidateChunk). Edit-lane marks win so player edits keep the fast
+     *  lane. Best-effort by design: never throws into the caller (this runs
+     *  from the drain loop and from mesher worker threads). */
+    private void consumeDirtyAgain(long key, int cx, int cz) {
+        try {
+            if (dirtyAgainEdit.remove(key)) {
+                invalidateChunk(cx, cz, true);
+            } else if (dirtyAgainGen.remove(key)) {
+                invalidateChunk(cx, cz, false);
+            }
+        } catch (Throwable ignored) {
+            // bookkeeping must never kill the drain or a worker thread
         }
     }
 
@@ -751,8 +854,15 @@ public class Renderer {
             } catch (Throwable t) {
                 // Without this, a meshing exception leaves the chunk
                 // stuck in BUILDING forever — a permanent hole.
-                meshStates.remove(pack(cx, cz));
+                long key = pack(cx, cz);
+                meshStates.remove(key);
                 if (!priority) genMeshPermits.release();
+                // Invalidations that parked as dirty-again during the failed
+                // build have no upload to wake them — hand them back now.
+                // At most one retry per real invalidation (the retry starts
+                // with a clean dirty-again slate), so a persistently failing
+                // chunk cannot loop.
+                consumeDirtyAgain(key, cx, cz);
                 System.err.println("[renderer] mesh failed for " + cx + "," + cz + ":");
                 t.printStackTrace();
             }
@@ -790,9 +900,12 @@ public class Renderer {
     }
 
     public void clearAllMeshes() {
-        for (ChunkMesh m : meshCache.values()) m.delete();
-        meshCache.clear();
+        // Delete GL resources for every mesh; removeIf(true) also empties
+        // the table in the same pass.
+        meshCache.removeIf((key, m) -> { m.delete(); return true; });
         meshStates.clear();
+        dirtyAgainGen.clear();
+        dirtyAgainEdit.clear();
         uploadedLightVersions.clear();
         pendingUpdates.clear();
         pendingEditUpdates.clear();
@@ -879,7 +992,10 @@ public class Renderer {
         float cover = bucket / 16f;
         net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
         if (cloudMesh == null) cloudMesh = gfx.createMesh(new int[]{3, 4}, false);
-        java.util.ArrayList<Float> out = new java.util.ArrayList<>();
+        // Reused flat array + persistent direct buffer (see fields) — no
+        // per-rebuild boxing or direct-memory malloc.
+        float[] out = cloudVerts;
+        int n = 0;
         for (int i = -CLOUD_RADIUS; i <= CLOUD_RADIUS; i++) {
             for (int j = -CLOUD_RADIUS; j <= CLOUD_RADIUS; j++) {
                 if (cloudCellHash(ax + i, az + j) >= cover) continue;
@@ -888,19 +1004,22 @@ public class Renderer {
                 float x0 = i * CLOUD_CELL + 1f, z0 = j * CLOUD_CELL + 1f;
                 float x1 = (i + 1) * CLOUD_CELL - 1f, z1 = (j + 1) * CLOUD_CELL - 1f;
                 // Two triangles: pos(3) + color(4), rgb unused (uTint in shader).
-                float[] q = {
-                    x0, 0f, z0, 1f, 1f, 1f, a,  x1, 0f, z0, 1f, 1f, 1f, a,  x1, 0f, z1, 1f, 1f, 1f, a,
-                    x0, 0f, z0, 1f, 1f, 1f, a,  x1, 0f, z1, 1f, 1f, 1f, a,  x0, 0f, z1, 1f, 1f, 1f, a,
-                };
-                for (float v : q) out.add(v);
+                out[n++] = x0; out[n++] = 0f; out[n++] = z0; out[n++] = 1f; out[n++] = 1f; out[n++] = 1f; out[n++] = a;
+                out[n++] = x1; out[n++] = 0f; out[n++] = z0; out[n++] = 1f; out[n++] = 1f; out[n++] = 1f; out[n++] = a;
+                out[n++] = x1; out[n++] = 0f; out[n++] = z1; out[n++] = 1f; out[n++] = 1f; out[n++] = 1f; out[n++] = a;
+                out[n++] = x0; out[n++] = 0f; out[n++] = z0; out[n++] = 1f; out[n++] = 1f; out[n++] = 1f; out[n++] = a;
+                out[n++] = x1; out[n++] = 0f; out[n++] = z1; out[n++] = 1f; out[n++] = 1f; out[n++] = 1f; out[n++] = a;
+                out[n++] = x0; out[n++] = 0f; out[n++] = z1; out[n++] = 1f; out[n++] = 1f; out[n++] = 1f; out[n++] = a;
             }
         }
-        float[] verts = new float[out.size()];
-        for (int k = 0; k < verts.length; k++) verts[k] = out.get(k);
-        cloudVertexCount = verts.length;
-        java.nio.FloatBuffer fb = org.lwjgl.BufferUtils.createFloatBuffer(verts.length);
-        fb.put(verts).flip();
-        gfx.uploadMeshData(cloudMesh, fb, verts.length);
+        cloudVertexCount = n;
+        if (cloudUploadBuf == null) {
+            cloudUploadBuf = org.lwjgl.BufferUtils.createFloatBuffer(CLOUD_MAX_FLOATS);
+        }
+        java.nio.FloatBuffer fb = cloudUploadBuf;
+        fb.clear();
+        fb.put(out, 0, n).flip();
+        gfx.uploadMeshData(cloudMesh, fb, n);
     }
 
     /** Cloud layer: drifting quads at CLOUD_Y, coverage from SkyState. */
@@ -1191,14 +1310,18 @@ public class Renderer {
     }
 
     private void removeMesh(int centerCx, int centerCz, int radius) {
-        meshCache.entrySet().removeIf(e -> {
-            long key = e.getKey();
+        meshCache.removeIf((key, mesh) -> {
             int cx = (int) (key >> 32);
             int cz = (int) (key & 0xFFFFFFFFL);
             boolean far = Math.abs(cx - centerCx) > radius || Math.abs(cz - centerCz) > radius;
             if (far) {
-                e.getValue().delete();
+                mesh.delete();
                 meshStates.remove(key);
+                // Parked dirty-again marks die with the eviction: the chunk
+                // is outside the scan radius, so no rebuild would ever be
+                // visible; a later re-entry rebuilds via the scan path.
+                dirtyAgainGen.remove(key);
+                dirtyAgainEdit.remove(key);
                 uploadedLightVersions.remove(key);
             }
             return far;

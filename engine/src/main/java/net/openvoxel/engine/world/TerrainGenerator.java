@@ -35,6 +35,27 @@ public class TerrainGenerator {
     private static final int LAVA_LEVEL = 20;
     private final java.util.Random treeRand = new java.util.Random();
 
+    /** Integral-column height memo. Worldgen queries the same columns over
+     *  and over across chunk borders — carveTunnels alone re-derives 169
+     *  origin heights per chunk, and structure rolls overlap pass-1 columns.
+     *  height is a pure function of (seed, x, z), so a bounded LRU is exact.
+     *  Synchronized: the client generates on its worker pool and the server
+     *  on its streaming pool. */
+    private final java.util.LinkedHashMap<Long, Integer> heightMemo =
+            new java.util.LinkedHashMap<Long, Integer>(256, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(java.util.Map.Entry<Long, Integer> eldest) {
+                    return size() > 4096;
+                }
+            };
+    /** Regional tunnel density memo (keyed by origin-chunk center column):
+     *  every chunk re-derives the same 169 origin points. */
+    private final java.util.LinkedHashMap<Long, Double> tunnelDensityMemo =
+            new java.util.LinkedHashMap<Long, Double>(256, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(java.util.Map.Entry<Long, Double> eldest) {
+                    return size() > 4096;
+                }
+            };
+
     public static final int SEA_LEVEL = 92;
 
     // Height band constants (tuned against Chunk.HEIGHT = 512).
@@ -110,6 +131,35 @@ public class TerrainGenerator {
      * Base height for a column (top solid block y + 1, i.e. first air y).
      */
     public int height(double x, double z) {
+        // Integral-column fast path: every worldgen caller passes integer
+        // columns, and the same columns are re-derived across chunk borders
+        // (tunnel origins alone re-run height 169× per chunk). Non-integral
+        // callers (precipitation at a player position) skip the memo.
+        if (x >= Integer.MIN_VALUE && x <= Integer.MAX_VALUE
+                && z >= Integer.MIN_VALUE && z <= Integer.MAX_VALUE
+                && x == (long) x && z == (long) z) {
+            return heightMemoized((int) x, (int) z);
+        }
+        return heightUncached(x, z);
+    }
+
+    /** Memoized lookup for integer columns. The heavy fbm chain runs
+     *  OUTSIDE the lock (two racing threads may compute the same value;
+     *  the function is deterministic, so either answer is identical). */
+    private int heightMemoized(int xi, int zi) {
+        final long key = (((long) xi) << 32) | (zi & 0xffffffffL);
+        synchronized (heightMemo) {
+            Integer hit = heightMemo.get(key);
+            if (hit != null) return hit;
+        }
+        int h = heightUncached(xi, zi);
+        synchronized (heightMemo) {
+            heightMemo.put(key, h);
+        }
+        return h;
+    }
+
+    private int heightUncached(double x, double z) {
         double cont = continentalness(x, z);
         double ero  = erosion(x, z);
         double ridge = ridged(x, z);
@@ -292,14 +342,30 @@ public class TerrainGenerator {
      *  structures. {@code heights} is the chunk's surface-height array
      *  (x*16+z indexing) so the carver can stay buried without re-running
      *  the full height computation. */
+    /** Regional tunnel density at an origin-chunk center, memoized: every
+     *  chunk re-derives the same 169 origin points from its neighbors.
+     *  Computed outside the lock like the height memo. */
+    private double tunnelDensity(int hcx, int hcz) {
+        final long key = (((long) hcx) << 32) | (hcz & 0xffffffffL);
+        synchronized (tunnelDensityMemo) {
+            Double hit = tunnelDensityMemo.get(key);
+            if (hit != null) return hit;
+        }
+        double region = clamp01(0.5 + 0.5 * caveRegion.fbm(hcx * 0.0016, hcz * 0.0016, 2, 2.0, 0.5));
+        double density = 0.2 + 2.0 * region * region;
+        synchronized (tunnelDensityMemo) {
+            tunnelDensityMemo.put(key, density);
+        }
+        return density;
+    }
+
     public void carveTunnels(Chunk chunk, int cx, int cz, int[] heights) {
         for (int ox = cx - TUNNEL_RADIUS; ox <= cx + TUNNEL_RADIUS; ox++) {
             for (int oz = cz - TUNNEL_RADIUS; oz <= cz + TUNNEL_RADIUS; oz++) {
                 int hcx = ox * 16 + 8, hcz = oz * 16 + 8;
                 int h = height(hcx, hcz);
                 if (h <= SEA_LEVEL + 6) continue; // no tunnels under oceans
-                double region = clamp01(0.5 + 0.5 * caveRegion.fbm(hcx * 0.0016, hcz * 0.0016, 2, 2.0, 0.5));
-                double density = 0.2 + 2.0 * region * region;
+                double density = tunnelDensity(hcx, hcz);
                 java.util.Random rng = new java.util.Random(tunnelSeed(ox, oz));
                 // Quiet regions mostly skip tunnel generation entirely.
                 if (rng.nextDouble() > density * 0.6) continue;
@@ -452,8 +518,15 @@ public class TerrainGenerator {
      *  Only on high terrain, never in ocean/forest/snow. Bowl-shaped: deeper
      *  toward the blob centre. */
     int poolDepth(int wx, int wz, int h) {
+        return poolDepth(wx, wz, h, temperature(wx, wz));
+    }
+
+    /** Overload taking the column's precomputed temperature — generateChunk
+     *  already derives it once per column for the biome lookup, so this
+     *  saves one temperature fbm (2 octaves) per column. */
+    int poolDepth(int wx, int wz, int h, double temp) {
         if (h < HILLS + 4) return 0;
-        if (temperature(wx, wz) < -0.25) return 0;
+        if (temp < -0.25) return 0;
         if (treeNoise.fbm(wx * 0.005, wz * 0.005, 2, 2.0, 0.5) > 0.15) return 0;
         double p = poolField(wx, wz);
         if (p < 0.62) return 0;

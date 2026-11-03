@@ -315,6 +315,13 @@ public class World {
                 int h = terrain.height(wx, wz);
                 heights[x * size + z] = h;
 
+                // Column climate, derived ONCE: soil, surface and pool rules
+                // all consult the same temperature/humidity fbm pair, which
+                // previously re-ran three times per column.
+                double temp = terrain.temperature(wx, wz);
+                double hum = terrain.humidity(wx, wz);
+                Biome biome = BiomeRegistry.select(temp, hum, h);
+
                 // Bedrock floor
                 chunk.setState(x, 0, z, BlockType.BEDROCK.getId());
 
@@ -326,13 +333,13 @@ public class World {
                 }
 
                 // Soil band
-                int soilId = terrain.soilBlock(wx, wz, h);
+                int soilId = biome.soil.getId();
                 for (int y = Math.max(1, bodyEnd + 1); y <= h - 2; y++) {
                     chunk.setState(x, y, z, soilId);
                 }
 
                 // Surface block
-                chunk.setState(x, h - 1, z, terrain.surfaceBlock(wx, wz, h));
+                chunk.setState(x, h - 1, z, biome.surface.getId());
 
                 // Water above the surface up to sea level (ocean/lake fill)
                 if (h <= SEA_LEVEL) {
@@ -342,7 +349,7 @@ public class World {
                 }
 
                 // Surface lava pool: dig a shallow bowl, fill with lava.
-                int pd = terrain.poolDepth(wx, wz, h);
+                int pd = terrain.poolDepth(wx, wz, h, temp);
                 if (pd > 0) {
                     for (int y = h - pd; y < h; y++) {
                         chunk.setState(x, y, z, BlockType.LAVA.getId());
@@ -437,5 +444,9 @@ public class World {
 	 *  exits. */
 	public void close() {
 		genPool.shutdownNow();
+		// SaveManager keeps persistent world.dat handles open for its
+		// lifetime (one read, one write — see its class docs); release
+		// them here so long-lived processes don't leak fds per world.
+		if (saveManager != null) saveManager.close();
 	}
 }

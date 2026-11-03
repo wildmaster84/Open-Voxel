@@ -184,6 +184,16 @@ public final class ChunkMesher {
         }
         if (lightVersionAtBuild != chunk.lastBuiltLightInputs()) {
             lightEngine.rebuildSkylightForChunk(world, cx, cz, chunk);
+            // The rebuild itself bumps this chunk's lightVersion (and can
+            // bump a neighbor's skylightVersion), so the pre-rebuild sum is
+            // already stale. Recompute AFTER the rebuild and store THAT, or
+            // the next mesh sees a "changed" sum and re-runs a
+            // confirm-nothing relight.
+            lightVersionAtBuild = chunk.lightVersion();
+            for (int i = 0; i < 4; i++) {
+                Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
+                if (nb != null) lightVersionAtBuild += nb.skylightVersion();
+            }
             chunk.setLastBuiltLightInputs(lightVersionAtBuild);
         }
 
@@ -251,9 +261,18 @@ public final class ChunkMesher {
                         // at mesh time so no state bits are needed): a
                         // perpendicular stair behind makes an inner corner,
                         // one in front makes an outer corner.
-                        float[][] quads = type.getShape() == net.openvoxel.engine.world.block.BlockShape.STAIRS
-                            ? cornerStairQuads(world, cx, cz, chunk, x, y, z, state)
-                            : type.getShape().quads(state);
+                        BlockShape shape = type.getShape();
+                        float[][] quads;
+                        int[] quadFaces; // precomputed face per quad (null → geometric scan)
+                        if (shape == BlockShape.STAIRS) {
+                            // Corner stairs resolve per-instance (MC corner
+                            // rule): dynamic quad list, no precomputed table.
+                            quads = cornerStairQuads(world, cx, cz, chunk, x, y, z, state);
+                            quadFaces = null;
+                        } else {
+                            quads = shape.quads(state);
+                            quadFaces = shape.faceIndices(state);
+                        }
                         Map<Texture, Batch> batchMap = translucentBlock ? trans : opaque;
                         for (int q = 0; q < quads.length; q++) {
                             // Cull face from GEOMETRY, not quad index: a quad
@@ -263,8 +282,11 @@ public final class ChunkMesher {
                             // a slab's mid-height face (y=0.5) vanished when a
                             // solid block sat a cell above/below, and a door's
                             // interior panel face (at 1-T) vanished next to a
-                            // solid pillar.
-                            int face = faceForQuad(quads[q]);
+                            // solid pillar. The geometric result is constant
+                            // per shape, so static tables carry it precomputed
+                            // (BlockShape.faceIndices); only dynamic shapes
+                            // (corner stairs, models) still scan here.
+                            int face = (quadFaces != null) ? quadFaces[q] : faceForQuad(quads[q]);
                             if (face >= 0) {
                                 long nState = neighborState(world, cx, cz, chunk, x, y, z, face);
                                 if (!shouldDrawFace(type, state, face, nState)) continue;
@@ -283,8 +305,9 @@ public final class ChunkMesher {
         for (Map.Entry<Texture, Batch> e : opaque.entrySet()) o.put(e.getKey(), e.getValue().toVerts());
         Map<Texture, Verts> t = new HashMap<>(trans.size());
         for (Map.Entry<Texture, Batch> e : trans.entrySet()) t.put(e.getKey(), e.getValue().toVerts());
-        // Y bounds across all batches (stride 8: y is float 1). One linear
-        // scan per chunk — negligible next to the meshing itself.
+        // Y bounds across all batches (stride 9 = FLOATS_PER_VERTEX: y is
+        // float 1). One linear scan per chunk — negligible next to the
+        // meshing itself.
         float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         for (Verts v : o.values()) {
             for (int i = 1; i < v.size; i += FLOATS_PER_VERTEX) {
@@ -333,26 +356,11 @@ public final class ChunkMesher {
     }
 
     /** Outward face of a shape quad, or -1 for interior quads (stair steps'
-     *  vertical faces). Derived from position, not winding. */
+     *  vertical faces). Derived from position, not winding. Geometric
+     *  fallback for dynamic shapes without a precomputed face table —
+     *  static shapes get theirs from BlockShape.faceIndices instead. */
     private static int faceForQuad(float[] v) {
-        final float e = 1e-4f;
-        boolean x0 = true, x1 = true, y0 = true, y1 = true, z0 = true, z1 = true;
-        for (int i = 0; i < 6; i++) {
-            float x = v[i * 5], y = v[i * 5 + 1], z = v[i * 5 + 2];
-            if (Math.abs(x) > e)     x0 = false;
-            if (Math.abs(x - 1) > e) x1 = false;
-            if (Math.abs(y) > e)     y0 = false;
-            if (Math.abs(y - 1) > e) y1 = false;
-            if (Math.abs(z) > e)     z0 = false;
-            if (Math.abs(z - 1) > e) z1 = false;
-        }
-        if (y1) return 0; // top
-        if (y0) return 1; // bottom
-        if (x0) return 2; // left
-        if (x1) return 3; // right
-        if (z0) return 4; // front
-        if (z1) return 5; // back
-        return -1;
+        return FaceRenderer.faceOfQuad(v);
     }
 
     /** Neighbor state for a model quad's approximate face direction. */
@@ -379,9 +387,15 @@ public final class ChunkMesher {
 
         BlockType nType = BlockType.fromId(nTid);
 
-        // Foliage (leaves): never culled by anything — leaf-vs-leaf faces
-        // always draw (fancy leaves), and leaves never hide neighbors.
-        if (type.isFoliage()) return true;
+        // Foliage (leaves): cull ONLY against a fully-occluding OPAQUE
+        // neighbor (e.g. the dirt a leaf block sits on). Leaf-vs-air,
+        // leaf-vs-leaf (fancy leaves) and leaf-vs-translucent
+        // (water/glass) faces still draw, and leaves never hide neighbors.
+        if (type.isFoliage()) {
+            return !(nType.getShape().occludes(nState)
+                    && nType.renderLayer() != RenderLayer.TRANSLUCENT
+                    && !nType.isFoliage());
+        }
 
         // Opaque face against foliage: draw it (leaves are see-through).
         if (nType.isFoliage()) return true;
@@ -441,7 +455,11 @@ public final class ChunkMesher {
         // derived AO gives identical results on full-cube corners, so plain
         // terrain is unchanged.
         float shade = faceShade(lightFace);
-        boolean useAO = type.renderLayer() != RenderLayer.TRANSLUCENT;
+        // Foliage skips AO: leaves don't cast AO (isSolidState excludes
+        // them), so their own AO is flat 1.0 anyway — skipping saves
+        // vertexAO's 18 world.getState probes per quad on the most
+        // numerous see-through blocks. Minor visual change on leaves only.
+        boolean useAO = type.renderLayer() != RenderLayer.TRANSLUCENT && !type.isFoliage();
         // Sideways logs (and future axis blocks): rotate the bark texture
         // 90 degrees so its grain follows the log's axis. Default face UVs
         // map V to Y on side faces; for a log lying on X or Z the grain must
@@ -547,7 +565,8 @@ public final class ChunkMesher {
         // Boundary quads of cullable models get real per-vertex AO (position-
         // derived, so rotated/flipped variants shade correctly). Interior and
         // no-cull quads stay flat.
-        boolean useAO = cullFace >= 0 && type.renderLayer() != RenderLayer.TRANSLUCENT;
+        boolean useAO = cullFace >= 0 && type.renderLayer() != RenderLayer.TRANSLUCENT
+                && !type.isFoliage(); // foliage AO is flat 1.0 anyway — skip the probes
         float shade = faceShade(cullFace);
         float layer = layerOf(tex);
 

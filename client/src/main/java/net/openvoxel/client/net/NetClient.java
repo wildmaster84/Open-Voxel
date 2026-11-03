@@ -585,22 +585,51 @@ public class NetClient {
         }
     }
 
+    /** Per-thread inflater + inflate buffer. inflateStates runs only on the
+     *  net-reader thread (one per connection); ThreadLocal keeps the reuse
+     *  safe even if that ever changes. Never end()ed: the JDK 9+ cleaner
+     *  frees the native inflater once the thread dies and the ThreadLocal
+     *  becomes unreachable. */
+    private static final ThreadLocal<Inflater> INFLATER = ThreadLocal.withInitial(Inflater::new);
+
+    /** Largest rawLen the per-thread buffer is allowed to grow to: the
+     *  biggest legit payload is the RAW format (1 + 131072*8 bytes); a
+     *  hostile/buggy server advertising more gets a one-off allocation
+     *  instead of pinning a giant buffer per thread forever. */
+    private static final int RAW_BUF_MAX = (1 << 20) + 1024;
+
+    private static final ThreadLocal<byte[]> RAW_BUF = ThreadLocal.withInitial(() -> new byte[0]);
+
     private static long[] inflateStates(byte[] comp, int rawLen) throws IOException {
-        byte[] raw = new byte[rawLen];
-        // NOTE: no try-with-resources — Inflater.close() only exists on JDK
-        // 12+; the launcher ships jre-11 and TW-R would compile (against a
-        // newer javac API) then NoSuchMethodError at runtime.
-        Inflater inf = new Inflater();
+        // NOTE: Inflater stays in a ThreadLocal and is reset() per chunk —
+        // no end() per use (native memory is reclaimed by the cleaner on
+        // thread death), and no try-with-resources: Inflater only became
+        // AutoCloseable in JDK 12; the launcher ships jre-11 and TW-R would
+        // compile (against a newer javac API) then NoSuchMethodError at
+        // runtime.
+        byte[] raw;
+        if (rawLen > 0 && rawLen <= RAW_BUF_MAX) {
+            raw = RAW_BUF.get();
+            if (raw.length < rawLen) {
+                raw = new byte[rawLen];
+                RAW_BUF.set(raw);
+            }
+        } else {
+            raw = new byte[rawLen]; // oversized/invalid: don't grow the cache
+        }
+        Inflater inf = INFLATER.get();
+        inf.reset();
         try {
             inf.setInput(comp);
             int got = inf.inflate(raw);
             if (got != rawLen) throw new IOException("short chunk inflate: " + got + "/" + rawLen);
         } catch (java.util.zip.DataFormatException e) {
             throw new IOException("bad chunk data: " + e.getMessage());
-        } finally {
-            inf.end();
         }
         try {
+            // raw may be LONGER than rawLen (grown to the max seen so far) —
+            // fine: ChunkCodec.decode only lower-bounds on payload.length
+            // and reads exactly the encoded structure, never past it.
             return ChunkCodec.decode(raw);
         } catch (IllegalArgumentException e) {
             throw new IOException("bad chunk payload: " + e.getMessage());

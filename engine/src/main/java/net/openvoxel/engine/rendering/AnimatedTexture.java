@@ -1,13 +1,7 @@
 package net.openvoxel.engine.rendering;
 
-import org.lwjgl.system.MemoryStack;
-import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.stb.STBImage;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
-import java.nio.IntBuffer;
-import java.nio.file.Path;
 
 public class AnimatedTexture extends Texture {
 	private final int frames;
@@ -36,7 +30,7 @@ public class AnimatedTexture extends Texture {
 		this.frameDuration = Math.max(0.01f, frameDurationSeconds);
 		this.pingPong = (pingPongOverride != null)
 				? pingPongOverride
-				: detectPingPong(filepath, frames);
+				: detectPingPong(frames);
 	}
 
 	public void update(float deltaSeconds) {
@@ -60,46 +54,28 @@ public class AnimatedTexture extends Texture {
 	 *  wrap-around strip (water) the last frame flows smoothly into the
 	 *  first, so last->first pixel diff ~= consecutive-frame diff. In a
 	 *  ping-pong strip (lava) frames 0 and N-1 are opposite ends of the
-	 *  cycle, so the wrap diff dwarfs the typical step. */
-	private static boolean detectPingPong(String filepath, int frames) {
-		if (frames < 3) return false;
-		try (MemoryStack stack = MemoryStack.stackPush()) {
-			IntBuffer w = stack.mallocInt(1);
-			IntBuffer h = stack.mallocInt(1);
-			IntBuffer c = stack.mallocInt(1);
-			// Disk first, then classpath (jar) -- same fallback chain as Texture.decode.
-			ByteBuffer img = STBImage.stbi_load(Path.of("./", filepath).toString(), w, h, c, 4);
-			if (img == null) img = loadFromResource(filepath, w, h, c);
-			if (img == null) return false;
-			try {
-				int width = w.get(0);
-				int frameBytes = width * width * 4;
-				long consecSum = 0;
-				for (int f = 0; f < frames - 1; f++)
-					consecSum += frameDiff(img, f * frameBytes, (f + 1) * frameBytes, frameBytes);
-				double avgConsec = (double) consecSum / (frames - 1);
-				long wrap = frameDiff(img, (frames - 1) * frameBytes, 0, frameBytes);
-				return wrap > avgConsec * 2.5;
-			} finally {
-				STBImage.stbi_image_free(img);
-			}
-		} catch (IOException | RuntimeException t) {
-			return false; // headless / unreadable: linear default
-		}
-	}
-
-	/** Classpath (jar) fallback mirroring Texture.decode: reads the resource
-	 *  and decodes via stbi_load_from_memory so animation strips bundled in
-	 *  the jar still get ping-pong detection. */
-	private static ByteBuffer loadFromResource(String filepath, IntBuffer w, IntBuffer h, IntBuffer c) throws IOException {
-		try (InputStream in = AnimatedTexture.class.getClassLoader().getResourceAsStream(filepath)) {
-			if (in == null) return null;
-			byte[] bytes = in.readAllBytes();
-			ByteBuffer src = MemoryUtil.memAlloc(bytes.length).put(bytes).flip();
-			ByteBuffer img = STBImage.stbi_load_from_memory(src, w, h, c, 4);
-			MemoryUtil.memFree(src);
-			return img;
-		}
+	 *  cycle, so the wrap diff dwarfs the typical step.
+	 *
+	 *  Diffs the strip the constructor ALREADY decoded (super(filepath)
+	 *  -> pendingPixels) — the old implementation re-loaded and re-decoded
+	 *  the same file from disk just for this check. Byte layout is
+	 *  identical: both paths force 4 channels and stbi's vertical flip is
+	 *  global state, so the frame-to-frame diffs are bit-identical. For
+	 *  capped strips (capToMaxTextureSize keeps the file's LAST frames)
+	 *  the compared window shifts, but the signature survives: a tail
+	 *  window of a ping-pong strip still ends far from where it starts
+	 *  (wrap diff >> step diff), and a wrap-around strip stays smooth. */
+	private boolean detectPingPong(int frames) {
+		if (frames < 3 || pendingPixels == null) return false; // headless / undecoded: linear default
+		int frameBytes = width * width * 4;
+		long consecSum = 0;
+		for (int f = 0; f < frames - 1; f++)
+			consecSum += frameDiff(pendingPixels, pendingPixelOffset + f * frameBytes,
+					pendingPixelOffset + (f + 1) * frameBytes, frameBytes);
+		double avgConsec = (double) consecSum / (frames - 1);
+		long wrap = frameDiff(pendingPixels, pendingPixelOffset + (frames - 1) * frameBytes,
+				pendingPixelOffset, frameBytes);
+		return wrap > avgConsec * 2.5;
 	}
 
 	/** Sum of absolute byte differences between two frames (sampled). */

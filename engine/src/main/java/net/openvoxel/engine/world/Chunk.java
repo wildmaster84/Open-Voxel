@@ -157,6 +157,54 @@ public class Chunk {
         lightVersion.incrementAndGet();
     }
 
+    /** Scratch buffer for setAllStates — 32KB per calling thread. */
+    private static final ThreadLocal<long[]> SETALL_BUF =
+            ThreadLocal.withInitial(() -> new long[BlockSectionStorage.COUNT]);
+
+    /** Bulk state fill from a decoded network chunk payload, in codec order
+     *  (x*16+z)*HEIGHT+y. Equivalent to 131k setState calls, but builds each
+     *  section's palette once (boxing only distinct states instead of ~2.6MB
+     *  of Long garbage per chunk), skips all-air sections entirely, and
+     *  bumps the version counters once. Called on the render thread by
+     *  RemoteWorld.applyChunkData — the per-cell path cost 6-10ms per chunk
+     *  there. */
+    public void setAllStates(long[] states) {
+        long[] secBuf = SETALL_BUF.get();
+        for (int si = 0; si < SECTION_COUNT; si++) {
+            int yBase = si * SIZE;
+            // Gather section-local order ((yLocal*16+z)*16+x) from the
+            // codec's interleaved (x,z,y) layout.
+            boolean any = false;
+            int w = 0;
+            for (int yl = 0; yl < SIZE; yl++) {
+                for (int z = 0; z < SIZE; z++) {
+                    for (int x = 0; x < SIZE; x++) {
+                        long v = states[(x * SIZE + z) * HEIGHT + yBase + yl];
+                        secBuf[w++] = v;
+                        if (v != 0L) any = true;
+                    }
+                }
+            }
+            BlockSectionStorage s = sections[si];
+            if (s == null) {
+                if (!any) continue; // all-air section: stays null (reads as air)
+                s = secWrite(yBase);
+            }
+            s.setAll(secBuf);
+        }
+        dirty = true;
+        blockVersion.incrementAndGet();
+        lightVersion.incrementAndGet();
+    }
+
+    /** True if the section containing y has an emissive type in its palette
+     *  (null sections are all air — false). Lets the light engine skip the
+     *  131k-cell block-light scan for sections that can't emit. */
+    public boolean sectionPossibleEmission(int y) {
+        BlockSectionStorage s = sections[y >>> 4];
+        return s != null && s.possibleEmission();
+    }
+
     private static int lightCellIdx(int x, int y, int z) {
         return (y * SIZE + z) * SIZE + x;
     }
@@ -228,6 +276,15 @@ public class Chunk {
         // Under this chunk's monitor: LightEngine's cross-chunk cell writes
         // also hold it, so publish and inbound writes never interleave.
         synchronized (this) {
+            // All-zero guard: chunks with no emitters (the common case) must
+            // not allocate a 64KB packed array that stays zero forever —
+            // null already reads as dark, so only publish when there is
+            // light to store or an existing array to clear.
+            boolean any = false;
+            for (int i = 0; i < working.length; i++) {
+                if (working[i] != 0) { any = true; break; }
+            }
+            if (!any && blockLight == null) return;
             boolean changed = false;
             byte[] a = blockLightLight();
             for (int i = 0; i < a.length; i++) {
@@ -250,6 +307,13 @@ public class Chunk {
      */
     public void publishSkylight(byte[] working) {
         synchronized (this) {
+            // Same all-zero guard as block light (fully-enclosed cave
+            // chunks): null reads as dark, don't allocate for darkness.
+            boolean any = false;
+            for (int i = 0; i < working.length; i++) {
+                if (working[i] != 0) { any = true; break; }
+            }
+            if (!any && skyLight == null) return;
             boolean changed = false;
             byte[] a = skyLightLight();
             for (int i = 0; i < a.length; i++) {

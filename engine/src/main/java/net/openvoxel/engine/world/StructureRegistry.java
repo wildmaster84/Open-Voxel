@@ -217,8 +217,21 @@ public final class StructureRegistry {
             long h = mix(seed, wx, wz, g.name);
             double r = ((h >>> 16) & 0xFFFF) / 65535.0;
             double chance = rules.chance;
-            if (rules.forestChance >= 0 && terrain.forestDensity(wx, wz) > 0.15)
-                chance = rules.forestChance;
+            // Forest gating is an AND of two chances (base and forest). The
+            // fbm forestDensity call is expensive and only matters when the
+            // two branches DISAGREE for this roll: if r is below BOTH
+            // chances it wins either way; at or above BOTH it loses either
+            // way. Only in [lo, hi) does the density flip the outcome, so
+            // that is the only band that pays for it. Distribution is
+            // unchanged — every r still resolves to the same winner.
+            if (rules.forestChance >= 0) {
+                double fc = rules.forestChance;
+                double lo = Math.min(chance, fc);
+                double hi = Math.max(chance, fc);
+                if (r >= hi) continue; // loses with AND without the forest branch
+                if (r >= lo && terrain.forestDensity(wx, wz) > 0.15)
+                    chance = fc;
+            }
             if (r >= chance) continue;
 
             int y = terrain.height(wx, wz);
