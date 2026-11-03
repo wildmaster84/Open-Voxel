@@ -47,6 +47,10 @@ public class SaveManager {
      *  observes a different length, another writer (or a stale in-memory
      *  view) touched the file and the index is rebuilt before trusting it. */
     private long indexFileLength = -1;
+	/** Set when the in-memory index changed but the sidecar was not rewritten.
+	 *  Staleness is safe: open() rescans when world.dat length != indexFileLength. */
+	private boolean indexDirty = false;
+	private long lastSidecarWrite = 0;
 
     /** Persistent handles, one per mode, opened lazily and kept for this
      *  SaveManager's lifetime ({@link #close()} releases them). loadChunk
@@ -273,7 +277,7 @@ public class SaveManager {
         File dst = new File(worldDir, "world.idx");
         try {
             java.io.DataOutputStream dos = new java.io.DataOutputStream(
-                    new java.io.FileOutputStream(tmp));
+                    new java.io.BufferedOutputStream(new java.io.FileOutputStream(tmp), 1 << 16));
             try {
                 dos.writeBytes(SIDECAR_MAGIC);
                 dos.writeInt(SIDECAR_VER);
@@ -296,8 +300,19 @@ public class SaveManager {
                 java.nio.file.Files.move(tmp.toPath(), dst.toPath(),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
+            lastSidecarWrite = System.currentTimeMillis();
+            indexDirty = false;
         } catch (IOException e) {
             tmp.delete(); // stale .tmp must not linger as junk
+        }
+    }
+
+    /** Persists the sidecar index if entries changed since the last write.
+     *  Bulk savers (world close) call this once instead of paying a full
+     *  index rewrite per chunk. */
+    public void flushSidecar() {
+        synchronized (ioLock) {
+            if (indexDirty) writeSidecarIndex();
         }
     }
 
@@ -379,9 +394,15 @@ public class SaveManager {
                     index.put(key, newEntry);
                     indexFileLength = raf.getFilePointer();
                 }
-                // The index (and possibly the file length) changed: persist
-                // the sidecar so the next open skips the scan. Best-effort.
-                writeSidecarIndex();
+                // The index (and possibly the file length) changed: mark the
+                // sidecar dirty. Rewriting it per chunk made bulk saves
+                // O(chunks x index entries) — with ~24k entries that was
+                // ~35M syscalls on world close. Flush lazily instead (see
+                // flushSidecar); staleness is safe because open() rescans
+                // when world.dat length != indexFileLength.
+                indexDirty = true;
+                long now = System.currentTimeMillis();
+                if (now - lastSidecarWrite >= 5_000L) writeSidecarIndex();
             } finally {
                 if (lock != null) lock.release();
             }

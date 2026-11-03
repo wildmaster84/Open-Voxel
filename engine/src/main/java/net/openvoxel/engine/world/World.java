@@ -291,6 +291,8 @@ public class World {
    		}
            
        }
+       // One sidecar rewrite for the whole bulk save instead of per chunk.
+       saveManager.flushSidecar();
     	saveEntities();
    }
 

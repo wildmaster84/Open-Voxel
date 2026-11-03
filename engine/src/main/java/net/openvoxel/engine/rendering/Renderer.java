@@ -243,8 +243,10 @@ public class Renderer {
         // Pre-stock the chunk-mesh pool: first-time chunk meshes during
         // world load otherwise pay ~0.4ms of glGenVertexArrays each on Intel
         // (thousands during initial load = the load-time hitch storm).
-        ((net.openvoxel.engine.gfx.OpenGLGfx) net.openvoxel.engine.gfx.Gfx.get())
-                .warmMeshPool(new int[]{3, 2, 1, 1, 1, 1}, 1536);
+        if (net.openvoxel.engine.gfx.Gfx.get() instanceof net.openvoxel.engine.gfx.OpenGLGfx) {
+            ((net.openvoxel.engine.gfx.OpenGLGfx) net.openvoxel.engine.gfx.Gfx.get())
+                    .warmMeshPool(ChunkMesh.PACKED, 1536);
+        }
     }
 
     private static float dayAmount(float t) {
@@ -473,12 +475,12 @@ public class Renderer {
             float ctorMs = (System.nanoTime() - tCtor0) / 1_000_000f;
             RenderStats.drainCtorMs += ctorMs;
             if (ctorMs > RenderStats.drainCtorMaxMs) RenderStats.drainCtorMaxMs = ctorMs;
-            for (Map.Entry<Texture, ChunkMesher.Verts> e : pm.result.opaque.entrySet()) {
-                mesh.addOpaque(e.getKey(), e.getValue());
-            }
-            for (Map.Entry<Texture, ChunkMesher.Verts> e : pm.result.translucent.entrySet()) {
-                mesh.addTranslucent(e.getKey(), e.getValue());
-            }
+        for (ChunkMesher.Piece p : pm.result.opaque) {
+            mesh.addOpaque(p.texture, p.verts);
+        }
+        for (ChunkMesher.Piece p : pm.result.translucent) {
+            mesh.addTranslucent(p.texture, p.verts);
+        }
             long tAddsEnd = System.nanoTime();
             // mid = new ChunkMesh + add loops (cc/aas are inside); tail =
             // setBounds + releaseMeshArrays + permit. If upMs spikes while

@@ -102,12 +102,80 @@ public interface Gfx {
     void bindTextureArray(long handle, int unit);
 
     // ---- meshes ----
+    /** Typed vertex layout: per-attribute component count + data type.
+     *  Packed formats (normalized shorts/bytes) shrink chunk meshes ~2.25x
+     *  versus all-float (36B -> 16B per vertex), cutting both VRAM footprint
+     *  and upload bytes. Immutable; equality/hashing over the encoded
+     *  per-attribute array so backends can key caches on it. */
+    static final class VertexLayout {
+        public static final int T_FLOAT = 0;       // 4 bytes per component
+        public static final int T_USHORT_NORM = 1; // 2B unsigned short, shader sees 0..1
+        public static final int T_UBYTE_NORM = 2;  // 1B unsigned byte,  shader sees 0..1
+
+        public final int[] counts;  // components per attribute (1..4)
+        public final int[] types;  // data type per attribute
+        public final int strideBytes;
+        /** Compact per-attribute encoding: (type << 4) | count. All-float
+         *  layouts encode to the SAME values as the legacy attribSizes
+         *  (type 0), so existing cache keys are unchanged. */
+        public final int[] encoded;
+
+        public VertexLayout(int[] counts, int[] types) {
+            if (counts.length != types.length)
+                throw new IllegalArgumentException("counts/types length mismatch");
+            this.counts = counts.clone();
+            this.types = types.clone();
+            this.encoded = new int[counts.length];
+            int stride = 0;
+            for (int i = 0; i < counts.length; i++) {
+                int c = counts[i], t = types[i];
+                if (c < 1 || c > 4) throw new IllegalArgumentException("attrib count " + c);
+                stride += c * componentBytes(t);
+                this.encoded[i] = (t << 4) | c;
+            }
+            this.strideBytes = stride;
+        }
+
+        public static int componentBytes(int type) {
+            switch (type) {
+                case T_FLOAT: return 4;
+                case T_USHORT_NORM: return 2;
+                case T_UBYTE_NORM: return 1;
+                default: throw new IllegalArgumentException("type " + type);
+            }
+        }
+
+        /** All-float layout from legacy attribSizes (floats per attribute). */
+        public static VertexLayout floats(int[] attribSizes) {
+            return new VertexLayout(attribSizes, new int[attribSizes.length]);
+        }
+
+        public boolean allFloat() {
+            for (int t : types) if (t != T_FLOAT) return false;
+            return true;
+        }
+
+        @Override public int hashCode() { return java.util.Arrays.hashCode(encoded); }
+        @Override public boolean equals(Object o) {
+            return o instanceof VertexLayout
+                    && java.util.Arrays.equals(encoded, ((VertexLayout) o).encoded);
+        }
+    }
+
     /** Creates an empty mesh. attribSizes are floats per vertex attribute,
      *  in order (e.g. {3,2,1,1,1} = pos, uv, ao, sky, block); the layout is
      *  fixed for the mesh's lifetime. dynamic = will be re-uploaded. */
     GfxMesh createMesh(int[] attribSizes, boolean dynamic);
+    /** Typed-layout variant for packed vertex formats. */
+    GfxMesh createMesh(VertexLayout layout, boolean dynamic);
     /** Uploads floatCount floats of interleaved vertex data (render thread). */
     void uploadMeshData(GfxMesh mesh, java.nio.FloatBuffer data, int floatCount);
+    /** Uploads byteCount bytes of interleaved vertex data (packed layouts). */
+    void uploadMeshData(GfxMesh mesh, java.nio.ByteBuffer data, int byteCount);
+    /** Attaches an element buffer to a mesh: indexCount unsigned-short
+     *  indices, little-endian, into the mesh's vertices. Once attached,
+     *  drawMesh draws indexed (TRIANGLES only). Static meshes only. */
+    void uploadIndexData(GfxMesh mesh, java.nio.ByteBuffer indices, int indexCount);
     /** Draws with the currently-bound program. asLines = LINES, else TRIANGLES. */
     void drawMesh(GfxMesh mesh, boolean asLines);
     /** Draws a vertex range of the mesh (per-part draws, e.g. player model). */
