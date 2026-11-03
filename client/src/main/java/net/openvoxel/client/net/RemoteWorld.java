@@ -49,6 +49,8 @@ public class RemoteWorld extends World {
                 for (int y = 0; y < Chunk.HEIGHT; y++)
                     chunk.setState(x, y, z, states[p++]);
         chunk.markFilled();
+        // The decoded array is transient scratch — return it to the codec pool.
+        net.openvoxel.engine.net.ChunkCodec.releaseStates(states);
     }
 
     /** Called on BLOCK_UPDATE. Returns true when the block actually
@@ -80,6 +82,16 @@ public class RemoteWorld extends World {
                 }
                 net.openvoxel.engine.particles.ParticleEngine.spawn(
                         "block_bits", x + 0.5, y + 0.5, z + 0.5, color);
+                net.openvoxel.engine.audio.SoundEngine.play(
+                        "block." + old.soundGroup() + ".break",
+                        x + 0.5, y + 0.5, z + 0.5);
+            } else if (oldType == BlockType.AIR.getId() && newType != BlockType.AIR.getId()) {
+                BlockType now = BlockType.fromId(newType);
+                if (now != null) {
+                    net.openvoxel.engine.audio.SoundEngine.play(
+                            "block." + now.soundGroup() + ".place",
+                            x + 0.5, y + 0.5, z + 0.5);
+                }
             }
             return true;
         }

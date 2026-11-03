@@ -20,6 +20,14 @@ public final class LightEngine {
 
     private static int pack(int x, int y, int z) { return (y << 8) | (z << 4) | x; }
 
+    /** BFS work queues are per-thread and reused across rebuilds: JFR showed
+     *  ~2.6 GB/min of int[] garbage from a fresh IntStack per relight (the
+     *  doubling growth copies dominate â€” queues can reach ~1M entries).
+     *  After warmup the thread's array is at peak size and rebuilds
+     *  allocate nothing. */
+    private static final ThreadLocal<IntStack> STACK =
+            ThreadLocal.withInitial(IntStack::new);
+
     private static final class IntStack {
         int[] data = new int[4096];
         int top = 0;
@@ -39,13 +47,14 @@ public final class LightEngine {
      *  singleplayer's client world and the integrated server's world - must
      *  not serialize against each other. Contract: one LightEngine per world
      *  (VoxelEngine creates it on world enter). */
-    private final Object rebuildLock = new Object();
-
     public void rebuildSkylightForChunk(World world, int cx, int cz, Chunk chunk) {
         if (chunk == null) return;
-        synchronized (rebuildLock) {
-            doRebuildSkylight(world, cx, cz, chunk);
-        }
+        // No global lock: working buffers are thread-local, own-chunk arrays
+        // are published under the chunk's own monitor, and cross-chunk cell
+        // writes synchronize on the TARGET chunk (see propagate). The old
+        // global rebuildLock serialized every mesher thread through one
+        // full relight at a time â€” that was the frame-time cliff.
+        doRebuildSkylight(world, cx, cz, chunk);
     }
 
     private void doRebuildSkylight(World world, int cx, int cz, Chunk chunk) {
@@ -53,7 +62,7 @@ public final class LightEngine {
         byte[] data = WORKING.get();
         java.util.Arrays.fill(data, (byte) 0);
 
-        IntStack queue = new IntStack();
+        IntStack queue = STACK.get(); queue.top = 0;
         int head = 0;
         for (int lx = 0; lx < Chunk.SIZE; lx++) {
             for (int lz = 0; lz < Chunk.SIZE; lz++) {
@@ -92,7 +101,7 @@ public final class LightEngine {
         chunk.publishSkylight(data);
         rebuildBlockLight(world, cx, cz, chunk);
 
-        // Bump versions of neighbors we wrote into — the renderer's version
+        // Bump versions of neighbors we wrote into â€” the renderer's version
         // guard remeshes them, their rebuild spreads light further, converging.
         for (long k : touchedNeighbors) {
             Chunk nb = world.getChunkIfLoaded((int) (k >> 32), (int) (k & 0xffffffffL));
@@ -108,7 +117,7 @@ public final class LightEngine {
         byte[] data = BLOCK_WORKING.get();
         java.util.Arrays.fill(data, (byte) 0);
 
-        IntStack queue = new IntStack();
+        IntStack queue = STACK.get(); queue.top = 0;
         int head = 0;
 
         // Seeds: emissive blocks (and their cells) in this chunk.
@@ -171,12 +180,17 @@ public final class LightEngine {
             if (opacity >= MAX_LIGHT) return;
             int level = newLevel - 1 - opacity;
             if (level <= 0) return;
-            int old = sky ? (nb.getSkyLight(nlx, y, nlz) & 0xFF)
-                          : (nb.getBlockLight(nlx, y, nlz) & 0xFF);
-            if (level > old) {
-                if (sky) nb.setSkyLight(nlx, y, nlz, level);
-                else nb.setBlockLight(nlx, y, nlz, level);
-                touched.add(net.openvoxel.engine.world.ChunkKey.key(ncx, ncz));
+            // Check-then-act on the neighbor's array under ITS monitor, so
+            // concurrent relights writing into the same chunk serialize on
+            // that chunk only (not on a global lock).
+            synchronized (nb) {
+                int old = sky ? (nb.getSkyLight(nlx, y, nlz) & 0xFF)
+                              : (nb.getBlockLight(nlx, y, nlz) & 0xFF);
+                if (level > old) {
+                    if (sky) nb.setSkyLight(nlx, y, nlz, level);
+                    else nb.setBlockLight(nlx, y, nlz, level);
+                    touched.add(net.openvoxel.engine.world.ChunkKey.key(ncx, ncz));
+                }
             }
             return;
         }

@@ -18,6 +18,7 @@ public class ChunkMesh {
      *  layout the mesher emits and the shader reads. The layer indexes the
      *  shared block texture array (GL_TEXTURE_2D_ARRAY). */
     private static final int[] LAYOUT = {3, 2, 1, 1, 1, 1};
+    private static long lastSlowAddNanos;
 
     private static final class Batch {
         final Texture texture;
@@ -91,27 +92,77 @@ public class ChunkMesh {
         this.program = program;
     }
 
-    public void addOpaque(Texture texture, float[] vertices) {
+    public void addOpaque(Texture texture, ChunkMesher.Verts vertices) {
         add(opaqueBatches, texture, vertices);
     }
 
-    public void addTranslucent(Texture texture, float[] vertices) {
+    public void addTranslucent(Texture texture, ChunkMesher.Verts vertices) {
         add(transBatches, texture, vertices);
     }
 
-    private void add(List<Batch> batches, Texture texture, float[] vertices) {
-        if (vertices == null || vertices.length == 0) return;
-        int floatCount = vertices.length;
+    private void add(List<Batch> batches, Texture texture, ChunkMesher.Verts vertices) {
+        if (vertices == null || vertices.size == 0) return;
+        int floatCount = vertices.size;
+        long tw0 = System.nanoTime();
+        float innerPre = RenderStats.drainAllocMs + RenderStats.drainAttribMs
+                + RenderStats.drainSubMs;
+        float allocPre = RenderStats.drainAllocMs;
+        float attribPre = RenderStats.drainAttribMs;
+        float subPre = RenderStats.drainSubMs;
         // Chunk batches are write-once: a remesh builds a whole new ChunkMesh,
         // this buffer is never re-uploaded. STATIC_DRAW lets the driver pick
         // device-local memory; DYNAMIC_DRAW forced big merged batches through
         // a slow allocation path (~1ms+ per upload on Intel GL).
+        long t0 = System.nanoTime();
         GfxMesh mesh = Gfx.get().createMesh(LAYOUT, false);
+        float createMs = (System.nanoTime() - t0) / 1_000_000f;
+        RenderStats.drainCreateMs += createMs;
+        if (createMs > RenderStats.drainCreateMaxMs) RenderStats.drainCreateMaxMs = createMs;
+        t0 = System.nanoTime();
         var buf = stagingFit(floatCount);
         buf.clear();
-        buf.put(vertices, 0, floatCount).flip();
+        buf.put(vertices.data, 0, floatCount).flip();
+        float copyMs = (System.nanoTime() - t0) / 1_000_000f;
+        RenderStats.drainCopyMs += copyMs;
+        if (copyMs > RenderStats.drainCopyMaxMs) RenderStats.drainCopyMaxMs = copyMs;
+        long tu0 = System.nanoTime();
         Gfx.get().uploadMeshData(mesh, buf, floatCount);
+        float uploadMs = (System.nanoTime() - tu0) / 1_000_000f;
+        RenderStats.drainUploadWholeMs += uploadMs;
+        if (uploadMs > RenderStats.drainUploadWholeMaxMs) RenderStats.drainUploadWholeMaxMs = uploadMs;
+        long tb0 = System.nanoTime();
         batches.add(new Batch(texture, mesh, floatCount / 9));
+        float bAddMs = (System.nanoTime() - tb0) / 1_000_000f;
+        RenderStats.drainBAddMs += bAddMs;
+        if (bAddMs > RenderStats.drainBAddMaxMs) RenderStats.drainBAddMaxMs = bAddMs;
+        // Whole-call accounting: whole - (create+copy+alloc+attrib+sub) is
+        // the per-batch residual. If it spikes, the time is in the glue code
+        // between the probes (map iteration, JNI transitions, driver
+        // queue-full blocks landing on unprobed calls).
+        float innerPost = RenderStats.drainAllocMs + RenderStats.drainAttribMs
+                + RenderStats.drainSubMs;
+        float whole = (System.nanoTime() - tw0) / 1_000_000f;
+        float resid = whole - createMs - copyMs - (innerPost - innerPre);
+        RenderStats.addCalls++;
+        RenderStats.drainAddWholeMs += whole;
+        if (whole > RenderStats.drainAddWholeMaxMs) RenderStats.drainAddWholeMaxMs = whole;
+        if (resid > RenderStats.drainAddResidMaxMs) RenderStats.drainAddResidMaxMs = resid;
+        // One slow batch tells the whole story — log its exact split, throttled.
+        if (whole > 3f && System.nanoTime() - lastSlowAddNanos > 1_000_000_000L) {
+            lastSlowAddNanos = System.nanoTime();
+            RenderStats.log("SLOW-ADD whole=" + String.format("%.2f", whole)
+                    + " create=" + String.format("%.2f", createMs)
+                    + " copy=" + String.format("%.2f", copyMs)
+                    + " upload=" + String.format("%.2f", uploadMs)
+                    + " (alloc/attrib/sub " + String.format("%.2f/%.2f/%.2f",
+                            RenderStats.drainAllocMs, RenderStats.drainAttribMs, RenderStats.drainSubMs)
+                    + " deltas " + String.format("%.2f/%.2f/%.2f",
+                            RenderStats.drainAllocMs - allocPre, RenderStats.drainAttribMs - attribPre,
+                            RenderStats.drainSubMs - subPre)
+                    + ") bAdd=" + String.format("%.2f", bAddMs)
+                    + " resid=" + String.format("%.2f", resid)
+                    + " floats=" + floatCount);
+        }
     }
 
     private void bindForDraw(Texture tex) {

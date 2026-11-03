@@ -37,6 +37,7 @@ public class SettingsScreen extends Screen {
         BIND_NAMES.put("inventoryMenu", "Inventory Menu");
         BIND_NAMES.put("chat", "Chat");
         BIND_NAMES.put("debug", "Debug Overlay");
+        BIND_NAMES.put("profiler", "Profiler");
         BIND_NAMES.put("respawn", "Respawn");
         BIND_NAMES.put("perspective", "Perspective");
     }
@@ -129,8 +130,8 @@ public class SettingsScreen extends Screen {
         String[][] bindRows = {
                 {"pause", "inventory"},
                 {"inventoryMenu", "chat"},
-                {"debug", "respawn"},
-                {"perspective", null},
+                {"debug", "profiler"},
+                {"respawn", "perspective"},
         };
         for (String[] row : bindRows) {
             HBox kbRow = box.addChild(new HBox(0, 0, 460, 24), 0);

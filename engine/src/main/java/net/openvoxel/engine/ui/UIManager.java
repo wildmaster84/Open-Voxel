@@ -14,8 +14,6 @@ public class UIManager {
     private final List<GUI> activeGUIs = new ArrayList<>();
     
     private long window = 0;
-    private double savedMouseX = 0;
-    private double savedMouseY = 0;
     private boolean cursorWasDisabled = false;
     
     private UIManager() {}
@@ -143,15 +141,15 @@ public class UIManager {
         int currentMode = GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR);
         cursorWasDisabled = (currentMode == GLFW.GLFW_CURSOR_DISABLED);
 
-        if (cursorWasDisabled) {
-            double[] xpos = new double[1];
-            double[] ypos = new double[1];
-            GLFW.glfwGetCursorPos(window, xpos, ypos);
-            savedMouseX = xpos[0];
-            savedMouseY = ypos[0];
-        }
-
         GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_NORMAL);
+        if (cursorWasDisabled) {
+            // Spawn the visible cursor at window center — the captured
+            // virtual position is wherever the player's look left it,
+            // which made the cursor appear at a weird spot.
+            int[] w = new int[1], h = new int[1];
+            GLFW.glfwGetWindowSize(window, w, h);
+            GLFW.glfwSetCursorPos(window, w[0] / 2.0, h[0] / 2.0);
+        }
     }
 
     private void hideCursor() {
@@ -160,7 +158,6 @@ public class UIManager {
         }
 
         if (cursorWasDisabled) {
-            GLFW.glfwSetCursorPos(window, savedMouseX, savedMouseY);
             GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_DISABLED);
         }
     }

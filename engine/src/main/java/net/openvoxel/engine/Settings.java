@@ -29,6 +29,7 @@ public final class Settings {
         DEFAULT_BINDS.put("inventoryMenu", 73); // I
         DEFAULT_BINDS.put("chat", 84);          // T
         DEFAULT_BINDS.put("debug", 290);        // F3
+        DEFAULT_BINDS.put("profiler", 295);     // F6
         DEFAULT_BINDS.put("respawn", 82);       // R
         DEFAULT_BINDS.put("perspective", 294);  // F5
     }

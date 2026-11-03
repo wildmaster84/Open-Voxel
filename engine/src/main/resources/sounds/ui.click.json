@@ -1,0 +1,8 @@
+{
+  "files": [
+    "ui_click"
+  ],
+  "volume": 0.6,
+  "pitchJitter": 0.05,
+  "category": "ui"
+}

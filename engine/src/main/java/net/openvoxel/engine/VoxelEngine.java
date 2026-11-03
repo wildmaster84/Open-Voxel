@@ -258,6 +258,12 @@ public class VoxelEngine {
 		eventManager = new GameEventManager();
 		UIManager.get().setWindow(window);
 		installMenuInput();
+        // NOTE: the sampling profiler is NOT started here anymore. On JDK 11
+        // every Thread.getAllStackTraces() sample is a GLOBAL SAFEPOINT —
+        // running it "always on" at ~15ms period put a stop-the-world pause
+        // in the game 65x/second (up to 15ms each when worker threads were
+        // slow to reach a poll), which WAS the exploration fps-drop bug.
+        // The F6 profiler screen starts it on open and stops it on close.
 	}
 
 	/**
@@ -304,6 +310,9 @@ public class VoxelEngine {
 			}
 		}));
 		GLFW.glfwSetCursorPosCallback(window, null); // no mouse-look in menu mode
+		// InputHandler installed a focus callback (mouse re-baseline on
+		// tab-out); free its thunk like the others above.
+		freeCallback(GLFW.glfwSetWindowFocusCallback(window, null));
 	}
 
 	/** Creates world-side systems and switches the loop to in-game rendering. */
@@ -394,6 +403,9 @@ public class VoxelEngine {
     			// Menu mode: flat backdrop, screens draw on top.
     			gfx.setClearColor(0.11f, 0.11f, 0.13f, 1.0f);
     			gfx.clear(true, true);
+    				// Sound keeps running in menus (UI clicks, music): no
+    				// camera, just drain plays + reap finished voices.
+    				net.openvoxel.engine.audio.SoundEngine.update(null, GAME_DT);
     		}
     	}
         long tRender1 = System.nanoTime();
@@ -578,6 +590,7 @@ public class VoxelEngine {
 
 	public void cleanup() {
 		if (renderer != null) renderer.cleanup();
+		net.openvoxel.engine.audio.SoundEngine.destroy();
 		GLUIRenderer.disposeFont();
 		// Free the menu-input Callback thunks (glfwSet*Callback returns the
 		// previous callback; freeing it releases the native trampoline the
@@ -587,6 +600,7 @@ public class VoxelEngine {
 		freeCallback(GLFW.glfwSetKeyCallback(window, null));
 		freeCallback(GLFW.glfwSetCharCallback(window, null));
 		freeCallback(GLFW.glfwSetScrollCallback(window, null));
+		freeCallback(GLFW.glfwSetWindowFocusCallback(window, null));
 		// Backend device objects (Vulkan) must die before the window/surface.
 		net.openvoxel.engine.gfx.GfxFactory.disposeActive();
 		GLFW.glfwDestroyWindow(window);

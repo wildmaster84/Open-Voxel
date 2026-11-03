@@ -187,6 +187,19 @@ public class NetClient {
                         int rawLen = (int) r.u32(), compLen = (int) r.u32();
                         byte[] comp = new byte[compLen];
                         r.bytes(comp);
+                        // Backpressure: don't let decode outrun the render
+                        // thread's apply loop. Every queued chunk parks a 1 MB
+                        // states array in the backlog; an unbounded join burst
+                        // (~289 chunks over loopback in <50 ms) holds them all
+                        // live at once, so the codec pool can't recycle them
+                        // and the join burst costs ~290 MB of garbage. Parking
+                        // here caps the backlog at 32; the server simply
+                        // buffers in TCP. Chunk packets only — block updates
+                        // and chat are never delayed by this.
+                        while (pendingWorldEdits.size() > 32) {
+                            try { Thread.sleep(1); }
+                            catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                        }
                         long[] states = inflateStates(comp, rawLen);
                         pendingWorldEdits.add(() -> {
                             world.applyChunkData(cx, cz, states);

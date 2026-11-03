@@ -1,0 +1,11 @@
+{
+  "files": [
+    "snow_place"
+  ],
+  "volume": 0.8,
+  "volumeJitter": 0.1,
+  "pitchJitter": 0.06,
+  "refDistance": 4,
+  "maxDistance": 24,
+  "category": "block"
+}

@@ -225,18 +225,22 @@ public class Chunk {
 
     /** Publishes a full-res block-light working buffer into the packed array. */
     public void publishBlockLight(byte[] working) {
-        boolean changed = false;
-        byte[] a = blockLightLight();
-        for (int i = 0; i < a.length; i++) {
-            int hi = working[i * 2] & 15;
-            int lo = working[i * 2 + 1] & 15;
-            byte packed = (byte) ((hi << 4) | lo);
-            if (a[i] != packed) {
-                a[i] = packed;
-                changed = true;
+        // Under this chunk's monitor: LightEngine's cross-chunk cell writes
+        // also hold it, so publish and inbound writes never interleave.
+        synchronized (this) {
+            boolean changed = false;
+            byte[] a = blockLightLight();
+            for (int i = 0; i < a.length; i++) {
+                int hi = working[i * 2] & 15;
+                int lo = working[i * 2 + 1] & 15;
+                byte packed = (byte) ((hi << 4) | lo);
+                if (a[i] != packed) {
+                    a[i] = packed;
+                    changed = true;
+                }
             }
+            if (changed) bumpLightVersion();
         }
-        if (changed) bumpLightVersion();
     }
 
     /**
@@ -245,19 +249,21 @@ public class Chunk {
      * Owned by LightEngine - avoids 128KB allocation per mesh.
      */
     public void publishSkylight(byte[] working) {
-        boolean changed = false;
-        byte[] a = skyLightLight();
-        for (int i = 0; i < a.length; i++) {
-            int hi = working[i * 2] & 15;
-            int lo = working[i * 2 + 1] & 15;
-            byte packed = (byte) ((hi << 4) | lo);
-            if (a[i] != packed) {
-                a[i] = packed;
-                changed = true;
+        synchronized (this) {
+            boolean changed = false;
+            byte[] a = skyLightLight();
+            for (int i = 0; i < a.length; i++) {
+                int hi = working[i * 2] & 15;
+                int lo = working[i * 2 + 1] & 15;
+                byte packed = (byte) ((hi << 4) | lo);
+                if (a[i] != packed) {
+                    a[i] = packed;
+                    changed = true;
+                }
             }
+            if (changed) skylightVersion++;
+            if (changed) bumpLightVersion();
         }
-        if (changed) skylightVersion++;
-        if (changed) bumpLightVersion();
     }
 
     private volatile int skylightVersion = 0;
