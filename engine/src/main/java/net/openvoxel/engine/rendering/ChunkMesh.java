@@ -183,9 +183,12 @@ public class ChunkMesh {
         }
     }
 
-    // Memoized: these two uniforms were set per batch per chunk per frame
-    // (thousands of redundant glUniform calls); most batches are static
-    // (0/1) so the memo skips nearly all of them.
+    // Memoized: uFrameOffset is ONE uniform slot shared by every batch of
+    // the program, so the memo must track the last value ISSUED — not
+    // per-texture values. (A per-texture memo skipped re-issuing 0 after
+    // an animated batch clobbered the slot, shifting every static face's
+    // layer index — ground "cycling" through the atlas.) The 0->N->0
+    // thrash on mixed chunks is real state change, not waste.
     private static float lastFrameOffset = Float.NaN;
 
     private void setFrameUniforms(float off) {

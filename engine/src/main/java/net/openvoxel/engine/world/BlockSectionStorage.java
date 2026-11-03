@@ -3,6 +3,7 @@ package net.openvoxel.engine.world;
 import java.util.*;
 
 import net.openvoxel.engine.world.block.BlockState;
+import net.openvoxel.engine.world.block.BlockType;
 
 final class BlockSectionStorage {
     static final int SX = 16, SY = 16, SZ = 16, COUNT = SX * SY * SZ;
@@ -58,7 +59,13 @@ final class BlockSectionStorage {
         checkLocal(x, y, z);
         if (id < 0) throw new IllegalArgumentException("Negative block state: " + id);
 
-        long index;
+        writeIndex(idx(x, y, z), internIndex(id));
+    }
+
+    /** Registers {@code id} in the palette (growing bits / switching to
+     *  direct exactly like per-cell setId) and returns the value writeIndex
+     *  expects: the palette index, or the raw id once direct. */
+    private long internIndex(long id) {
         if (!direct) {
             Integer got = palette.get(id);
             if (got == null) {
@@ -75,15 +82,57 @@ final class BlockSectionStorage {
                     }
                 }
             }
-            index = got;
-        } else {
-            if ((id & ~((1L << DIRECT_BITS) - 1L)) != 0) {
-                throw new IllegalArgumentException("State too large for direct mode: " + id);
-            }
-            index = id;
+            // switchToDirect may have flipped us mid-intern: in direct mode
+            // the raw id is the value to write.
+            return direct ? id : got;
         }
+        if ((id & ~((1L << DIRECT_BITS) - 1L)) != 0) {
+            throw new IllegalArgumentException("State too large for direct mode: " + id);
+        }
+        return id;
+    }
 
-        writeIndex(idx(x, y, z), index);
+    /** Bulk fill in section-local order ((y*16+z)*16+x). Same result as
+     *  per-cell setId, but interns each DISTINCT state once (boxing ~10
+ *      values instead of 4096 boxed map lookups) and writes raw indices in
+     *  one pass. Used by Chunk.setAllStates for network chunk fills. */
+    void setAll(long[] secStates) {
+        long[] distinct = new long[16];
+        int nDistinct = 0;
+        int[] map = new int[COUNT];
+        for (int i = 0; i < COUNT; i++) {
+            long id = secStates[i];
+            if (id < 0) throw new IllegalArgumentException("Negative block state: " + id);
+            int d = 0;
+            while (d < nDistinct && distinct[d] != id) d++;
+            if (d == nDistinct) {
+                if (nDistinct == distinct.length)
+                    distinct = java.util.Arrays.copyOf(distinct, nDistinct * 4);
+                distinct[nDistinct++] = id;
+            }
+            map[i] = d;
+        }
+        // Intern all distinct states up front so any resize / direct switch
+        // happens before we snapshot the palette indices.
+        for (int d = 0; d < nDistinct; d++) internIndex(distinct[d]);
+        long[] palIdx = new long[nDistinct];
+        for (int d = 0; d < nDistinct; d++)
+            palIdx[d] = direct ? distinct[d] : palette.get(distinct[d]);
+        for (int i = 0; i < COUNT; i++)
+            writeIndex(i, palIdx[map[i]]);
+    }
+
+    /** True if this section's palette contains any emissive block type —
+     *  lets the block-light pass skip whole sections (daytime chunks with
+     *  no torches/lava cost ~32 palette checks instead of 131k state
+     *  decodes). Direct mode conservatively returns true. */
+    boolean possibleEmission() {
+        if (direct) return true;
+        for (int i = 0; i < inverse.size(); i++) {
+            if (BlockType.fromId(BlockState.typeId(inverse.get(i))).lightEmission() > 0)
+                return true;
+        }
+        return false;
     }
 
     void fillColumn(int x, int z, int y0, int y1, long id) {

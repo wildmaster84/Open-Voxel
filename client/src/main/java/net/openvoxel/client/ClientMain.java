@@ -348,13 +348,13 @@ public class ClientMain {
                         return;
                     }
                     if (conn == null || !conn.isRunning()) return;
+                    // Apply queued chunk/block data from the net reader on
+                    // THIS thread — world mutation stays render-thread-only.
+                    conn.applyPendingEdits();
                     // RTT probe every 32 game ticks (~1.6s at 20 TPS).
                     // tickCounter is static and intentionally never reset:
                     // only the period matters here, not the phase.
                     if ((++tickCounter & 31) == 0) conn.sendPing();
-                    // Apply queued chunk/block data from the net reader on
-                    // THIS thread — world mutation stays render-thread-only.
-                    conn.applyPendingEdits();
                     // Bandwidth: send only on change (move/look/pose) plus a
                     // 0.8s heartbeat. The server relays what it receives, so
                     // an idle player costs ~one 22-byte frame per second

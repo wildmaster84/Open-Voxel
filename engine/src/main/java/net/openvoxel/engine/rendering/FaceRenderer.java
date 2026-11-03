@@ -458,6 +458,35 @@ public class FaceRenderer {
         return 1.00f;
     }
 
+    /**
+     * Outward face of a baked 6-vert quad, or -1 for interior quads (stair
+     * steps' vertical faces). Derived from position, not winding: a quad is
+     * only cullable when all its verts lie on one block boundary plane
+     * (x=0, x=1, y=0, y=1, z=0, z=1). Static quad tables precompute this
+     * once at class init (see BlockShape.faceIndices); the mesher calls it
+     * only as the fallback for dynamic/custom shapes.
+     */
+    public static int faceOfQuad(float[] v) {
+        final float e = 1e-4f;
+        boolean x0 = true, x1 = true, y0 = true, y1 = true, z0 = true, z1 = true;
+        for (int i = 0; i < 6; i++) {
+            float x = v[i * 5], y = v[i * 5 + 1], z = v[i * 5 + 2];
+            if (Math.abs(x) > e)     x0 = false;
+            if (Math.abs(x - 1) > e) x1 = false;
+            if (Math.abs(y) > e)     y0 = false;
+            if (Math.abs(y - 1) > e) y1 = false;
+            if (Math.abs(z) > e)     z0 = false;
+            if (Math.abs(z - 1) > e) z1 = false;
+        }
+        if (y1) return 0; // top
+        if (y0) return 1; // bottom
+        if (x0) return 2; // left
+        if (x1) return 3; // right
+        if (z0) return 4; // front
+        if (z1) return 5; // back
+        return -1;
+    }
+
     /** Vertical slab quads: half-block panel facing one cardinal.
      *  facing: 0=NORTH (-Z), 1=SOUTH (+Z), 2=EAST (+X), 3=WEST (-X).
      *  The slab occupies the half closer to the facing direction. */

@@ -287,10 +287,14 @@ public class Texture {
      */
     public void reload() {
         if (HEADLESS || id != 0) return;
-        if (pendingPixels != null) {
-            STBImage.stbi_image_free(pendingPixels); // stale pre-cleanup pixels
-            pendingPixels = null;
-        }
+        // Array-layered block textures are never 2D-bound, so id stays 0
+        // and the old guard re-decoded them on EVERY world enter even while
+        // their decoded pixels were still pending and valid — the join hitch:
+        // ~104 block files plus every animated strip, re-read + re-uploaded
+        // for nothing. Early-return while the pixels are still around:
+        // cleanup() frees pendingPixels, so genuine post-teardown reloads
+        // still fall through and re-decode.
+        if (pendingPixels != null) return;
         arrayLayerDirty = true; // re-decoded pixels must re-enter the array
         decode(); // upload happens on next bind()
         // Actual upload happens on next bind().

@@ -74,13 +74,19 @@ public final class LightEngine {
                     level = Math.max(0, level - opacity);
                     if (level <= 0) break;
                     data[idx(lx, y, lz)] = (byte) level;
-                    if (level == MAX_LIGHT) queue.push(pack(lx, y, lz));
+                    // NOTE: no push here — frontier cells are seeded in one
+                    // pass after the scan (seedFrontier). Pushing every
+                    // level-15 cell used to seed ~110k entries per relight,
+                    // nearly all of which fanned out 6 propagate no-ops.
                 }
             }
         }
 
         // Pass 1b: inbound light from loaded neighbors' border cells.
         seedFromNeighbors(world, cx, cz, chunk, data, queue);
+
+        // Pass 1c: frontier-only seeding.
+        seedFrontier(world, cx, cz, chunk, data, queue);
 
         // Pass 2: flood-fill bleed (BFS), allocation-free packed-int queue.
         java.util.Set<Long> touchedNeighbors = new java.util.HashSet<>(4);
@@ -120,15 +126,21 @@ public final class LightEngine {
         IntStack queue = STACK.get(); queue.top = 0;
         int head = 0;
 
-        // Seeds: emissive blocks (and their cells) in this chunk.
-        for (int y = 0; y < Chunk.HEIGHT; y++) {
-            for (int z = 0; z < Chunk.SIZE; z++) {
-                for (int x = 0; x < Chunk.SIZE; x++) {
-                    BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(x, y, z)));
-                    int emission = t.lightEmission();
-                    if (emission <= 0) continue;
-                    data[idx(x, y, z)] = (byte) emission;
-                    queue.push(pack(x, y, z));
+        // Seeds: emissive blocks (and their cells) in this chunk. Sections
+        // whose palette has no emissive type are skipped wholesale — the
+        // old full 131k-cell scan cost 1.5-3ms per relight even for daytime
+        // chunks with zero emitters.
+        for (int sy = 0; sy < Chunk.HEIGHT; sy += Chunk.SIZE) {
+            if (!chunk.sectionPossibleEmission(sy)) continue;
+            for (int y = sy; y < sy + Chunk.SIZE; y++) {
+                for (int z = 0; z < Chunk.SIZE; z++) {
+                    for (int x = 0; x < Chunk.SIZE; x++) {
+                        BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(x, y, z)));
+                        int emission = t.lightEmission();
+                        if (emission <= 0) continue;
+                        data[idx(x, y, z)] = (byte) emission;
+                        queue.push(pack(x, y, z));
+                    }
                 }
             }
         }
@@ -175,35 +187,85 @@ public final class LightEngine {
             if (nb == null) return;
             int nlx = lx & 15;
             int nlz = lz & 15;
-            BlockType t = BlockType.fromId(BlockState.typeId(nb.getState(nlx, y, nlz)));
-            int opacity = t.lightOpacity();
-            if (opacity >= MAX_LIGHT) return;
-            int level = newLevel - 1 - opacity;
-            if (level <= 0) return;
             // Check-then-act on the neighbor's array under ITS monitor, so
             // concurrent relights writing into the same chunk serialize on
             // that chunk only (not on a global lock).
             synchronized (nb) {
                 int old = sky ? (nb.getSkyLight(nlx, y, nlz) & 0xFF)
                               : (nb.getBlockLight(nlx, y, nlz) & 0xFF);
-                if (level > old) {
-                    if (sky) nb.setSkyLight(nlx, y, nlz, level);
-                    else nb.setBlockLight(nlx, y, nlz, level);
-                    touched.add(net.openvoxel.engine.world.ChunkKey.key(ncx, ncz));
-                }
+                // Cheap guard first: opacity >= 0 only lowers level further,
+                // so an unattenuated fail is a definite fail. Skips the
+                // neighbor state decode on the dominant no-op path.
+                if (newLevel - 1 <= old) return;
+                BlockType t = BlockType.fromId(BlockState.typeId(nb.getState(nlx, y, nlz)));
+                int opacity = t.lightOpacity();
+                if (opacity >= MAX_LIGHT) return;
+                int level = newLevel - 1 - opacity;
+                if (level <= 0 || level <= old) return;
+                if (sky) nb.setSkyLight(nlx, y, nlz, level);
+                else nb.setBlockLight(nlx, y, nlz, level);
+                touched.add(net.openvoxel.engine.world.ChunkKey.key(ncx, ncz));
             }
             return;
         }
+        int index = idx(lx, y, lz);
+        int old = data[index] & 0xFF;
+        // Cheap guard first: opacity >= 0 only lowers newLevel further, so
+        // an unattenuated fail is a definite fail. Turns the dominant no-op
+        // path into two array loads instead of a state decode.
+        if (newLevel <= old) return;
         BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
         int opacity = t.lightOpacity();
         if (opacity >= MAX_LIGHT) return;
         newLevel -= opacity;
-        if (newLevel <= 0) return;
-        int index = idx(lx, y, lz);
-        int old = data[index] & 0xFF;
-        if (newLevel <= old) return;
+        if (newLevel <= 0 || newLevel <= old) return;
         data[index] = (byte) newLevel;
         stack.push(pack(lx, y, lz));
+    }
+
+    /** Seeds only the light frontier: a cell can improve a neighbor only if
+     *  that neighbor is currently darker than level-1, so any cell failing
+     *  this test would pop and fan out 6 propagate no-ops. Byte-identical
+     *  result to seeding every lit cell, at a fraction of the queue size
+     *  (~110k+canopy entries down to the shadow boundary). */
+    private void seedFrontier(World world, int cx, int cz, Chunk chunk, byte[] data, IntStack queue) {
+        for (int y = 0; y < Chunk.HEIGHT; y++) {
+            for (int z = 0; z < Chunk.SIZE; z++) {
+                for (int x = 0; x < Chunk.SIZE; x++) {
+                    int here = data[idx(x, y, z)] & 0xFF;
+                    if (here <= 1) continue;
+                    int min = here - 1;
+                    if (x > 0 && (data[idx(x - 1, y, z)] & 0xFF) < min
+                            || x < 15 && (data[idx(x + 1, y, z)] & 0xFF) < min
+                            || z > 0 && (data[idx(x, y, z - 1)] & 0xFF) < min
+                            || z < 15 && (data[idx(x, y, z + 1)] & 0xFF) < min
+                            || y > 0 && (data[idx(x, y - 1, z)] & 0xFF) < min
+                            || y < Chunk.HEIGHT - 1 && (data[idx(x, y + 1, z)] & 0xFF) < min) {
+                        queue.push(pack(x, y, z));
+                        continue;
+                    }
+                    // Border cells: the neighbor's PUBLISHED light is the
+                    // other side of the seam. If it's darker, this cell must
+                    // bleed across (propagate does the cross-chunk write
+                    // when popped). Sky-only — block light's seeds are
+                    // emitters plus seedFromNeighbors, already minimal.
+                    if (x == 0) {
+                        Chunk nb = world.getChunkIfLoaded(cx - 1, cz);
+                        if (nb != null && (nb.getSkyLight(15, y, z) & 0xFF) < min) queue.push(pack(x, y, z));
+                    } else if (x == 15) {
+                        Chunk nb = world.getChunkIfLoaded(cx + 1, cz);
+                        if (nb != null && (nb.getSkyLight(0, y, z) & 0xFF) < min) queue.push(pack(x, y, z));
+                    }
+                    if (z == 0) {
+                        Chunk nb = world.getChunkIfLoaded(cx, cz - 1);
+                        if (nb != null && (nb.getSkyLight(x, y, 15) & 0xFF) < min) queue.push(pack(x, y, z));
+                    } else if (z == 15) {
+                        Chunk nb = world.getChunkIfLoaded(cx, cz + 1);
+                        if (nb != null && (nb.getSkyLight(x, y, 0) & 0xFF) < min) queue.push(pack(x, y, z));
+                    }
+                }
+            }
+        }
     }
 
     /** Seeds border cells from loaded neighbors' published light (sky or
@@ -232,12 +294,15 @@ public final class LightEngine {
                     int nLevel = sky ? (nb.getSkyLight(nlx, y, nlz) & 0xFF)
                                      : (nb.getBlockLight(nlx, y, nlz) & 0xFF);
                     if (nLevel <= 1) continue;
+                    int index = idx(lx, y, lz);
+                    // Cheap guard first: opacity >= 0 only lowers level
+                    // further, so an unattenuated fail is a definite fail.
+                    if (nLevel - 1 <= (data[index] & 0xFF)) continue;
                     BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
                     int opacity = t.lightOpacity();
                     if (opacity >= MAX_LIGHT) continue;
                     int level = nLevel - 1 - opacity;
                     if (level <= 0) continue;
-                    int index = idx(lx, y, lz);
                     if (level > (data[index] & 0xFF)) {
                         data[index] = (byte) level;
                         queue.push(pack(lx, y, lz));

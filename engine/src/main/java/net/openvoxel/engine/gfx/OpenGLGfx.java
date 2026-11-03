@@ -51,6 +51,8 @@ public final class OpenGLGfx implements Gfx {
     // uploads are plain memcpys with zero GL calls and zero allocations.
     // Region reuse is guarded by the previous frame's fence.
     private static long PERSIST_BYTES = 128L << 20; // set by ensurePersistStore
+    /** Throttle for the PERSIST-SPILL diagnostic line. */
+    private static long lastSpillLogNanos;
     private static final int PERSIST_MIN_CLASS = 15; // 2^15 = 32KB
     private static final int PERSIST_MAX_CLASS = 23; // 2^23 = 8MB
     /** Ready-to-reuse regions per size class: {offset} pairs. Fed only by
@@ -506,6 +508,11 @@ public final class OpenGLGfx implements Gfx {
             // nothing evicts live meshes and allocRegion never blocks.
             // Legacy VBOs are the overflow valve; later uploads return to
             // the store as regions free up (chunk unload / remesh).
+            if (System.nanoTime() - lastSpillLogNanos > 1_000_000_000L) {
+                lastSpillLogNanos = System.nanoTime();
+                net.openvoxel.engine.rendering.RenderStats.log("PERSIST-SPILL cls=" + c
+                        + " bytes=" + bytes);
+            }
             if (m.regionClass >= 0) {
                 freeRegion(m.regionOffset, m.regionClass);
                 m.regionOffset = 0;
@@ -557,7 +564,12 @@ public final class OpenGLGfx implements Gfx {
         // spill → store → pool → spill). Skipping this made the mesh draw
         // whatever chunk now owns that region — "wrong chunk" geometry and
         // giant screen-filling triangles when standing inside it.
+        long tA = System.nanoTime();
         pointAttribs(m.vao, m.vbo, m.attribSizes, 0);
+        float aMs = (System.nanoTime() - tA) / 1_000_000f;
+        net.openvoxel.engine.rendering.RenderStats.drainAttribMs += aMs;
+        if (aMs > net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs)
+            net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs = aMs;
         long t = System.nanoTime();
         bindVao(m.vao);
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
@@ -593,7 +605,13 @@ public final class OpenGLGfx implements Gfx {
         // Sizes tried largest-first with a GL error check after each: a
         // failed glBufferStorage leaves a buffer with NO data store, and
         // every later SubData silently no-ops.
-        long[] sizes = {256L << 20, 128L << 20, 64L << 20};
+        // 256MB was chronically full during exploration (~289 chunks x
+        // 0.5-1.3MB merged meshes, plus up to 2x power-of-2 region waste)
+        // — remeshes spilled to the legacy path, whose attrib re-point to
+        // a DIFFERENT VBO costs 2-4ms on the Intel driver (the 2300->100
+        // fps drops). 1GB fits the 8GB A750; falls back down the ladder
+        // if the allocation fails.
+        long[] sizes = {1L << 30, 512L << 20, 256L << 20, 128L << 20, 64L << 20};
         int vbo = 0;
         for (long size : sizes) {
             int cand = GL30.glGenBuffers();
@@ -627,10 +645,19 @@ public final class OpenGLGfx implements Gfx {
     private void promotePendings() {
         while (!pendingFree.isEmpty()) {
             long f = pendingFree.peek()[1];
-            // Same-fence re-query within one drain tick is pure driver cost —
-            // Intel fence queries cost milliseconds under GPU load.
-            if (f == lastUnsignaledFrame) return;
+            // Same-fence re-query throttle: fence status queries cost driver
+            // time under GPU load, so don't hammer the same fence every drain
+            // tick — but NEVER skip permanently. The head of pendingFree can
+            // only change by promoting, and it can only promote by re-querying
+            // its fence after it signals. A permanent skip deadlocks the
+            // recycler: free lists never refill, the bump allocator eats the
+            // whole store, and every upload spills to the slow legacy path
+            // (the 2300->100 fps drops). Re-query at most once per 2ms.
+            if (f == lastUnsignaledFrame
+                    && System.nanoTime() - lastFenceQueryNanos < 2_000_000L) return;
+            lastFenceQueryNanos = System.nanoTime();
             if (!fenceSignaled(f)) { lastUnsignaledFrame = f; return; }
+            lastUnsignaledFrame = -1;
             // Fences retire in order: fence(f) covers every entry stamped
             // ≤ f — promote them all with no further queries.
             do {
@@ -642,6 +669,8 @@ public final class OpenGLGfx implements Gfx {
     /** Fence frame found unsignaled on the last query — skip re-querying it
      *  until a different (newer) frame reaches the head of pendingFree. */
     private long lastUnsignaledFrame = -1;
+    /** Last fence status query, for the promotePendings re-query throttle. */
+    private long lastFenceQueryNanos;
 
     /** Ready-region alloc — no GL calls on the fast path. Order: poll the
      *  class's ready list, promote pendings on a miss, steal from a larger

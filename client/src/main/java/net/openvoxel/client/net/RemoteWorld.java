@@ -43,11 +43,11 @@ public class RemoteWorld extends World {
     /** Called by NetClient when a CHUNK packet arrives. Fills the chunk in place. */
     public void applyChunkData(int cx, int cz, long[] states) {
         Chunk chunk = getChunk(cx, cz);
-        int p = 0;
-        for (int x = 0; x < Chunk.SIZE; x++)
-            for (int z = 0; z < Chunk.SIZE; z++)
-                for (int y = 0; y < Chunk.HEIGHT; y++)
-                    chunk.setState(x, y, z, states[p++]);
+        // Bulk apply: one palette build per section + one version bump per
+        // chunk, instead of 131k setState calls (Long boxing + 2 atomic
+        // increments per cell) on the render thread. Same codec order as
+        // the old loop: (x*16+z)*HEIGHT+y.
+        chunk.setAllStates(states);
         chunk.markFilled();
         // The decoded array is transient scratch — return it to the codec pool.
         net.openvoxel.engine.net.ChunkCodec.releaseStates(states);

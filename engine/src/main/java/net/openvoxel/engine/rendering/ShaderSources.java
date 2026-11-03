@@ -32,9 +32,9 @@ public final class ShaderSources {
         "out float vBlockLight;\n" +
         "uniform mat4 projection;\n" +
         "uniform mat4 view;\n" +
-        "uniform mat4 model;\n" +
+        "uniform vec3 uChunkOffset;\n" +
         "void main() {\n" +
-        "  gl_Position = projection * view * model * vec4(position, 1.0);\n" +
+        "  gl_Position = projection * view * vec4(position + uChunkOffset, 1.0);\n" +
         "  vTexCoord = texCoord;\n" +
         "  vLayer = texLayer;\n" +
         "  vAO = ao;\n" +
