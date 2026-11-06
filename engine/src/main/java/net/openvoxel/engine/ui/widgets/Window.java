@@ -36,7 +36,7 @@ public class Window extends Panel {
     public float getTitleBarHeight() { return titleBarHeight; }
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
+    public boolean onClick(float mouseX, float mouseY, int button) {
         if (button == 0 && mouseY >= y && mouseY <= y + titleBarHeight) {
             // children first: a child overlapping the title bar keeps its click
             boolean childTook = false;
@@ -50,15 +50,15 @@ public class Window extends Panel {
             if (!childTook) {
                 if (closable && inCloseButton(mouseX, mouseY)) {
                     if (onClose != null) onClose.run();
-                    return;
+                    return true;
                 }
                 dragging = true;
                 grabDX = mouseX - x;
                 grabDY = mouseY - y;
-                return;
+                return true;
             }
         }
-        super.onClick(mouseX, mouseY, button);
+        return super.onClick(mouseX, mouseY, button);
     }
 
     @Override

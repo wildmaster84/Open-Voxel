@@ -54,9 +54,24 @@ public class ScaleBox extends Container {
     }
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
+    public boolean onClick(float mouseX, float mouseY, int button) {
         computeTransform();
-        super.onClick((mouseX - offsetX) / scale, (mouseY - offsetY) / scale, button);
+        return super.onClick((mouseX - offsetX) / scale, (mouseY - offsetY) / scale, button);
+    }
+
+    /** A ScaleBox is a pure layout transform: it presents nothing itself,
+     *  so its content area is the union of its children's areas (in design
+     *  space). A full-window ScaleBox root therefore does NOT make every
+     *  click "inside the UI" — only clicks on its actual panels/widgets
+     *  count; everything else is outside (cursor-stack drop). */
+    @Override
+    public boolean contentContains(float px, float py) {
+        computeTransform();
+        float dx = (px - offsetX) / scale, dy = (py - offsetY) / scale;
+        for (Widget c : children) {
+            if (c.isVisible() && c.contentContains(dx, dy)) return true;
+        }
+        return false;
     }
 
     @Override

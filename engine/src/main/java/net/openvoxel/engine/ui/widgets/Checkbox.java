@@ -25,10 +25,11 @@ public class Checkbox extends Widget {
     public void setText(String t) { text = t; }
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
-        if (button != 0) return;
+    public boolean onClick(float mouseX, float mouseY, int button) {
+        if (button != 0) return false;
         checked = !checked;
         if (onChange != null) onChange.accept(checked);
+        return true;
     }
 
     @Override

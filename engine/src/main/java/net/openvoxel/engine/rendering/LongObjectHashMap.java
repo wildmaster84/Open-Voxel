@@ -37,6 +37,17 @@ public final class LongObjectHashMap<V> {
 
     public int size() { return size; }
 
+    /** Live keys, tombstones skipped. Snapshot array; caller iterates and
+     *  calls get() per key (render thread only, so no concurrent mutation). */
+    public long[] keys() {
+        long[] out = new long[size];
+        int n = 0;
+        for (int i = 0; i < keys.length && n < size; i++) {
+            if (vals[i] != null) out[n++] = keys[i];
+        }
+        return out;
+    }
+
     @SuppressWarnings("unchecked")
     public V get(long key) {
         int i = start(key);

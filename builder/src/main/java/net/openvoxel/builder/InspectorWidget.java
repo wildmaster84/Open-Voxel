@@ -267,7 +267,7 @@ public class InspectorWidget extends Widget {
     private TextField lastFocused;
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
+    public boolean onClick(float mouseX, float mouseY, int button) {
         applyAll(); // commit the field being left before switching focus
         lastFocused = null;
         if (anchorPicker && bound != null) {
@@ -282,7 +282,7 @@ public class InspectorWidget extends Widget {
                         bound.anchor = ANCHORS[i];
                         fields.get(ai).setText(ANCHORS[i]);
                         statusSink.accept("anchor " + ANCHORS[i]);
-                        return;
+                        return true;
                     }
                 }
             }
@@ -292,6 +292,7 @@ public class InspectorWidget extends Widget {
             f.setFocused(hit);
             if (hit) lastFocused = f;
         }
+        return true; // clicks inside the inspector are always its own
     }
 
     @Override

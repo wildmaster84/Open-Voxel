@@ -14,6 +14,10 @@ import java.io.IOException;
  *                         the protocol version), utf username, utf uuid,
  *                         utf token, utf serverId
  * S→C  HELLO_ACK    0x02  u8 ok, utf message, f32 spawnX/Y/Z
+ * C→S  HELLO_CONFIRM 0x2B (empty) — client received the ack; the server
+ *                         completes the join (and starts sending frames)
+ *                         only after this arrives, so no server frame can
+ *                         ever land ahead of HELLO_ACK in the outbox
  * S→C  CHUNK        0x03  i32 cx, i32 cz, u32 uncompLen, u32 compLen, zlib bytes
  *                         (ChunkCodec payload: palette + bit-packed states,
  *                          or raw u32 fallback; deflated)
@@ -30,7 +34,7 @@ public final class Protocol {
     // version selection, so lockstep strictness is the desired behavior.
     // Format history (kept for reference, newest first):
     //  v15: compact periodic state (f32 pos, u16/i16 centidegree angles).
-    //  v14: plugin item assets (ASSET 0x24). v13: KEY_PRESS 0x23.
+//  v14: plugin item assets (ASSET 0x24).
     //  v12: server-owned item registry (ITEM_REGISTRY 0x22).
     //  v11: creative palette via server (CREATIVE_SET_HELD 0x21).
     //  v10: server-authoritative item stacks / windows.
@@ -67,7 +71,8 @@ public final class Protocol {
 
     /** C→S: i32 GLFW key code — an in-world key press edge (no GUI open).
      *  Informational; the server posts PlayerKeyPressEvent to plugins. */
-    public static final int KEY_PRESS = 0x23;
+    // 0x23 retired (was KEY_PRESS, v13 plugin keybind relay — removed:
+    // key binds belong to the game, not 3rd-party plugins).
 
     /** S→C: utf path, i32 byteLen, byteLen raw bytes — a server-pushed
      *  asset file (plugin item texture/model). Written to the client's
@@ -118,12 +123,21 @@ public static final int DAY_TICKS = 24000;         // one in-game day: 24000 tic
     public static final int CLICK_DROP_ONE = 5;  // drop a single item from slot
     public static final int CLICK_HOTBAR = 6;    // hotbar wheel select: pointer only, no item movement
 
+    // v15: login completes only when the client confirms the ack — the
+    // server sends nothing else to the connection until this arrives, so
+    // no server frame can land ahead of HELLO_ACK in the outbox.
+    public static final int HELLO_CONFIRM = 0x2B;
+
     // Reserved slot ids within window 0 (the player's own hands)
     public static final int SLOT_MAIN_HAND = 0xFFFE;
     public static final int SLOT_OFF_HAND = 0xFFFF;
     /** The stack held on the cursor during window interactions (synced in
      *  every INVENTORY_SYNC for the window being interacted with). */
     public static final int SLOT_CURSOR = 0xFFFD;
+    /** C→S SLOT_CLICK special: the click landed OUTSIDE the window with a
+     *  stack on the cursor — throw it into the world (MC convention:
+     *  CLICK_DROP = whole stack, CLICK_DROP_ONE = a single item). */
+    public static final int SLOT_OUTSIDE = 0xFFFC;
 
     public static final int MAX_INVENTORY_SLOTS = 512; // sanity cap for incoming syncs
 

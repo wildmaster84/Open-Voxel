@@ -5,91 +5,165 @@ import java.util.*;
 import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.engine.world.block.BlockType;
 
+/**
+ * Packed 16x16x16 block-state storage with a paletted bit layout.
+ *
+ * <p><b>Concurrency model.</b> Sections are written by the main thread, the
+ * liquid sim thread, and network chunk fills, while mesh/light worker
+ * threads read them constantly (LightEngine's BFS alone touches hundreds
+ * of thousands of cells per chunk rebuild). Locking reads would be far too
+ * hot, and lock-free reads used to race the writer's palette resize:
+ * resizeBits updated bitsPerBlock/entriesPerLong <i>before</i> swapping the
+ * data array, so a concurrent readIndex computed a word index with the NEW
+ * packing against the OLD array — ArrayIndexOutOfBoundsException (index 328
+ * into a 256-long array) when it landed in the window, and silently garbage
+ * palette indices the rest of the time. That was the "place water near a
+ * tree and the liquid glitches / sections stop rendering" bug: tree
+ * sections sit at the 16-entry palette boundary and water's flowing states
+ * push them over it, resizing mid-read.
+ *
+ * <p>The fix: every reader goes through {@link #view}, an immutable snapshot
+ * of (packing + data array + palette array) published with a single volatile
+ * write. A reader that grabs one View reference always gets a
+ * self-consistent packing/data/palette triple — either fully before or
+ * fully after any resize. Structural changes (palette growth, bit resize,
+ * direct switch) happen under the section monitor and publish a new View
+ * with the new data array built <i>completely</i> first. Per-cell writes
+ * mutate the current View's data array in place under the same monitor; a
+ * reader may observe a cell's old or new value (benign — meshes are
+ * version-checked anyway) but never an out-of-bounds index or a mixed
+ * packing.
+ */
 final class BlockSectionStorage {
     static final int SX = 16, SY = 16, SZ = 16, COUNT = SX * SY * SZ;
     private static final int MIN_BITS = 4;
     private static final int DIRECT_BITS = 64;
+    private static final long[] EMPTY_INVERSE = new long[0];
 
-    private int bitsPerBlock;
-    private boolean direct;
-    private long[] data;
+    /** Immutable reader snapshot. All fields final; the data array is
+     *  shared with writers (in-place cell writes) but its LENGTH and the
+     *  packing used to decode it never change for a given View. */
+    private static final class View {
+        final int bitsPerBlock;
+        final int entriesPerLong;
+        final long valueMask;
+        final boolean direct;
+        final long[] data;
+        final long[] inverse;   // palette index -> state id (direct: empty)
+
+        View(int bitsPerBlock, int entriesPerLong, long valueMask,
+             boolean direct, long[] data, long[] inverse) {
+            this.bitsPerBlock = bitsPerBlock;
+            this.entriesPerLong = entriesPerLong;
+            this.valueMask = valueMask;
+            this.direct = direct;
+            this.data = data;
+            this.inverse = inverse;
+        }
+    }
+
+    /** Published reader snapshot. Writers replace it (under the monitor)
+     *  on every structural change; readers never lock. */
+    private volatile View view;
+
+    /** Writer-side palette state, guarded by the section monitor. Kept in
+     *  lockstep with view.inverse: after every publish,
+     *  inverse.size() == view.inverse.length. */
     private final Map<Long,Integer> palette = new HashMap<>();
     private final ArrayList<Long> inverse = new ArrayList<>();
 
-    private int entriesPerLong;
-    private long valueMask;
-
     BlockSectionStorage() {
-        this.bitsPerBlock = MIN_BITS;
-        this.direct = false;
-        this.entriesPerLong = Math.max(1, 64 / bitsPerBlock);
-        this.valueMask = (bitsPerBlock == 64) ? ~0L : ((1L << bitsPerBlock) - 1L);
-        int longsNeeded = (int)Math.ceil((double)COUNT / entriesPerLong);
-        this.data = new long[longsNeeded];
-
         palette.put(0L, 0);
         inverse.add(0L);
+        int bits = MIN_BITS;
+        int epl = Math.max(1, 64 / bits);
+        long mask = (bits == 64) ? ~0L : ((1L << bits) - 1L);
+        view = new View(bits, epl, mask, false,
+                new long[(COUNT + epl - 1) / epl], new long[]{0L});
     }
-    
+
+    /** Placeholder for the decode paths: fields are filled in, then the
+     *  View is published once at the end. Never shared before that. */
     BlockSectionStorage(boolean skipInit) {
-        this.bitsPerBlock = 0;
-        this.direct = false;
-        this.entriesPerLong = 0;
-        this.valueMask = 0L;
-        this.data = new long[0];
+        view = new View(0, 0, 0L, false, new long[0], EMPTY_INVERSE);
     }
 
     private static int idx(int x, int y, int z) {
-    	return (y * SZ + z) * SX + x;
+        return (y * SZ + z) * SX + x;
     }
-    
+
     private static void checkLocal(int x, int y, int z) {
         if ((x | y | z) < 0 || x >= SX || y >= SY || z >= SZ) {
             throw new IndexOutOfBoundsException("Local out of range x=" + x + " y=" + y + " z=" + z);
         }
     }
 
+    // ---- reads (lock-free) ----
+
     long getId(int x, int y, int z) {
         checkLocal(x, y, z);
-        long index = readIndex(idx(x, y, z));
-        return direct ? index : inverse.get((int) index);
+        View v = view;
+        long index = readIndex(v, idx(x, y, z));
+        return v.direct ? index : v.inverse[(int) index];
     }
+
+    /** True if this section's palette contains any emissive block type —
+     *  lets the block-light pass skip whole sections (daytime chunks with
+     *  no torches/lava cost ~32 palette checks instead of 131k state
+     *  decodes). Direct mode conservatively returns true. */
+    boolean possibleEmission() {
+        View v = view;
+        if (v.direct) return true;
+        for (int i = 0; i < v.inverse.length; i++) {
+            if (BlockType.fromId(BlockState.typeId(v.inverse[i])).lightEmission() > 0)
+                return true;
+        }
+        return false;
+    }
+
+    // ---- writes (guarded by the section monitor) ----
 
     void setId(int x, int y, int z, long id) {
         checkLocal(x, y, z);
         if (id < 0) throw new IllegalArgumentException("Negative block state: " + id);
-
-        writeIndex(idx(x, y, z), internIndex(id));
+        synchronized (this) {
+            View v = view;
+            if (v.direct) { writeIndex(v, idx(x, y, z), id); return; }
+            Integer got = palette.get(id);
+            if (got != null) { writeIndex(v, idx(x, y, z), got); return; }
+            // internLocked may publish a new View (palette growth / bit
+            // resize) — read `view` AFTER it returns, never as an argument
+            // evaluated before it (Java evaluates arguments left-to-right,
+            // which would write the new palette index into the OLD packing).
+            long value = internLocked(id);
+            writeIndex(view, idx(x, y, z), value);
+        }
     }
 
-    /** Registers {@code id} in the palette (growing bits / switching to
-     *  direct exactly like per-cell setId) and returns the value writeIndex
-     *  expects: the palette index, or the raw id once direct. */
-    private long internIndex(long id) {
-        if (!direct) {
-            Integer got = palette.get(id);
-            if (got == null) {
-                got = palette.size();
-                palette.put(id, got);
-                inverse.add(id);
+    void fillColumn(int x, int z, int y0, int y1, long id) {
+        if (y0 < 0) y0 = 0;
+        if (y1 >= SY) y1 = SY - 1;
+        if (y0 > y1) return;
 
-                int needBits = Math.max(MIN_BITS, ceilLog2(inverse.size()));
-                if (needBits > bitsPerBlock) {
-                    if (needBits > 24) {
-                        switchToDirect();
-                    } else {
-                        resizeBits(needBits);
-                    }
-                }
-            }
-            // switchToDirect may have flipped us mid-intern: in direct mode
-            // the raw id is the value to write.
-            return direct ? id : got;
+        int linear = idx(x, y0, z);
+        final int step = SX * SZ;
+
+        for (int y = y0; y <= y1; y++) {
+            setIdUncheckedIndex(linear, id);
+            linear += step;
         }
-        if ((id & ~((1L << DIRECT_BITS) - 1L)) != 0) {
-            throw new IllegalArgumentException("State too large for direct mode: " + id);
+    }
+
+    void setIdUncheckedIndex(int linearIndex, long id) {
+        if (id < 0) throw new IllegalArgumentException("Negative block state: " + id);
+        synchronized (this) {
+            View v = view;
+            if (v.direct) { writeIndex(v, linearIndex, id); return; }
+            Integer got = palette.get(id);
+            if (got != null) { writeIndex(v, linearIndex, got); return; }
+            long value = internLocked(id);
+            writeIndex(view, linearIndex, value);
         }
-        return id;
     }
 
     /** Bulk fill in section-local order ((y*16+z)*16+x). Same result as
@@ -112,148 +186,111 @@ final class BlockSectionStorage {
             }
             map[i] = d;
         }
-        // Intern all distinct states up front so any resize / direct switch
-        // happens before we snapshot the palette indices.
-        for (int d = 0; d < nDistinct; d++) internIndex(distinct[d]);
-        long[] palIdx = new long[nDistinct];
-        for (int d = 0; d < nDistinct; d++)
-            palIdx[d] = direct ? distinct[d] : palette.get(distinct[d]);
-        for (int i = 0; i < COUNT; i++)
-            writeIndex(i, palIdx[map[i]]);
-    }
-
-    /** True if this section's palette contains any emissive block type —
-     *  lets the block-light pass skip whole sections (daytime chunks with
-     *  no torches/lava cost ~32 palette checks instead of 131k state
-     *  decodes). Direct mode conservatively returns true. */
-    boolean possibleEmission() {
-        if (direct) return true;
-        for (int i = 0; i < inverse.size(); i++) {
-            if (BlockType.fromId(BlockState.typeId(inverse.get(i))).lightEmission() > 0)
-                return true;
-        }
-        return false;
-    }
-
-    void fillColumn(int x, int z, int y0, int y1, long id) {
-        if (y0 < 0) y0 = 0;
-        if (y1 >= SY) y1 = SY - 1;
-        if (y0 > y1) return;
-
-        int linear = idx(x, y0, z);
-        final int step = SX * SZ;
-
-        for (int y = y0; y <= y1; y++) {
-            setIdUncheckedIndex(linear, id);
-            linear += step;
+        synchronized (this) {
+            // Intern all distinct states up front so any resize / direct
+            // switch happens before we snapshot the palette indices.
+            for (int d = 0; d < nDistinct; d++) internLocked(distinct[d]);
+            View v = view;
+            long[] palIdx = new long[nDistinct];
+            for (int d = 0; d < nDistinct; d++)
+                palIdx[d] = v.direct ? distinct[d] : palette.get(distinct[d]);
+            for (int i = 0; i < COUNT; i++)
+                writeIndex(v, i, palIdx[map[i]]);
         }
     }
-    
-    void setIdUncheckedIndex(int linearIndex, long id) {
-        long paletteIndex;
 
-        if (!direct) {
-            Integer got = palette.get(id);
-            if (got == null) {
-                int next = palette.size();
-                palette.put(id, next);
-                inverse.add(id);
+    // ---- structural changes (monitor held) ----
 
-                int needBits = Math.max(MIN_BITS, ceilLog2(inverse.size()));
-                if (needBits > bitsPerBlock) {
-                    if (needBits > 24) {
-                        switchToDirect();
-                        // after switch, direct mode uses raw IDs
-            paletteIndex = id;
-                        writeIndex(linearIndex, paletteIndex);
-                        return;
-                    } else {
-                        resizeBits(needBits);
-                    }
-                }
-                paletteIndex = next;
-            } else {
-            paletteIndex = got;
+    /** Interns {@code id}, growing the palette (publishing a new View with
+     *  the extended inverse snapshot) and resizing bits / switching to
+     *  direct exactly like per-cell setId. Returns the value writeIndex
+     *  expects: the palette index, or the raw id once direct. */
+    private long internLocked(long id) {
+        View v = view;
+        if (v.direct) return id;
+        Integer got = palette.get(id);
+        if (got != null) return got;
+
+        int next = inverse.size();
+        palette.put(id, next);
+        inverse.add(id);
+        long[] invSnap = java.util.Arrays.copyOf(v.inverse, v.inverse.length + 1);
+        invSnap[v.inverse.length] = id;
+
+        int needBits = Math.max(MIN_BITS, ceilLog2(invSnap.length));
+        if (needBits > v.bitsPerBlock) {
+            if (needBits > 24) {
+                switchToDirectLocked();
+                return id;
             }
-        } else {
-            paletteIndex = id;
+            resizeBitsLocked(needBits, invSnap);
+            return next;
         }
-
-        writeIndex(linearIndex, paletteIndex);
+        // Same packing, same data array — only the palette grew.
+        view = new View(v.bitsPerBlock, v.entriesPerLong, v.valueMask, false, v.data, invSnap);
+        return next;
     }
 
+    /** Repacks data into a new array with the new bit width, building it
+     *  completely before publishing. The old View and its array stay
+     *  untouched for readers still holding them. */
+    private void resizeBitsLocked(int newBits, long[] invSnap) {
+        View v = view;
+        if (newBits == v.bitsPerBlock) return;
 
-    private void recalcPacking() {
-        this.entriesPerLong = Math.max(1, 64 / bitsPerBlock);
-        this.valueMask = (bitsPerBlock == 64) ? ~0L : ((1L << bitsPerBlock) - 1L);
-    }
-
-    private void resizeBits(int newBits) {
-        int oldBits = this.bitsPerBlock;
-        if (newBits == oldBits) return;
-
-        long[] oldData = this.data;
-        int oldEntriesPerLong = this.entriesPerLong;
-
-        this.bitsPerBlock = newBits;
-        recalcPacking();
-        int longsNeeded = (int)Math.ceil((double)COUNT / entriesPerLong);
-        this.data = new long[longsNeeded];
+        int newEntries = Math.max(1, 64 / newBits);
+        long newMask = (newBits == 64) ? ~0L : ((1L << newBits) - 1L);
+        long[] newData = new long[(COUNT + newEntries - 1) / newEntries];
 
         for (int i = 0; i < COUNT; i++) {
-            int oldWord = i / oldEntriesPerLong;
-            int oldOffset = (i % oldEntriesPerLong) * oldBits;
-            long v = (oldData[oldWord] >>> oldOffset) & ((oldBits == 64) ? ~0L : ((1L << oldBits) - 1L));
-            writeIndex(i, v);
+            int oldWord = i / v.entriesPerLong;
+            int oldOffset = (i % v.entriesPerLong) * v.bitsPerBlock;
+            long val = (v.data[oldWord] >>> oldOffset) & v.valueMask;
+            int newWord = i / newEntries;
+            int newOffset = (i % newEntries) * newBits;
+            newData[newWord] |= val << newOffset;
         }
+        view = new View(newBits, newEntries, newMask, false, newData, invSnap);
     }
 
-    private void switchToDirect() {
-        this.direct = true;
-        this.bitsPerBlock = DIRECT_BITS;
-        recalcPacking();
-
-        int oldBitsPerBlock = Math.max(MIN_BITS, ceilLog2(inverse.size()));
-        int snapBits = oldBitsPerBlock;
-        int snapEntriesPerLong = Math.max(1, 64 / snapBits);
-        long snapMask = (snapBits == 64) ? ~0L : ((1L << snapBits) - 1L);
-        long[] snap = this.data;
-
-        this.bitsPerBlock = DIRECT_BITS;
-        recalcPacking();
-        this.data = new long[(int)Math.ceil((double)COUNT / entriesPerLong)];
-
+    /** Switches to 64-bit direct storage (one raw state per long), building
+     *  the new array completely before publishing. */
+    private void switchToDirectLocked() {
+        View v = view;
+        long[] newData = new long[COUNT];
         for (int i = 0; i < COUNT; i++) {
-            int w = i / snapEntriesPerLong;
-            int o = (i % snapEntriesPerLong) * snapBits;
-            long paletteIndex = (snap[w] >>> o) & snapMask;
-            long realId = inverse.get((int)paletteIndex);
-            writeIndex(i, realId);
+            int oldWord = i / v.entriesPerLong;
+            int oldOffset = (i % v.entriesPerLong) * v.bitsPerBlock;
+            long val = (v.data[oldWord] >>> oldOffset) & v.valueMask;
+            newData[i] = v.direct ? val : v.inverse[(int) val];
         }
-
         palette.clear();
         inverse.clear();
+        view = new View(DIRECT_BITS, 1, ~0L, true, newData, EMPTY_INVERSE);
     }
 
-    private long readIndex(int i) {
-        int word = i / entriesPerLong;
-        int offset = (i % entriesPerLong) * bitsPerBlock;
+    // ---- packed access ----
 
-        return (data[word] >>> offset) & valueMask;
+    private static long readIndex(View v, int i) {
+        int word = i / v.entriesPerLong;
+        int offset = (i % v.entriesPerLong) * v.bitsPerBlock;
+        return (v.data[word] >>> offset) & v.valueMask;
     }
 
-    private void writeIndex(int i, long value) {
-        int word = i / entriesPerLong;
-        int offset = (i % entriesPerLong) * bitsPerBlock;
-        long mask = ~(valueMask << offset);
-        data[word] = (data[word] & mask) | ((long)value & valueMask) << offset;
+    private static void writeIndex(View v, int i, long value) {
+        int word = i / v.entriesPerLong;
+        int offset = (i % v.entriesPerLong) * v.bitsPerBlock;
+        long mask = ~(v.valueMask << offset);
+        v.data[word] = (v.data[word] & mask) | ((value & v.valueMask) << offset);
     }
 
     private static int ceilLog2(int n) {
         if (n <= 1) return 1;
         return 32 - Integer.numberOfLeadingZeros(n - 1);
     }
-    
+
+    // ---- serialization ----
+
     private static void writeShortLE(byte[] arr, int pos, int v) {
         arr[pos    ] = (byte) (v       & 0xFF);
         arr[pos + 1] = (byte) ((v >>> 8) & 0xFF);
@@ -277,10 +314,12 @@ final class BlockSectionStorage {
         arr[pos + 7] = (byte) ((v >>> 56) & 0xFFL);
     }
 
-
+    /** One consistent View snapshot for the whole encode — a save can no
+     *  longer tear across a concurrent palette resize. */
     byte[] serialize() {
-        int palSize = inverse.size();
-        int len = data.length;
+        View v = view;
+        int palSize = v.direct ? 0 : v.inverse.length;
+        int len = v.data.length;
 
         int capacity =
                 1 + // version
@@ -295,14 +334,14 @@ final class BlockSectionStorage {
         int pos = 0;
 
         out[pos++] = (byte) SECTION_VERSION_CURRENT;
-        out[pos++] = (byte) (direct ? 1 : 0);
-        out[pos++] = (byte) bitsPerBlock;
+        out[pos++] = (byte) (v.direct ? 1 : 0);
+        out[pos++] = (byte) v.bitsPerBlock;
 
         writeShortLE(out, pos, palSize);
         pos += 2;
 
         for (int i = 0; i < palSize; i++) {
-            long id = inverse.get(i);
+            long id = v.inverse[i];
             writeLongLE(out, pos, id);
             pos += 8;
         }
@@ -311,7 +350,7 @@ final class BlockSectionStorage {
         pos += 4;
 
         for (int i = 0; i < len; i++) {
-            writeLongLE(out, pos, data[i]);
+            writeLongLE(out, pos, v.data[i]);
             pos += 8;
         }
 
@@ -399,20 +438,15 @@ final class BlockSectionStorage {
         pos += 2;
 
         BlockSectionStorage s = new BlockSectionStorage(true);
-        s.direct = direct;
-        s.bitsPerBlock = bits;
-        s.recalcPacking();
 
-        s.palette.clear();
-        s.inverse.clear();
-        s.inverse.ensureCapacity(palSize);
-
+        long[] invSnap = new long[palSize];
         for (int i = 0; i < palSize; i++) {
             long id = readIntLE(arr, pos) & 0xFFFFFFFFL;
             pos += 4;
             id = (version == 1) ? BlockState.migrateV1((int) id) : BlockState.fromV2((int) id);
             s.palette.put(id, i);
             s.inverse.add(id);
+            invSnap[i] = id;
         }
 
         int dataLen = readIntLE(arr, pos);
@@ -429,14 +463,15 @@ final class BlockSectionStorage {
                     + " bits=" + bits + " dataLen=" + dataLen + " (max " + maxLongs + ")");
         }
 
-        s.data = new long[dataLen];
-
-        // Read longs
+        long[] data = new long[dataLen];
         for (int i = 0; i < dataLen; i++) {
-            s.data[i] = readLongLE(arr, pos);
+            data[i] = readLongLE(arr, pos);
             pos += 8;
         }
 
+        s.view = new View(bits, Math.max(1, 64 / bits),
+                (bits == 64) ? ~0L : ((1L << bits) - 1L),
+                direct, data, direct ? EMPTY_INVERSE : invSnap);
         return s;
     }
 
@@ -453,19 +488,14 @@ final class BlockSectionStorage {
         pos += 2;
 
         BlockSectionStorage s = new BlockSectionStorage(true);
-        s.direct = direct;
-        s.bitsPerBlock = bits;
-        s.recalcPacking();
 
-        s.palette.clear();
-        s.inverse.clear();
-        s.inverse.ensureCapacity(palSize);
-
+        long[] invSnap = new long[palSize];
         for (int i = 0; i < palSize; i++) {
             long id = readLongLE(arr, pos);
             pos += 8;
             s.palette.put(id, i);
             s.inverse.add(id);
+            invSnap[i] = id;
         }
 
         int dataLen = readIntLE(arr, pos);
@@ -479,13 +509,15 @@ final class BlockSectionStorage {
                     + " bits=" + bits + " dataLen=" + dataLen + " (max " + maxLongs + ")");
         }
 
-        s.data = new long[dataLen];
-
+        long[] data = new long[dataLen];
         for (int i = 0; i < dataLen; i++) {
-            s.data[i] = readLongLE(arr, pos);
+            data[i] = readLongLE(arr, pos);
             pos += 8;
         }
 
+        s.view = new View(bits, Math.max(1, 64 / bits),
+                (bits == 64) ? ~0L : ((1L << bits) - 1L),
+                direct, data, direct ? EMPTY_INVERSE : invSnap);
         return s;
     }
 

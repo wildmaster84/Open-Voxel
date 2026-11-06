@@ -114,12 +114,32 @@ public abstract class Screen extends net.openvoxel.engine.gui.GUI {
         }
         for (int i = widgets.size() - 1; i >= 0; i--) {
             Widget w = widgets.get(i);
-            if (w.isVisible() && w.contains(x, y)) {
-                w.onClick(x, y, button);
+            // Non-consuming widgets are click-transparent: a full-window
+            // layout root (ScaleBox) never swallows a click that lands on
+            // nothing inside it.
+            if (w.isVisible() && w.contains(x, y) && w.onClick(x, y, button)) {
                 return;
             }
         }
+        // The click landed on no widget — the "outside" area of the
+        // screen. Inventory screens use this to throw the cursor stack
+        // into the world (InventoryBinder wires the hook).
+        java.util.function.IntConsumer hook = outsideClickHook;
+        // ...but "outside" means outside the screen's CONTENT area, not
+        // merely unconsumed: a miss in the gap between slots is still
+        // inside the UI window and must do nothing (MC rule). Only a
+        // click beyond every root widget's content rect is outside.
+        if (hook != null) {
+            boolean inside = false;
+            for (Widget w : widgets) {
+                if (w.isVisible() && w.contentContains(x, y)) { inside = true; break; }
+            }
+            if (!inside) hook.accept(button);
+        }
     }
+
+    /** Fired when a click lands outside every widget of this screen. */
+    public java.util.function.IntConsumer outsideClickHook;
 
     @Override
     public void onScroll(int x, int y, double dy) {

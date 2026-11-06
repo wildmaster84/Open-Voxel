@@ -190,6 +190,12 @@ public final class ChunkMesher {
         public final List<Piece> translucent;
         /** Skylight versions of the 4 neighbor chunks at mesh time (-1 if unloaded). */
         public final int[] neighborLightVersions = new int[4];
+        /** Block versions of the 4 neighbor chunks at mesh time (-1 if
+         *  unloaded). Face culling reads neighbor BLOCKS, and liquid settles
+         *  (flowing -> source) change blocks without touching skylight — a
+         *  light-only check leaves stale side faces at chunk borders when a
+         *  neighbor re-arrives with same-light but different-block data. */
+        public final int[] neighborBlockVersions = new int[4];
         /** Chunk blockVersion at mesh start; renderer drops meshes built from
          *  older block data than what's now in the chunk (stale in-flight meshes). */
         public final int blockVersionAtBuild;
@@ -198,11 +204,12 @@ public final class ChunkMesher {
         public final float minY;
         public final float maxY;
         Result(List<Piece> opaque, List<Piece> translucent,
-               int[] neighborLightVersions, int blockVersionAtBuild,
-               float minY, float maxY) {
+               int[] neighborLightVersions, int[] neighborBlockVersions,
+               int blockVersionAtBuild, float minY, float maxY) {
             this.opaque = opaque;
             this.translucent = translucent;
             System.arraycopy(neighborLightVersions, 0, this.neighborLightVersions, 0, 4);
+            System.arraycopy(neighborBlockVersions, 0, this.neighborBlockVersions, 0, 4);
             this.blockVersionAtBuild = blockVersionAtBuild;
             this.minY = minY;
             this.maxY = maxY;
@@ -256,6 +263,13 @@ public final class ChunkMesher {
             Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
             neighborLightVersions[i] = (nb != null) ? nb.skylightVersion() : -1;
         }
+        int[] neighborBlockVersions = new int[4];
+        int missingMask = 0; // bit i set = cardinal neighbor i not streamed yet
+        for (int i = 0; i < 4; i++) {
+            Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
+            neighborBlockVersions[i] = (nb != null) ? nb.blockVersion() : -1;
+            if (nb == null) missingMask |= 1 << i;
+        }
 
         Map<Texture, Batch> opaque = new HashMap<>(16);
         Map<Texture, Batch> trans  = new HashMap<>(8);
@@ -304,7 +318,7 @@ public final class ChunkMesher {
                             Texture tex = model.textures.length > q ? model.textures[q] : null;
                             if (tex == null) continue;
                             int cullFace = model.noCull ? -1 : faceForQuad(model, q);
-                            if (cullFace >= 0 && !shouldDrawFace(type, state, cullFace, world, cx, cz, chunk, x, y, z)) continue;
+                            if (cullFace >= 0 && !shouldDrawFace(type, state, cullFace, world, cx, cz, chunk, x, y, z, missingMask)) continue;
                             Batch b = roomFor(batchMap,
                                     translucentBlock ? transOverflow : opaqueOverflow,
                                     tex, batchMap.get(tex.batchKey()));
@@ -349,7 +363,7 @@ public final class ChunkMesher {
                             int face = (quadFaces != null) ? quadFaces[q] : faceForQuad(quads[q]);
                             if (face >= 0) {
                                 long nState = neighborState(world, cx, cz, chunk, x, y, z, face);
-                                if (!shouldDrawFace(type, state, face, nState)) continue;
+                                if (!shouldDrawFace(type, state, face, nState, missingMask)) continue;
                             }
                             Texture tex = type.getTextureForFace(face >= 0 ? face : 0, state);
                             if (tex == null) continue;
@@ -392,7 +406,7 @@ public final class ChunkMesher {
             }
         }
         if (minY > maxY) { minY = 0f; maxY = 0f; } // fully empty chunk
-        return new Result(o, t, neighborLightVersions, blockVersionAtBuild, minY, maxY);
+        return new Result(o, t, neighborLightVersions, neighborBlockVersions, blockVersionAtBuild, minY, maxY);
     }
 
     /** Returns a batch with room for one more quad, splitting (and stashing
@@ -450,18 +464,39 @@ public final class ChunkMesher {
 
     /** Neighbor state for a model quad's approximate face direction. */
     private static boolean shouldDrawFace(BlockType type, long state, int face,
-                                          World world, int cx, int cz, Chunk chunk, int x, int y, int z) {
+                                          World world, int cx, int cz, Chunk chunk, int x, int y, int z,
+                                          int missingMask) {
         long nState = neighborState(world, cx, cz, chunk, x, y, z, face);
-        return shouldDrawFace(type, state, face, nState);
+        return shouldDrawFace(type, state, face, nState, missingMask);
     }
 
     /** Face-aware culling shared by cube and model paths. Liquid side faces
      *  against the same liquid draw only when this cell's surface is higher —
      *  that's what renders the level steps when flowing. */
-    private static boolean shouldDrawFace(BlockType type, long state, int face, long nState) {
+    private static boolean shouldDrawFace(BlockType type, long state, int face, long nState, int missingMask) {
+        // Liquid side faces toward a NOT-YET-STREAMED neighbor chunk are
+        // never drawn. The old air-fallback rendered full-height walls at
+        // the streaming rim (visible for as long as the fixup rebuild lagged
+        // behind exploration); culling shows a brief gap at the frontier
+        // instead, healed by the border fixup when the neighbor arrives.
+        // Opaque blocks keep the air-fallback (rim cross-sections hide the
+        // void). Face order: 2=-x,3=+x,4=-z,5=+z → NB index 2,3,0,1.
+        if (type.isLiquid() && face >= 2
+                && (missingMask & (1 << ((face >= 4) ? face - 4 : face))) != 0) {
+            return false;
+        }
         BlockType nT = BlockType.fromId(BlockState.typeId(nState));
         if (type.isLiquid() && face > 1 && nT == type) {
-        return BlockState.liquidSurfaceHeight(state) > BlockState.liquidSurfaceHeight(nState);
+            // Exception: never draw against a FULL-HEIGHT neighbor (source or
+            // falling — both sit at >= LIQUID_SOURCE_SURFACE). The sim marks
+            // any submerged cell falling forever, so falling columns persist
+            // inside settled water bodies; drawing falling(1.0) vs source
+            // (0.96) renders full-height walls inside oceans (MC culls these).
+            // Legit step faces (vs flowing levels) and waterfall-vs-air faces
+            // are unaffected.
+            float nh = BlockState.liquidSurfaceHeight(nState);
+            if (nh >= BlockState.LIQUID_SOURCE_SURFACE) return false;
+            return BlockState.liquidSurfaceHeight(state) > nh;
         }
         return shouldDrawFace(type, state, nState);
     }

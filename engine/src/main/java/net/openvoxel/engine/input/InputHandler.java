@@ -73,6 +73,7 @@ public class InputHandler {
     private boolean f5WasDown = false;
     private boolean bWasDown = false;
     private boolean lWasDown = false;
+    private boolean kWasDown = false;
     private boolean tWasDown = false;
 
     private Hit hoverHit;
@@ -84,10 +85,6 @@ public class InputHandler {
 
     PauseMenu pauseMenu;
     PlayerInventory inventoryMenu;
-
-    /** Fired on every in-world key press edge. The client wires this to
-     *  KEY_PRESS so the server can post PlayerKeyPressEvent. */
-    public static volatile java.util.function.Consumer<Key> keyPressHook;
 
     /** Fired on each in-world mouse wheel notch (+1 = next slot,
      *  -1 = previous). The client wires this to the hotbar wheel
@@ -109,9 +106,9 @@ public class InputHandler {
         if (GLFW.glfwRawMouseMotionSupported()) {
             GLFW.glfwSetInputMode(window, GLFW.GLFW_RAW_MOUSE_MOTION, GLFW.GLFW_TRUE);
         }
-        // Discrete key presses are reported to the server (v13) so plugins
-        // can bind keys. PRESS edges only, and only in-world — a GUI that
-        // captures typing (chat, inventory search) swallows the key.
+        // Key callback: in-world PRESS edges go to active GUIs only. Key
+        // binds are the game's own business — there is no plugin keybind
+        // relay (the old v13 KEY_PRESS path was removed).
         GLFW.glfwSetKeyCallback(window, (win, key, scancode, action, mods) -> {
             // Preserve the engine's GUI key routing (chat, text fields) --
             // GLFW allows ONE key callback per window; this replaces the
@@ -121,8 +118,6 @@ public class InputHandler {
             }
             if (action != GLFW.GLFW_PRESS) return;
             if (UIManager.get().hasActiveGUIs()) return;
-            java.util.function.Consumer<Key> hook = keyPressHook;
-            if (hook != null) hook.accept(Key.fromCode(key));
         });
         // Wheel: GUIs get scroll events (preserving VoxelEngine's menu-mode
         // routing -- GLFW allows ONE scroll callback per window, so this
@@ -576,6 +571,15 @@ public class InputHandler {
                 r.forceRelight((int) Math.floor(p.x) >> 4, (int) Math.floor(p.z) >> 4);
             }
         }
+        boolean kDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_K) == GLFW.GLFW_PRESS;
+        if (f3Down && kDown && !kWasDown) {
+            net.openvoxel.engine.rendering.Renderer r = voxelEngine.getRenderer();
+            if (r != null) {
+                org.joml.Vector3d p = camera.getPosition();
+                r.debugDumpChunk((int) Math.floor(p.x) >> 4, (int) Math.floor(p.z) >> 4);
+            }
+        }
+        kWasDown = kDown;
         bWasDown = bDown;
         lWasDown = lDown;
 

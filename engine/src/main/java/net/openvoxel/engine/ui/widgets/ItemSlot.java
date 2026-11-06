@@ -194,8 +194,9 @@ public class ItemSlot extends Widget {
     }
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
-        if (clickHandler != null) { clickHandler.onClick(this, button); return; }
-        if (button == 0 && onClick != null) onClick.accept(this);
+    public boolean onClick(float mouseX, float mouseY, int button) {
+        if (clickHandler != null) { clickHandler.onClick(this, button); return true; }
+        if (button == 0 && onClick != null) { onClick.accept(this); return true; }
+        return false;
     }
 }

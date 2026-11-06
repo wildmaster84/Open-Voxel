@@ -106,13 +106,14 @@ public class TextField extends Widget {
     }
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
+    public boolean onClick(float mouseX, float mouseY, int button) {
         // Focus is assigned HERE, not in a Screen pre-pass: containers
         // inverse-map the click while dispatching (ScaleBox -> design
         // space), so contains() runs in this field's local coordinate
         // space. Screen unfocuses all fields before dispatching, so a
         // click anywhere else drops focus.
-        if (contains(mouseX, mouseY)) setFocused(true);
+        if (contains(mouseX, mouseY)) { setFocused(true); return true; }
+        return false;
     }
 
     @Override

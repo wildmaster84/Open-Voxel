@@ -83,6 +83,9 @@ public class Renderer {
      *  Cleared for evicted chunks (removeMesh) and on teardown. */
     private final LongOpenHashSet dirtyAgainGen = new LongOpenHashSet();
     private final LongOpenHashSet dirtyAgainEdit = new LongOpenHashSet();
+    /** Per uploaded chunk: the neighbor versions its mesh was built against.
+     *  int[8]: [0..3] neighbor skylight versions, [4..7] neighbor block
+     *  versions (-1 = neighbor unloaded at mesh time). */
     private final Map<Long, int[]> uploadedLightVersions = new HashMap<>();
 
     private final AtomicInteger mesherThreadSeq = new AtomicInteger();
@@ -145,6 +148,9 @@ public class Renderer {
             new java.util.concurrent.Semaphore(MAX_PENDING_MESHES);
     /** Wall-clock time of the last generation-mesh drain burst (drain tick). */
     private long lastDrainNanos;
+    /** Camera chunk + render radius snapshot for cross-thread readiness
+     *  checks (updated once per tick; workers read slightly stale values). */
+    private volatile int camChunkX, camChunkZ, renderRadiusCached;
     /** Slow-drain log throttle + GC counter snapshot for the log line. */
     private long lastSlowLogNanos;
     private long lastGcCountSeen;
@@ -380,6 +386,12 @@ public class Renderer {
         int cameraChunkX = (int) Math.floor(camera.getPosition().x) >> 4;
         int cameraChunkZ = (int) Math.floor(camera.getPosition().z) >> 4;
         int renderRadius = camera.getRenderDistance();
+        // Cached for cross-thread neighbor-readiness checks (invalidateChunk
+        // also runs on mesher workers via consumeDirtyAgain); slightly stale
+        // values are fine — the check only decides whether to wait a frame.
+        this.camChunkX = cameraChunkX;
+        this.camChunkZ = cameraChunkZ;
+        this.renderRadiusCached = renderRadius;
 
         net.openvoxel.engine.gfx.Gfx.get().clear(true, true);
 
@@ -425,7 +437,12 @@ public class Renderer {
         // gate never bites and behavior is unchanged. Player edits bypass
         // the gate — a block you place must appear immediately.
         boolean editsPending = !pendingEditUpdates.isEmpty();
-        if (editsPending || !pendingUpdates.isEmpty()
+        // Deferred invalidations MUST open the gate too: they are refilled
+        // only inside this block, so if pendingUpdates is empty the drain
+        // tick stops firing and deferred rebuilds (e.g. a neighbor arrived
+        // during a budget-exhausted join burst) are lost forever — the
+        // stale mesh stays until F3+L.
+        if (editsPending || (!pendingUpdates.isEmpty() || !deferredInvalidations.isEmpty())
                 && tDrain0 - lastDrainNanos >= 3_000_000L) {
         lastDrainNanos = tDrain0;
         int invalidated = 0;
@@ -442,8 +459,10 @@ public class Renderer {
             if (pm == null) pm = pendingUpdates.poll();
             if (pm == null) break;
             uploads++;
+            ChunkMesh mesh = null;      // visible to the catch below
+            boolean arraysReleased = false, permitReleased = false;
+            try {
 
-            Chunk nowChunk = world.getChunkIfLoaded(pm.cx, pm.cz);
             // Version moved while this was building (decoration spill,
             // liquid flow, edits at the frontier). Upload it ANYWAY — it is
             // still newer than whatever is on screen. Discarding here let
@@ -471,7 +490,7 @@ public class Renderer {
             long cpu0 = RenderStats.threadCpuNow();
             float addWholePre = RenderStats.drainAddWholeMs;
             long tCtor0 = System.nanoTime();
-            ChunkMesh mesh = new ChunkMesh();
+            mesh = new ChunkMesh();
             float ctorMs = (System.nanoTime() - tCtor0) / 1_000_000f;
             RenderStats.drainCtorMs += ctorMs;
             if (ctorMs > RenderStats.drainCtorMaxMs) RenderStats.drainCtorMaxMs = ctorMs;
@@ -511,7 +530,9 @@ public class Renderer {
             // Vertex data now lives in the GPU — return the CPU arrays to
             // the mesher's pool instead of feeding the GC.
             ChunkMesher.releaseMeshArrays(pm.result);
+            arraysReleased = true;
             if (pm.genPermit) genMeshPermits.release();
+            permitReleased = true;
             float upMs = (System.nanoTime() - tUp0) / 1_000_000f;
             float tailMs = upMs - midMs - delMs;
             RenderStats.drainTailMs += tailMs;
@@ -520,6 +541,7 @@ public class Renderer {
             if (upMs > RenderStats.drainUpMaxMs) RenderStats.drainUpMaxMs = upMs;
             RenderStats.drainUploads++;
             meshCache.put(pm.key, mesh);
+            mesh.blockVersionAtBuild = pm.result.blockVersionAtBuild;
             // Build landed: the BUILDING marker now means strictly "in
             // flight" (see invalidateChunk), so clear it — the scan path
             // is gated by mesh != null for completed builds either way.
@@ -549,12 +571,18 @@ public class Renderer {
                 lastGcCountSeen = gcNow;
             }
 
-            // Forward: if a neighbor's skylight changed after this mesh was
-            // built, the border vertices baked stale light — remesh once.
+            // Forward: if a neighbor's skylight or blocks changed after this
+            // mesh was built, the border baked stale light or stale face
+            // culling — remesh once. Block versions matter for liquid
+            // settles: flowing -> source changes culling without touching
+            // skylight, so a light-only check misses them.
             for (int i = 0; i < 4; i++) {
                 Chunk nb = world.getChunkIfLoaded(pm.cx + NB[i][0], pm.cz + NB[i][1]);
                 int seen = pm.result.neighborLightVersions[i];
-                if ((nb == null && seen != -1) || (nb != null && nb.skylightVersion() != seen)) {
+                int seenBlocks = pm.result.neighborBlockVersions[i];
+                if ((nb == null && (seen != -1 || seenBlocks != -1))
+                        || (nb != null && (nb.skylightVersion() != seen
+                                || nb.blockVersion() != seenBlocks))) {
                     invalidateChunk(pm.cx, pm.cz);
                     invalidated++;
                     break;
@@ -562,18 +590,48 @@ public class Renderer {
             }
 
             // Reverse: neighbors that meshed while THIS chunk was missing or
-            // had older light must remesh now that we've uploaded.
-            uploadedLightVersions.put(pm.key, pm.result.neighborLightVersions);
+            // had older light/blocks must remesh now that we've uploaded.
+            // Record layout: [0..3] skylight versions, [4..7] block versions.
+            int[] selfRec = new int[8];
+            System.arraycopy(pm.result.neighborLightVersions, 0, selfRec, 0, 4);
+            System.arraycopy(pm.result.neighborBlockVersions, 0, selfRec, 4, 4);
+            uploadedLightVersions.put(pm.key, selfRec);
             Chunk self = world.getChunkIfLoaded(pm.cx, pm.cz);
             int selfVersion = (self != null) ? self.skylightVersion() : -1;
+            int selfBlockVersion = (self != null) ? self.blockVersion() : -1;
             for (int i = 0; i < 4; i++) {
                 long nKey = pack(pm.cx + NB[i][0], pm.cz + NB[i][1]);
                 int[] rec = uploadedLightVersions.get(nKey);
                 if (rec == null) continue;
-                if (rec[OPP[i]] != selfVersion) {
+                if (rec[OPP[i]] != selfVersion || rec[4 + OPP[i]] != selfBlockVersion) {
                     invalidateChunk(pm.cx + NB[i][0], pm.cz + NB[i][1]);
                     invalidated++;
                 }
+            }
+            } catch (Throwable t) {
+                // A single mid-iteration throw (backend upload failure, OOM,
+                // anything) used to orphan the chunk FOREVER: the BUILDING
+                // claim was never cleared, the result was already polled off
+                // the queue, and every later invalidation just parked behind
+                // the dead claim — the permanent "gives up" ghost. Recover
+                // instead: free the partial mesh, release the permit, clear
+                // the claim, and re-queue the chunk so it rebuilds fresh.
+                System.err.println("[renderer] drain iteration FAILED for chunk "
+                        + pm.cx + "," + pm.cz + " — recovering");
+                t.printStackTrace();
+                try {
+                    // Only free the partial mesh if the cache did not take
+                    // it (a throw in the fixup region leaves it live).
+                    if (mesh != null && meshCache.get(pm.key) != mesh) mesh.delete();
+                } catch (Throwable ignored) { }
+                if (pm.genPermit && !permitReleased) {
+                    try { genMeshPermits.release(); } catch (Throwable ignored) { }
+                }
+                if (!arraysReleased) {
+                    try { ChunkMesher.releaseMeshArrays(pm.result); } catch (Throwable ignored) { }
+                }
+                meshStates.remove(pm.key);
+                if (deferredInvalidationSet.add(pm.key)) deferredInvalidations.add(pm.key);
             }
         }
         // Refill deferred generation invalidations as upload room opens.
@@ -585,6 +643,15 @@ public class Renderer {
             int dcz = (int) k;
             Chunk dchunk = world.getChunkIfLoaded(dcx, dcz);
             if (dchunk == null) { deferredInvalidationSet.remove(k); continue; }
+            if (!neighborsReady(dcx, dcz)) {
+                // Neighbor still streaming: keep it deferred; the gate
+                // re-opens the drain every tick until it's ready. BREAK,
+                // not continue — re-added entries cycle to the tail, so
+                // continuing with only not-ready entries polls and re-adds
+                // the same keys forever (join freeze).
+                deferredInvalidations.add(key);
+                break;
+            }
             if (!meshStates.add(k)) {
                 // A build is already in flight (the scan path raced us to
                 // this chunk): park it — the post-upload path re-invalidates,
@@ -604,6 +671,7 @@ public class Renderer {
         RenderStats.ms[RenderStats.DRAIN] = (tDrain1 - tDrain0) / 1_000_000f;
         RenderStats.genInvalidated = invalidated;
         } // drain tick
+
         int pendingNow = pendingUpdates.size() + pendingEditUpdates.size();
         RenderStats.genQueue = pendingNow;
         int buildsThisFrame = 0;
@@ -631,6 +699,7 @@ public class Renderer {
 
             if (mesh == null && !meshStates.contains(key)
                     && buildsThisFrame < MAX_BUILDS_PER_FRAME
+                    && neighborsReady(cx, cz)
                     && meshStates.add(key)) { // claim BUILDING before submit:
                 // claiming first closes the window where a cross-thread
                 // invalidateChunk could double-submit the same build.
@@ -652,6 +721,7 @@ public class Renderer {
         RenderStats.ms[RenderStats.SCAN] = (tScan1 - tDrain1 - tDrawAccum) / 1_000_000f;
         RenderStats.ms[RenderStats.DRAW] = tDrawAccum / 1_000_000f;
         RenderStats.genBuilt = buildsThisFrame;
+        staleMeshWatchdog();
 
         drawPass(ChunkMesh::drawTranslucent);
         RenderStats.ms[RenderStats.TRANS] = (System.nanoTime() - tScan1) / 1_000_000f;
@@ -819,6 +889,17 @@ public class Renderer {
         Chunk chunk = world.getChunkIfLoaded(cx, cz);
         if (chunk == null) {
             meshStates.remove(key); // allow rebuild (old behavior)
+            return;
+        }
+        // Neighbor gate for EVERY build, not just initial ones: a rebuild
+        // fired by a settle/edit while a neighbor is still streaming would
+        // bake border faces against air (the water walls) and rely on a
+        // fixup later. Defer instead — the drain's refill retries every
+        // tick and submits the build the moment the last neighbor arrives,
+        // so it meshes once, correctly.
+        if (!neighborsReady(cx, cz)) {
+            meshStates.remove(key);
+            if (deferredInvalidationSet.add(key)) deferredInvalidations.add(key);
             return;
         }
         if (!submitMeshBuild(cx, cz, chunk, priority)) {
@@ -1309,6 +1390,121 @@ public class Renderer {
                 invalidateChunk(cx + d[0], cz + d[1], false);
             }
         }
+    }
+
+    /** F3+K: dump the standing chunk's mesh-vs-data versions and the
+     *  neighbor versions its mesh was built against (debug tool for stale
+     *  mesh hunts: if meshBuilt < data, the mesh is older than the blocks
+     *  it renders). */
+    public void debugDumpChunk(int cx, int cz) {
+        long key = pack(cx, cz);
+        ChunkMesh m = meshCache.get(key);
+        Chunk c = world.getChunkIfLoaded(cx, cz);
+        StringBuilder sb = new StringBuilder("[debug] chunk " + cx + "," + cz);
+        sb.append(" meshBuilt=").append(m != null ? m.blockVersionAtBuild : -1);
+        sb.append(" data=").append(c != null ? c.blockVersion() : -1);
+        sb.append(" sky=").append(c != null ? c.skylightVersion() : -1);
+        int[] rec = uploadedLightVersions.get(key);
+        if (rec != null) {
+            sb.append(" recSky=[").append(rec[0]).append(',').append(rec[1]).append(',')
+                    .append(rec[2]).append(',').append(rec[3]).append(']');
+            sb.append(" recBlk=[").append(rec[4]).append(',').append(rec[5]).append(',')
+                    .append(rec[6]).append(',').append(rec[7]).append(']');
+        } else {
+            sb.append(" rec=none");
+        }
+        for (int i = 0; i < 4; i++) {
+            Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
+            sb.append(" nb").append(i).append('=').append(nb != null ? nb.blockVersion() : -1);
+        }
+        System.err.println(sb.toString());
+    }
+
+    /** Stale-mesh watchdog: every few seconds, find chunks whose mesh is
+     *  older than their block data and log WHICH state the rebuild is stuck
+     *  in. Directly names the "gives up after too many updates" mechanism:
+     *  BUILDING = a build claim never landed (stuck worker), PARKED =
+     *  dirty-again waiting on an in-flight build, DEFERRED = neighbor gate,
+     *  LOST = no state at all — an invalidation vanished. */
+    private long lastWatchdogNanos;
+    /** Escalation: chunks currently stale in BUILDING and when first seen —
+     *  any one of them stuck >5s dumps worker stacks (per-chunk, so several
+     *  stuck chunks don't reset each other's timers). */
+    private final java.util.HashMap<Long, Long> buildingStaleSince = new java.util.HashMap<>();
+    private long lastStackDumpNanos;
+    private void staleMeshWatchdog() {
+        long now = System.nanoTime();
+        if (now - lastWatchdogNanos < 2_000_000_000L) return;
+        lastWatchdogNanos = now;
+        final int LIMIT = 6;
+        int found = 0;
+        long[] keys = meshCache.keys();
+        for (int i = 0; i < keys.length && found < LIMIT; i++) {
+            long key = keys[i];
+            ChunkMesh m = meshCache.get(key);
+            if (m == null) continue;
+            int cx = (int) (key >> 32), cz = (int) key;
+            Chunk c = world.getChunkIfLoaded(cx, cz);
+            if (c == null) continue;
+            if (m.blockVersionAtBuild >= c.blockVersion()) continue;
+            found++;
+            String state;
+            if (meshStates.contains(key)) state = "BUILDING";
+            else if (dirtyAgainEdit.contains(key)) state = "PARKED-EDIT";
+            else if (dirtyAgainGen.contains(key)) state = "PARKED-GEN";
+            else if (deferredInvalidationSet.contains(key)) state = "DEFERRED";
+            else state = "LOST";
+            if (state.equals("BUILDING")) {
+                Long since = buildingStaleSince.get(key);
+                if (since == null) {
+                    buildingStaleSince.put(key, now);
+                } else if (now - since > 5_000_000_000L
+                        && now - lastStackDumpNanos > 2_000_000_000L) {
+                    // The build claim has not landed for 5+ seconds: the
+                    // worker is hung (deadlock / infinite loop) or its
+                    // result vanished. Dump the mesh workers' stacks — the
+                    // top frame names the hang. Rare diagnostic; the
+                    // safepoint cost only fires while actually stuck.
+                    lastStackDumpNanos = now;
+                    System.err.println("[watchdog] chunk " + cx + "," + cz
+                            + " stuck BUILDING for " + (now - since) / 1_000_000_000L
+                            + "s — worker stacks:");
+                    for (java.util.Map.Entry<Thread, StackTraceElement[]> e
+                            : Thread.getAllStackTraces().entrySet()) {
+                        String tn = e.getKey().getName();
+                        if (!tn.startsWith("chunk-mesher-") && !tn.equals("chunk-edit-mesh")) continue;
+                        StackTraceElement[] st = e.getValue();
+                        System.err.println("  " + tn + " " + e.getKey().getState() + ":");
+                        for (int f = 0; f < Math.min(st.length, 12); f++) {
+                            System.err.println("    at " + st[f]);
+                        }
+                    }
+                    buildingStaleSince.put(key, now); // re-arm this chunk's timer
+                }
+            } else {
+                buildingStaleSince.remove(key);
+            }
+            System.err.println("[watchdog] stale chunk " + cx + "," + cz
+                    + " meshBuilt=" + m.blockVersionAtBuild + " data=" + c.blockVersion()
+                    + " state=" + state
+                    + " qGen=" + pendingUpdates.size() + " qEdit=" + pendingEditUpdates.size()
+                    + " deferred=" + deferredInvalidations.size());
+        }
+    }
+
+    /** A chunk is ready to mesh when all 4 neighbors inside the current
+     *  render radius have data — meshing before a neighbor arrives bakes
+     *  border faces against air (the full-height water walls). Neighbors
+     *  beyond the radius won't stream soon, so rim chunks pass and rely on
+     *  the border fixups if the player moves and the rim shifts. */
+    private boolean neighborsReady(int cx, int cz) {
+        for (int i = 0; i < 4; i++) {
+            int nx = cx + NB[i][0], nz = cz + NB[i][1];
+            if (Math.abs(nx - camChunkX) > renderRadiusCached
+                    || Math.abs(nz - camChunkZ) > renderRadiusCached) continue; // rim
+            if (world.getChunkIfLoaded(nx, nz) == null) return false;
+        }
+        return true;
     }
 
     private void removeMesh(int centerCx, int centerCz, int radius) {

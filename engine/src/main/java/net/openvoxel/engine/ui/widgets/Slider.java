@@ -34,10 +34,11 @@ public class Slider extends Widget {
     }
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
-        if (button != 0) return;
+    public boolean onClick(float mouseX, float mouseY, int button) {
+        if (button != 0) return false;
         dragging = true;
         scrubTo(mouseX);
+        return true;
     }
 
     @Override

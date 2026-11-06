@@ -36,6 +36,8 @@ public final class WorldSaves {
         public long seed;
         public long created;
         public long lastPlayed;
+        /** Protocol.MODE_SURVIVAL (0) or MODE_CREATIVE (1); default creative. */
+        public int gameMode = net.openvoxel.engine.net.Protocol.MODE_CREATIVE;
 
         Entry(File dir) { this.dir = dir; }
     }
@@ -61,6 +63,11 @@ public final class WorldSaves {
 
     /** Create a new world folder + metadata. Returns the entry to play. */
     public static Entry create(String name, long seed) {
+        return create(name, seed, net.openvoxel.engine.net.Protocol.MODE_CREATIVE);
+    }
+
+    /** Create a new world folder + metadata with a game mode. */
+    public static Entry create(String name, long seed, int gameMode) {
         if (name == null || name.trim().isEmpty()) name = "New World";
         name = name.trim();
         File dir = uniqueDir(slug(name));
@@ -68,10 +75,18 @@ public final class WorldSaves {
         Entry e = new Entry(dir);
         e.name = name;
         e.seed = seed;
+        e.gameMode = gameMode;
         e.created = System.currentTimeMillis();
         e.lastPlayed = e.created;
         saveMeta(e);
         return e;
+    }
+
+    /** Persist metadata edits from the world-options screen (rename,
+     *  game mode). The save folder name never changes — display name is
+     *  metadata only, MC-style. */
+    public static void save(Entry e) {
+        saveMeta(e);
     }
 
     /** Update the last-played timestamp (called on join). */
@@ -160,6 +175,9 @@ public final class WorldSaves {
             e.seed = Long.parseLong(p.getProperty("seed", "0").trim());
             e.created = Long.parseLong(p.getProperty("created", "0").trim());
             e.lastPlayed = Long.parseLong(p.getProperty("lastPlayed", "0").trim());
+            e.gameMode = "survival".equalsIgnoreCase(p.getProperty("gamemode", "creative").trim())
+                    ? net.openvoxel.engine.net.Protocol.MODE_SURVIVAL
+                    : net.openvoxel.engine.net.Protocol.MODE_CREATIVE;
         } catch (Exception ex) {
             System.out.println("[singleplayer] bad metadata in " + e.dir + ": " + ex.getMessage());
         }
@@ -171,6 +189,8 @@ public final class WorldSaves {
         p.setProperty("seed", Long.toString(e.seed));
         p.setProperty("created", Long.toString(e.created));
         p.setProperty("lastPlayed", Long.toString(e.lastPlayed));
+        p.setProperty("gamemode",
+                e.gameMode == net.openvoxel.engine.net.Protocol.MODE_SURVIVAL ? "survival" : "creative");
         try (FileOutputStream out = new FileOutputStream(new File(e.dir, META))) {
             p.store(out, "OpenVoxel world");
         } catch (IOException ex) {
