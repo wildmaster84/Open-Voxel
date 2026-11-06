@@ -83,14 +83,14 @@ public class Container extends Widget {
     }
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
+    public boolean onClick(float mouseX, float mouseY, int button) {
         for (int i = children.size() - 1; i >= 0; i--) {
             Widget child = children.get(i);
             if (child.isVisible() && child.contains(mouseX, mouseY)) {
-                child.onClick(mouseX, mouseY, button);
-                return;
+                if (child.onClick(mouseX, mouseY, button)) return true;
             }
         }
+        return false; // decorative container: the click is not consumed
     }
 
     @Override

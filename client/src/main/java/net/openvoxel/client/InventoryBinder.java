@@ -128,12 +128,28 @@ public final class InventoryBinder {
      *  The screen MUST call detach() from onClose(). */
     public static InventoryBinder attach(Screen screen) {
         InventoryBinder b = new InventoryBinder(screen);
+        screen.outsideClickHook = InventoryBinder::onOutsideClick;
         ACTIVE.add(b);
         return b;
     }
 
     public void detach() {
+        screen.outsideClickHook = null;
         ACTIVE.remove(this);
+    }
+
+    /** Clicked the world beyond the window with a stack on the cursor:
+     *  throw it (MC convention — left = whole stack, right = one item).
+     *  The server confirms with the cursor riding the click delta. */
+    private static void onOutsideClick(int button) {
+        ClientInventory inv = inv();
+        NetClient n = boundNet;
+        if (inv == null || n == null || !n.isRunning()) return;
+        if (inv.cursorStack() == null) return; // nothing to throw
+        int action = button == 0 ? Protocol.CLICK_DROP
+                 : button == 1 ? Protocol.CLICK_DROP_ONE : -1;
+        if (action < 0) return;
+        n.sendSlotClick(inv.openWindowId(), Protocol.SLOT_OUTSIDE, action);
     }
 
     private static void refreshAll() {

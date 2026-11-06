@@ -21,6 +21,16 @@ public abstract class Widget {
         return px >= x && px <= x + width && py >= y && py <= y + height;
     }
 
+    /** Whether a point is inside this widget's CONTENT area — the rect
+     *  the widget actually presents UI in. Same as contains() for most
+     *  widgets; letterboxed containers (ScaleBox) override it to exclude
+     *  the margin bands. Screens use this to decide whether an unconsumed
+     *  click was "outside the UI" (e.g. a cursor-stack drop) or merely a
+     *  miss between widgets, which must do nothing. */
+    public boolean contentContains(float px, float py) {
+        return contains(px, py);
+    }
+
     /** True while the screen's mouse position is inside this widget
      *  (updated by update() in the screen's coordinate space). */
     public boolean isHovered() { return hovered; }
@@ -38,7 +48,11 @@ public abstract class Widget {
     protected abstract void renderWidget();
 
     /** Mouse click inside this widget (already hit-tested). */
-    public void onClick(float mouseX, float mouseY, int button) {}
+    /** Click landed inside this widget's bounds. Returns true when the
+     *  click was consumed — a false return lets the dispatcher treat the
+     *  widget as transparent (clicks fall through to what's beneath, and
+     *  a click consumed by nothing is "outside" for screens). */
+    public boolean onClick(float mouseX, float mouseY, int button) { return false; }
 
     /** Mouse wheel while hovered. Returns true when consumed (scrollable). */
     public boolean onScroll(float mouseX, float mouseY, double dy) { return false; }

@@ -13,3 +13,4 @@ dependency-reduced-pom.xml
 /client/target
 publish.ps1
 /saves
+/engine/src/test

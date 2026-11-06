@@ -216,9 +216,10 @@ public class ServerSelectScreen extends Screen {
         }
 
         @Override
-        public void onClick(float mouseX, float mouseY, int button) {
-            super.onClick(mouseX, mouseY, button);
+        public boolean onClick(float mouseX, float mouseY, int button) {
+            boolean took = super.onClick(mouseX, mouseY, button);
             if (button == 0) rowClicked(index);
+            return true; // a row always owns its click (selection)
         }
     }
 }

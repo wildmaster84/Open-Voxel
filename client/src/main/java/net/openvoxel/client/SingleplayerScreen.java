@@ -56,19 +56,27 @@ public class SingleplayerScreen extends Screen {
 
         // ---- buttons ----
         float btnY = h - 140;
-        add(new Button(cx - 250, btnY, 120, 36, "Play", b -> playSelected()));
-        add(new Button(cx - 120, btnY, 120, 36, "Create New", b -> {
+        add(new Button(cx - 250, btnY, 92, 36, "Play", b -> playSelected()));
+        add(new Button(cx - 149, btnY, 92, 36, "Edit", b -> editSelected()));
+        add(new Button(cx - 48, btnY, 96, 36, "Create New", b -> {
             UIManager.get().closeAllGUIs();
             UIManager.get().openGUI(new CreateWorldScreen(windowWidth, windowHeight));
         }));
-        deleteBtn = new Button(cx + 10, btnY, 120, 36, "Delete", b -> deleteClicked());
+        deleteBtn = new Button(cx + 56, btnY, 92, 36, "Delete", b -> deleteClicked());
+        deleteBtn.textScale(0.9f);
         add(deleteBtn);
-        add(new Button(cx + 140, btnY, 110, 36, "Back", b -> back()));
+        add(new Button(cx + 158, btnY, 92, 36, "Back", b -> back()));
     }
 
     private void playSelected() {
         if (selected < 0 || selected >= worlds.size()) return;
         ClientMain.startSingleplayer(worlds.get(selected));
+    }
+
+    private void editSelected() {
+        if (selected < 0 || selected >= worlds.size()) return;
+        UIManager.get().closeAllGUIs();
+        UIManager.get().openGUI(new WorldOptionsScreen(windowWidth, windowHeight, worlds.get(selected)));
     }
 
     private void deleteClicked() {
@@ -152,14 +160,17 @@ public class SingleplayerScreen extends Screen {
             GLUIRenderer.drawText(entry.name, x + 10, baseline, Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
 
             String sub = "seed " + entry.seed + "  •  "
+                    + (entry.gameMode == net.openvoxel.engine.net.Protocol.MODE_SURVIVAL ? "Survival" : "Creative")
+                    + "  •  "
                     + new SimpleDateFormat("MMM d, yyyy").format(new Date(entry.lastPlayed));
             GLUIRenderer.drawText(sub, x + 10, baseline + fh + 2f,
                     Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
         }
 
         @Override
-        public void onClick(float mouseX, float mouseY, int button) {
+        public boolean onClick(float mouseX, float mouseY, int button) {
             rowClicked(index);
+            return true;
         }
     }
 }

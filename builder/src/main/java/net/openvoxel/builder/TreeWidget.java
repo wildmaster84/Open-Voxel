@@ -83,8 +83,8 @@ public class TreeWidget extends Widget {
     }
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
-        if (button != 0) return;
+    public boolean onClick(float mouseX, float mouseY, int button) {
+        if (button != 0) return false;
         flatten();
         int i = rowAt(mouseY);
         if (i >= 0) {
@@ -94,6 +94,7 @@ public class TreeWidget extends Widget {
             pressY = mouseY;
             onSelect.accept(pressRow);
         }
+        return true;
     }
 
     @Override

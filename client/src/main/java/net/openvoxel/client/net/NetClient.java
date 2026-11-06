@@ -67,6 +67,10 @@ public class NetClient {
     private Socket socket;
     private DataOutputStream out;
     private volatile boolean running = false;
+    /** v15 login state machine: false until the server accepts our
+     *  HELLO_CONFIRM (pre-login complete). send() refuses everything
+     *  while false — the client structurally cannot send before login. */
+    private volatile boolean loggedIn = false;
     /** Net -> render thread handoff: applied once per game tick, so the
      *  mesher never sees a chunk mid-mutation. */
     private final Queue<Runnable> pendingWorldEdits = new ConcurrentLinkedQueue<>();
@@ -146,6 +150,15 @@ public class NetClient {
                 net.openvoxel.engine.VoxelEngine.getEngine()
                         .setServerViewDistanceCap(r.u8());
             } catch (java.io.EOFException ignored) { }
+
+            // v15 login state machine, step 3: pre-login ENDS here. The
+            // confirm is written raw (send() still refuses frames), then
+            // loggedIn flips — from this point (and only this point) the
+            // client may transmit. The server mirrors the state: it sends
+            // nothing but HELLO_ACK until it sees this confirm.
+            Protocol.writeFrame(out, new Protocol.PayloadWriter()
+                    .id(Protocol.HELLO_CONFIRM).toArray());
+            loggedIn = true;
 
             running = true;
             // Fresh connection: don't carry the last server's weather over
@@ -687,12 +700,6 @@ public class NetClient {
         return !path.startsWith("/") && !path.startsWith("~");
     }
 
-    /** In-world key press edge (v13): the server posts PlayerKeyPressEvent. */
-    public void sendKeyPress(int glfwKey) {
-        send(new Protocol.PayloadWriter().id(Protocol.KEY_PRESS)
-                .i32(glfwKey).toArray());
-    }
-
     /** Sneak while riding/sitting: ask the server to stand us up (v8).
      *  The server confirms with ENTITY_RIDE(0) — position stays locked
      *  until then. */
@@ -721,7 +728,11 @@ public class NetClient {
     }
 
     private void send(byte[] frame) {
-        if (!running) return;
+        // v15 login state machine: PRE-LOGIN ends when the server accepts
+        // the HELLO_CONFIRM. Until loggedIn flips, send() structurally
+        // refuses EVERY frame — the client cannot transmit anything before
+        // pre-login completes; the handshake itself writes via writeFrame.
+        if (!loggedIn) return;
         bytesOut.addAndGet(frame.length + 4);
         framesOut.incrementAndGet();
         try { Protocol.writeFrame(out, frame); } catch (IOException e) {

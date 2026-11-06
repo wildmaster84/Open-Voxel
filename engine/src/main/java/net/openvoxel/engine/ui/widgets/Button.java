@@ -60,10 +60,12 @@ public class Button extends Widget {
     }
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
+    public boolean onClick(float mouseX, float mouseY, int button) {
         if (button == 0 && onClick != null) {
             net.openvoxel.engine.audio.SoundEngine.playGlobal("ui.click");
             onClick.accept(this);
+            return true;
         }
+        return false;
     }
 }

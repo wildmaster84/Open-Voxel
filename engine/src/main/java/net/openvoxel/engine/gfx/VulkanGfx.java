@@ -283,6 +283,74 @@ public final class VulkanGfx implements Gfx {
     private final ByteBuffer[] arenaMap = new ByteBuffer[FRAMES];
     private final long[] arenaSize = new long[FRAMES];
     private final long[] arenaCursor = new long[FRAMES];
+    // Batched static-mesh upload staging. The old path did a full GPU
+    // round-trip setup PER UPLOAD (staging alloc + fence create + one-off
+    // command buffer + vkQueueSubmit) — 5-15 chunk batches per chunk meant
+    // thousands of submits at join, ~0.5-1ms each, which starved the mesh
+    // drain (slow join, ghost-block lag on edits). Now all of a frame's
+    // static uploads share ONE staging buffer + ONE submit + ONE fence,
+    // flushed lazily before the first draw that could read them.
+    private final long[] upStageBuf = new long[FRAMES];
+    private final long[] upStageMem = new long[FRAMES];
+    private final ByteBuffer[] upStageMap = new ByteBuffer[FRAMES];
+    private final long[] upStageSize = new long[FRAMES];
+    private final long[] upStageCursor = new long[FRAMES];
+    private final long[] flushFence = new long[FRAMES];
+    private final VkCommandBuffer[] flushCmd = new VkCommandBuffer[FRAMES];
+    /** Pending copy ops for the current frame: dst buffer, staging src
+     *  offset, byte size. Grown geometrically; render thread only. */
+    private long[] opDst = new long[64];
+    private long[] opSrc = new long[64];
+    private long[] opSize = new long[64];
+    private int opCount = 0;
+    /** Recycled static-mesh device buffers, keyed by pow2 capacity bucket.
+     *  Every remesh frees same-sized buffers a frame later — reusing them
+     *  skips vkAllocateMemory/vkFreeMemory (~0.5-2ms EACH on Intel), which
+     *  was the dominant per-batch cost after submit batching. Entry:
+     *  {buffer, memory, capacity}. Vertex and index caches are separate. */
+    private final java.util.Map<Integer, ArrayDeque<long[]>> vertBufCache = new java.util.HashMap<>();
+    private final java.util.Map<Integer, ArrayDeque<long[]>> idxBufCache = new java.util.HashMap<>();
+    private static final int BUF_CACHE_PER_BUCKET = 16;
+
+    /** Capacity normalized to a pow2 bucket so reuse always finds its bucket. */
+    private static long normBufCap(long need) {
+        long c = 4096;
+        while (c < need) c <<= 1;
+        return c;
+    }
+
+    /** Pops a cached (buffer, memory, capacity) of the right bucket, or
+     *  allocates a fresh one. Index buffers use the index cache. */
+    private long[] acquireStaticBuffer(long need, boolean index) {
+        long cap = normBufCap(need);
+        int bucket = Long.numberOfTrailingZeros(cap);
+        java.util.Map<Integer, ArrayDeque<long[]>> cache = index ? idxBufCache : vertBufCache;
+        ArrayDeque<long[]> q = cache.get(bucket);
+        if (q != null) {
+            long[] got = q.poll();
+            if (got != null) return got;
+        }
+        long[] mem = new long[1];
+        long buf = createBuffer(cap,
+                (index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT : VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+                        | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem, null, null);
+        return new long[]{buf, mem[0], cap};
+    }
+
+    /** Returns a buffer to its cache; destroys when the bucket is full. */
+    private void releaseStaticBuffer(long buf, long mem, long cap, boolean index) {
+        if (buf == 0) return;
+        int bucket = Long.numberOfTrailingZeros(cap);
+        java.util.Map<Integer, ArrayDeque<long[]>> cache = index ? idxBufCache : vertBufCache;
+        ArrayDeque<long[]> q = cache.computeIfAbsent(bucket, k -> new ArrayDeque<>());
+        if (q.size() < BUF_CACHE_PER_BUCKET) {
+            q.add(new long[]{buf, mem, cap});
+        } else {
+            vkDestroyBuffer(device, buf, null);
+            vkFreeMemory(device, mem, null);
+        }
+    }
     private boolean blendOn, depthTestOn, depthWriteOn = true, lequal, cullOn, polyOn;
     private float polyUnits;
     private VkProgram currentProgram;
@@ -909,6 +977,17 @@ public final class VulkanGfx implements Gfx {
         int slot = frameSlot;
         pFence1.put(0, fences[slot]);
         check(vkWaitForFences(device, pFence1, true, -1L), "wait fence");
+        // The slot's batched-upload flush was submitted BEFORE the frame
+        // cmd, but the frame fence only tracks the frame submit — wait the
+        // flush's own fence too before reusing its staging buffer.
+        if (flushFence[slot] != 0) {
+            pFence1.put(0, flushFence[slot]);
+            check(vkWaitForFences(device, pFence1, true, -1L), "wait flush fence");
+        }
+        // Ops staged outside a frame (init-time meshes) must flush against
+        // the slot's staging BEFORE the cursor reset below clobbers them.
+        if (opCount > 0) flushUploads();
+        upStageCursor[slot] = 0; // slot's uploads are done; staging reusable
         processDeletes(slot);
         arenaCursor[slot] = 0; // slot's GPU work is done; arena is reusable
         // Propagate mesh uploads from the other slot into this one (the
@@ -963,6 +1042,10 @@ public final class VulkanGfx implements Gfx {
     public void endFrame() {
         if (!frameActive) return;
         int slot = frameSlot;
+        // Safety net: uploads staged this frame with no draw to trigger the
+        // lazy flush still need their copies submitted (and the staging
+        // fence armed) before the slot cycles.
+        flushUploads();
         if (!passActive) beginPass(true);
         vkCmdEndRenderPass(cmds[slot]);
         check(vkEndCommandBuffer(cmds[slot]), "end cmd");
@@ -1125,6 +1208,7 @@ public final class VulkanGfx implements Gfx {
         final int[] byteCounts = new int[FRAMES];
         long ibo;        // element buffer for indexed meshes (0 = none)
         long iboMem;
+        long iboCap;     // capacity of the recycled IBO (bucket key)
         int indexCount;  // >0 → drawMesh draws indexed (TRIANGLES only)
         final ByteBuffer[] mapped = new ByteBuffer[FRAMES];
         /** Dynamic meshes: byte offset of this frame's upload in the arena. */
@@ -1616,24 +1700,18 @@ public final class VulkanGfx implements Gfx {
         // puts VBOs in VRAM). A fresh allocation per upload (old buffer dies
         // via queueDelete) keeps this safe against in-flight frames without
         // per-slot duplication or fences on the render thread.
-        long newCap = Math.max(bytes * 2, 4096);
-        long[] mem = new long[1];
-        long buf = createBuffer(newCap,
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem, null, null);
-        uploadBufferAsync(buf, data, bytes);
-        long ob = m.buffers[0], om = m.memory[0];
+        long[] got = acquireStaticBuffer(Math.max(bytes * 2, 4096), false);
+        long buf = got[0];
+        stageUpload(buf, data, bytes);
+        long ob = m.buffers[0], om = m.memory[0], ocap = m.capacityBytes[0];
         if (ob != 0) {
-            queueDelete(() -> {
-                vkDestroyBuffer(device, ob, null);
-                vkFreeMemory(device, om, null);
-            });
+            queueDelete(() -> releaseStaticBuffer(ob, om, ocap, false));
         }
         m.buffers[0] = m.buffers[1] = buf;
-        m.memory[0] = m.memory[1] = mem[0];
+        m.memory[0] = m.memory[1] = got[1];
         m.mapped[0] = m.mapped[1] = null;
         m.addr[0] = m.addr[1] = 0;
-        m.capacityBytes[0] = m.capacityBytes[1] = newCap;
+        m.capacityBytes[0] = m.capacityBytes[1] = got[2];
         m.byteCounts[0] = m.byteCounts[1] = floatCount * 4;
     }
 
@@ -1650,24 +1728,18 @@ public final class VulkanGfx implements Gfx {
         // Same fresh-allocation-per-upload static flow as the FloatBuffer
         // path (see there): device-local buffer, staging copy, old buffer
         // dies via queueDelete a frame later.
-        long newCap = Math.max((long) byteCount * 2, 4096);
-        long[] mem = new long[1];
-        long buf = createBuffer(newCap,
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem, null, null);
-        uploadBufferAsyncBytes(buf, data, byteCount);
-        long ob = m.buffers[0], om = m.memory[0];
+        long[] got = acquireStaticBuffer(Math.max((long) byteCount * 2, 4096), false);
+        long buf = got[0];
+        stageUpload(buf, data, byteCount);
+        long ob = m.buffers[0], om = m.memory[0], ocap = m.capacityBytes[0];
         if (ob != 0) {
-            queueDelete(() -> {
-                vkDestroyBuffer(device, ob, null);
-                vkFreeMemory(device, om, null);
-            });
+            queueDelete(() -> releaseStaticBuffer(ob, om, ocap, false));
         }
         m.buffers[0] = m.buffers[1] = buf;
-        m.memory[0] = m.memory[1] = mem[0];
+        m.memory[0] = m.memory[1] = got[1];
         m.mapped[0] = m.mapped[1] = null;
         m.addr[0] = m.addr[1] = 0;
-        m.capacityBytes[0] = m.capacityBytes[1] = newCap;
+        m.capacityBytes[0] = m.capacityBytes[1] = got[2];
         m.byteCounts[0] = m.byteCounts[1] = byteCount;
     }
 
@@ -1677,90 +1749,154 @@ public final class VulkanGfx implements Gfx {
     public void uploadIndexData(GfxMesh meshHandle, java.nio.ByteBuffer indices, int indexCount) {
         VkMesh m = (VkMesh) meshHandle;
         long bytes = (long) indexCount * 2L;
-        long[] mem = new long[1];
-        long buf = createBuffer(Math.max(bytes * 2, 4096),
-                VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem, null, null);
-        uploadBufferAsyncBytes(buf, indices, bytes);
+        long[] got = acquireStaticBuffer(Math.max(bytes * 2, 4096), true);
+        long buf = got[0];
+        stageUpload(buf, indices, bytes);
         long ob = m.ibo, om = m.iboMem;
+        if (ob != 0) {
+            long ocap = m.iboCap;
+            queueDelete(() -> releaseStaticBuffer(ob, om, ocap, true));
+        }
+        m.ibo = buf;
+        m.iboMem = got[1];
+        m.iboCap = got[2];
+        m.indexCount = indexCount;
+    }
+
+    /** Copies `data` (bytes long) into this slot's upload staging buffer and
+     *  records a pending device-buffer copy — nothing is submitted here.
+     *  All of the frame's uploads flush as ONE command buffer + ONE submit
+     *  + ONE fence (see flushUploads), lazily before the first draw that
+     *  could read them. Never consumes the caller's buffer position. */
+    private void stageUpload(long dst, FloatBuffer data, long bytes) {
+        stageUpload(dst, bytes, stage -> stage.asFloatBuffer().put(data.duplicate()));
+    }
+
+    /** ByteBuffer variant for packed vertex layouts and index buffers. */
+    private void stageUpload(long dst, ByteBuffer data, long bytes) {
+        stageUpload(dst, bytes, stage -> stage.put(data.duplicate()));
+    }
+
+    private void stageUpload(long dst, long bytes,
+                             java.util.function.Consumer<ByteBuffer> stager) {
+        int slot = frameSlot;
+        long cursor = upStageCursor[slot];
+        if (upStageBuf[slot] == 0 || cursor + bytes > upStageSize[slot]) {
+            // Pending ops reference the current staging at their recorded
+            // offsets — flush them against it BEFORE replacing it.
+            flushUploads();
+            cursor = upStageCursor[slot];
+            growUploadStaging(slot, upStageCursor[slot] + bytes);
+        }
+        ByteBuffer stage = upStageMap[slot];
+        stage.clear();
+        stage.position((int) cursor);
+        stager.accept(stage); // never consume the caller's position
+        if (opCount == opDst.length) {
+            opDst = java.util.Arrays.copyOf(opDst, opDst.length * 2);
+            opSrc = java.util.Arrays.copyOf(opSrc, opSrc.length * 2);
+            opSize = java.util.Arrays.copyOf(opSize, opSize.length * 2);
+        }
+        opDst[opCount] = dst;
+        opSrc[opCount] = cursor;
+        opSize[opCount] = bytes;
+        opCount++;
+        upStageCursor[slot] = (cursor + bytes + 15) & ~15L; // 16-align regions
+    }
+
+    /** Submits all pending upload copies as one command buffer with one
+     *  fence. Called lazily at the first draw of the frame (draws are the
+     *  only readers of uploaded data) and at endFrame as a safety net.
+     *  Queue submission order puts this ahead of the frame's command
+     *  buffer, so every draw recorded after the flush sees the data —
+     *  the same guarantee the old per-upload submits had, at a fraction
+     *  of the driver overhead (the old path did one vkQueueSubmit +
+     *  fence + staging allocation PER CHUNK BATCH — thousands at join,
+     *  which starved the mesh drain into ghost-block lag). */
+    private void flushUploads() {
+        if (opCount == 0) return;
+        int slot = frameSlot;
+        if (upStageBuf[slot] == 0) return; // no staging ever created
+        if (flushCmd[slot] == null) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkCommandBufferAllocateInfo ai = VkCommandBufferAllocateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
+                        .commandPool(commandPool)
+                        .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+                        .commandBufferCount(1);
+                PointerBuffer pc = stack.mallocPointer(1);
+                check(vkAllocateCommandBuffers(device, ai, pc), "alloc flush cmd");
+                flushCmd[slot] = new VkCommandBuffer(pc.get(0), device);
+            }
+            VkFenceCreateInfo fci = VkFenceCreateInfo.calloc()
+                    .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+            LongBuffer pf = MemoryUtil.memAllocLong(1);
+            check(vkCreateFence(device, fci, null, pf), "flush fence");
+            flushFence[slot] = pf.get(0);
+            MemoryUtil.memFree(pf);
+        }
+        VkCommandBuffer cmd = flushCmd[slot];
+        check(vkResetCommandBuffer(cmd, 0), "reset flush cmd");
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkCommandBufferBeginInfo bi = VkCommandBufferBeginInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+            check(vkBeginCommandBuffer(cmd, bi), "begin flush cmd");
+            org.lwjgl.vulkan.VkBufferCopy.Buffer regions =
+                    org.lwjgl.vulkan.VkBufferCopy.calloc(1, stack);
+            for (int i = 0; i < opCount; i++) {
+                // Each op targets a different device buffer, so it needs
+                // its own copy command — all inside this ONE cmd buffer.
+                regions.get(0).srcOffset(opSrc[i]).dstOffset(0).size(opSize[i]);
+                vkCmdCopyBuffer(cmd, upStageBuf[slot], opDst[i], regions);
+            }
+            // One pipeline barrier covering every destination — a draw must
+            // never read a half-copied vertex or index buffer.
+            VkBufferMemoryBarrier.Buffer barriers = VkBufferMemoryBarrier.calloc(opCount, stack);
+            for (int i = 0; i < opCount; i++) {
+                barriers.get(i).sType(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER)
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
+                                | VK_ACCESS_INDEX_READ_BIT)
+                        .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                        .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                        .buffer(opDst[i]).offset(0).size(opSize[i]);
+            }
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, null, barriers, null);
+            check(vkEndCommandBuffer(cmd), "end flush cmd");
+            VkSubmitInfo si = VkSubmitInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
+                    .pCommandBuffers(stack.pointers(cmd));
+            pFence1.put(0, flushFence[slot]);
+            check(vkResetFences(device, pFence1), "reset flush fence");
+            check(vkQueueSubmit(queue, si, flushFence[slot]), "flush submit");
+        }
+        opCount = 0;
+    }
+
+    /** Grows this slot's upload staging buffer. Only safe mid-frame after
+     *  flushUploads() — pending ops no longer reference the staging. The
+     *  old staging dies via queueDelete (fence-gated like every other
+     *  per-slot resource). */
+    private void growUploadStaging(int slot, long need) {
+        long newSize = Math.max(Math.max(upStageSize[slot] * 2, (need + 65535) & ~65535L), 1L << 20);
+        long[] mem = new long[1];
+        ByteBuffer[] map = new ByteBuffer[1];
+        long[] addr = new long[1];
+        long buf = createBuffer(newSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                mem, map, addr);
+        long ob = upStageBuf[slot], om = upStageMem[slot];
         if (ob != 0) {
             queueDelete(() -> {
                 vkDestroyBuffer(device, ob, null);
                 vkFreeMemory(device, om, null);
             });
         }
-        m.ibo = buf;
-        m.iboMem = mem[0];
-        m.indexCount = indexCount;
-    }
-
-    /** Stages `data` (bytes long) into a host-visible buffer and copies it
-     *  into `dst` with a one-off submit — WITHOUT waiting on the fence.
-     *  Queue submission order guarantees the copy executes before the
-     *  current frame's command buffer, so every draw recorded after this
-     *  upload sees the copied data. Staging buffer, command buffer and
-     *  fence are freed via queueDelete: the slot's delete queue runs a full
-     *  frame later, after that frame's fence has been waited — the copy has
-     *  long completed by then. Waiting here instead cost a full GPU
-     *  round-trip per upload (~1ms), which is the 3-4ms drain burst when
-     *  several chunk meshes upload in one frame. */
-    private void uploadBufferAsync(long dst, FloatBuffer data, long bytes) {
-        uploadBufferAsync(dst, bytes, stage -> stage.asFloatBuffer().put(data.duplicate()));
-    }
-
-    /** ByteBuffer variant for packed vertex layouts. */
-    private void uploadBufferAsyncBytes(long dst, ByteBuffer data, long bytes) {
-        uploadBufferAsync(dst, bytes, stage -> stage.put(data.duplicate()));
-    }
-
-    private void uploadBufferAsync(long dst, long bytes,
-                                   java.util.function.Consumer<ByteBuffer> stager) {
-        long[] smem = new long[1];
-        ByteBuffer[] smap = new ByteBuffer[1];
-        long[] saddr = new long[1];
-        long staging = createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                smem, smap, saddr);
-        smap[0].clear();
-        stager.accept(smap[0]); // never consume the caller's position
-        VkCommandBuffer cmd = beginOneOff();
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkBufferCopy.Buffer region = org.lwjgl.vulkan.VkBufferCopy.calloc(1, stack);
-            region.get(0).srcOffset(0).dstOffset(0).size(bytes);
-            vkCmdCopyBuffer(cmd, staging, dst, region);
-            VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
-            barrier.get(0).sType(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER)
-                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                    .dstAccessMask(VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT)
-                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                    .buffer(dst).offset(0).size(bytes);
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, null, barrier, null);
-        }
-        check(vkEndCommandBuffer(cmd), "end async copy cmd");
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkSubmitInfo si = VkSubmitInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
-                    .pCommandBuffers(stack.pointers(cmd));
-            LongBuffer pf = stack.mallocLong(1);
-            VkFenceCreateInfo fci = VkFenceCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
-            check(vkCreateFence(device, fci, null, pf), "async copy fence");
-            long fence = pf.get(0);
-            check(vkQueueSubmit(queue, si, fence), "async copy submit");
-            long sBuf = staging, sMem = smem[0], f = fence;
-            VkCommandBuffer c = cmd;
-            queueDelete(() -> {
-                vkWaitForFences(device, new long[]{f}, true, -1L); // returns instantly: copy ran before the frame that gated this delete queue
-                vkDestroyFence(device, f, null);
-                try (MemoryStack st = MemoryStack.stackPush()) {
-                    vkFreeCommandBuffers(device, commandPool, st.pointers(c));
-                }
-                vkDestroyBuffer(device, sBuf, null);
-                vkFreeMemory(device, sMem, null);
-            });
-        }
+        upStageBuf[slot] = buf;
+        upStageMem[slot] = mem[0];
+        upStageMap[slot] = map[0];
+        upStageSize[slot] = newSize;
     }
 
     /** Grows a slot's dynamic-mesh arena. The old buffer stays alive via
@@ -1793,15 +1929,13 @@ public final class VulkanGfx implements Gfx {
         pendingCopies.remove(m);
         queueDelete(() -> {
             for (int s = 0; s < FRAMES; s++) {
-                // Static meshes share one buffer across slots — destroy it once.
+                // Static meshes share one buffer across slots — recycle it once.
                 if (m.buffers[s] != 0 && (s == 0 || m.buffers[s] != m.buffers[0])) {
-                    vkDestroyBuffer(device, m.buffers[s], null);
-                    vkFreeMemory(device, m.memory[s], null);
+                    releaseStaticBuffer(m.buffers[s], m.memory[s], m.capacityBytes[s], false);
                 }
             }
             if (m.ibo != 0) {
-                vkDestroyBuffer(device, m.ibo, null);
-                vkFreeMemory(device, m.iboMem, null);
+                releaseStaticBuffer(m.ibo, m.iboMem, m.iboCap, true);
             }
         });
     }
@@ -1822,6 +1956,10 @@ public final class VulkanGfx implements Gfx {
         if (!frameActive) return;
         VkProgram p = currentProgram;
         if (p == null || meshHandle == null) return;
+        // Lazy upload flush: draws are the only readers of staged upload
+        // data, so the first draw of the frame submits all pending copies
+        // (one submit total — see flushUploads).
+        if (opCount > 0) flushUploads();
         VkMesh m = (VkMesh) meshHandle;
         int slot = frameSlot;
         int total = m.byteCounts[slot] / m.strideBytes;
@@ -2113,6 +2251,25 @@ public final class VulkanGfx implements Gfx {
         }
         liveMeshes.clear();
         pendingCopies.clear();
+        for (ArrayDeque<long[]> q : vertBufCache.values()) {
+            for (long[] e : q) { vkDestroyBuffer(device, e[0], null); vkFreeMemory(device, e[1], null); }
+        }
+        vertBufCache.clear();
+        for (ArrayDeque<long[]> q : idxBufCache.values()) {
+            for (long[] e : q) { vkDestroyBuffer(device, e[0], null); vkFreeMemory(device, e[1], null); }
+        }
+        idxBufCache.clear();
+        for (int s = 0; s < FRAMES; s++) {
+            if (upStageBuf[s] != 0) {
+                vkDestroyBuffer(device, upStageBuf[s], null);
+                vkFreeMemory(device, upStageMem[s], null);
+                upStageBuf[s] = 0;
+            }
+            if (flushFence[s] != 0) {
+                vkDestroyFence(device, flushFence[s], null);
+                flushFence[s] = 0;
+            }
+        }
         for (int s = 0; s < FRAMES; s++) {
             if (arenaBuf[s] != 0) {
                 vkDestroyBuffer(device, arenaBuf[s], null);

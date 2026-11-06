@@ -802,10 +802,11 @@ public final class ServerUiScreen extends GUI {
         }
 
         @Override
-        public void onClick(float mouseX, float mouseY, int button) {
-            if (button != 0) return;
+        public boolean onClick(float mouseX, float mouseY, int button) {
+            if (button != 0) return false;
             onFlip.run();
             refresh();
+            return true;
         }
     }
 
@@ -832,10 +833,11 @@ public final class ServerUiScreen extends GUI {
         }
 
         @Override
-        public void onClick(float mouseX, float mouseY, int button) {
-            if (button != 0) return;
+        public boolean onClick(float mouseX, float mouseY, int button) {
+            if (button != 0) return false;
             onCycle.run();
             refresh();
+            return true;
         }
     }
 
@@ -907,8 +909,9 @@ public final class ServerUiScreen extends GUI {
         }
 
         @Override
-        public void onClick(float mouseX, float mouseY, int button) {
-            if (button == 0 && onClick != null) onClick.run();
+        public boolean onClick(float mouseX, float mouseY, int button) {
+            if (button == 0 && onClick != null) { onClick.run(); return true; }
+            return false;
         }
     }
 
@@ -935,8 +938,9 @@ public final class ServerUiScreen extends GUI {
         }
 
         @Override
-        public void onClick(float mouseX, float mouseY, int button) {
-            if (button == 0 && onClick != null) onClick.run();
+        public boolean onClick(float mouseX, float mouseY, int button) {
+            if (button == 0 && onClick != null) { onClick.run(); return true; }
+            return false;
         }
     }
 }

@@ -13,6 +13,8 @@ import java.util.Random;
 
 /** New-world form: name, seed (blank = random), seed preset buttons. */
 public class CreateWorldScreen extends Screen {
+    private int gameMode = net.openvoxel.engine.net.Protocol.MODE_CREATIVE;
+
     public CreateWorldScreen(int width, int height) {
         super(width, height);
     }
@@ -42,8 +44,18 @@ public class CreateWorldScreen extends Screen {
         add(new Button(cx + 72, 244, 126, 30, "Zero", b ->
                 seedField.setText("0")));
 
+        // ---- game mode toggle ----
+        add(new Button(cx - 200, 278, 400, 30, "Game Mode: Creative", b -> {
+            gameMode = gameMode == net.openvoxel.engine.net.Protocol.MODE_CREATIVE
+                    ? net.openvoxel.engine.net.Protocol.MODE_SURVIVAL
+                    : net.openvoxel.engine.net.Protocol.MODE_CREATIVE;
+            b.setText("Game Mode: " + (gameMode == net.openvoxel.engine.net.Protocol.MODE_SURVIVAL
+                    ? "Survival" : "Creative"));
+        }));
+
         add(new Button(cx - 200, 310, 190, 36, "Create", b -> {
-            WorldSaves.Entry e = WorldSaves.create(nameField.getText(), WorldSaves.parseSeed(seedField.getText()));
+            WorldSaves.Entry e = WorldSaves.create(nameField.getText(),
+                    WorldSaves.parseSeed(seedField.getText()), gameMode);
             ClientMain.startSingleplayer(e);
         }));
 

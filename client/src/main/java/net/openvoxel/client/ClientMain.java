@@ -162,6 +162,10 @@ public class ClientMain {
         try {
             WorldSaves.touch(worldEntry);
             integratedServer = new GameServer(worldEntry.seed, false, null, "singleplayer", worldEntry.dir);
+            // The save's game mode is server-owned state (applied to every
+            // join) — the integrated server has no /gamemode command, so
+            // this is the only way a world switches between modes.
+            integratedServer.setDefaultGameMode(worldEntry.gameMode);
             integratedServer.start(0); // ephemeral loopback port
             join("127.0.0.1", integratedServer.actualPort(), "singleplayer");
         } catch (IOException e) {
@@ -296,10 +300,6 @@ public class ClientMain {
                 PlayerInventory.selectionHook = type -> {
                     if (engine.getLocalPlayer().gameMode != Protocol.MODE_CREATIVE) return;
                     if (conn != null && conn.isRunning()) conn.sendCreativeSetHeld(type.getId());
-                };
-                // Key presses relay to the server for plugin keybinds (v13).
-                InputHandler.keyPressHook = key -> {
-                    if (conn != null && conn.isRunning()) conn.sendKeyPress(key.code());
                 };
                 // Mouse wheel selects hotbar slots: pointer semantics, the
                 // main hand simply points at the selected slot. Predicted

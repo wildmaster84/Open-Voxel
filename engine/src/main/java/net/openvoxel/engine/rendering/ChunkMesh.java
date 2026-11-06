@@ -44,6 +44,10 @@ public class ChunkMesh {
     private float minY = 0f;
     private float maxY = net.openvoxel.engine.world.Chunk.HEIGHT;
 
+    /** Chunk blockVersion the uploaded mesh was built from (diagnostics:
+     *  comparing against the live chunk version spots stale meshes). */
+    public int blockVersionAtBuild = -1;
+
     public void setBounds(float minY, float maxY) {
         this.minY = minY;
         this.maxY = maxY;
@@ -56,31 +60,52 @@ public class ChunkMesh {
      *  translucent pass skip most chunks before the frustum test. */
     public boolean hasTranslucent() { return !transBatches.isEmpty(); }
 
-    /** Shared staging buffer for uploads. Persistent on purpose: a fresh
-     *  direct buffer per upload becomes garbage the moment add() returns,
-     *  and some drivers (Intel threaded optimization) read the source
-     *  buffer asynchronously AFTER glBufferData returns — GC freeing it
-     *  mid-read crashes the driver (EXCEPTION_ACCESS_VIOLATION in
-     *  igxehpgicd64.dll). A live static reference can't be freed. */
+    /** Rotating ring of staging buffers for uploads. Persistent on purpose:
+     *  a fresh direct buffer per upload becomes garbage the moment add()
+     *  returns, and some drivers (Intel threaded optimization) read the
+     *  source buffer asynchronously AFTER glBufferData returns — GC freeing
+     *  it mid-read crashes the driver (EXCEPTION_ACCESS_VIOLATION in
+     *  igxehpgicd64.dll).
+     *
+     *  The RING is just as necessary as persistence: the same deferred read
+     *  also means the driver may still be COPYING staging when the next
+     *  batch overwrites it. That race was invisible when a chunk upload was
+     *  one glBufferData of vertices; indexed meshes made it two per batch
+     *  (verts + indices), and an EBO clobbered by the next batch's vertex
+     *  bytes produces garbage u16 indices — giant stretched triangles,
+     *  invisible blocks, broken face culling, water vanishing in random
+     *  chunks. With 16 slots a buffer isn't reused until 15 later uploads
+     *  (and dozens of intervening GL calls) have given the driver ample
+     *  time to finish its copy. */
     // Thread-local: uploads happen on the render thread today, but a
     // second renderer or off-thread upload would race a shared static.
     // Thread-local keeps the persistent-buffer driver workaround (see
     // comment above) while making cross-thread use safe.
-    private static final ThreadLocal<java.nio.ByteBuffer> staging =
+    private static final int STAGING_RING = 16;
+    private static final ThreadLocal<java.nio.ByteBuffer[]> staging =
+            ThreadLocal.withInitial(() -> new java.nio.ByteBuffer[STAGING_RING]);
+    private static final ThreadLocal<int[]> stagingSlot =
+            ThreadLocal.withInitial(() -> new int[1]);
+
+    /** Returns the next ring buffer, grown to fit n bytes (contents lost). */
+    private static java.nio.ByteBuffer stagingFit(int n) {
+        java.nio.ByteBuffer[] ring = staging.get();
+        int[] slot = stagingSlot.get();
+        java.nio.ByteBuffer buf = ring[slot[0]];
+        if (buf == null) {
             // 2 MB: packed meshes are 2.25x smaller than the old float
             // format, so 2 MB covers realistic merged chunks (old worst
             // case ~1.3 MB -> ~0.6 MB packed) without a mid-drain malloc.
-            ThreadLocal.withInitial(() -> org.lwjgl.BufferUtils.createByteBuffer(1 << 21));
-
-    /** Grows the shared staging buffer to fit n bytes (contents lost). */
-    private static java.nio.ByteBuffer stagingFit(int n) {
-        java.nio.ByteBuffer buf = staging.get();
+            buf = org.lwjgl.BufferUtils.createByteBuffer(1 << 21);
+            ring[slot[0]] = buf;
+        }
         if (buf.capacity() < n) {
             int cap = buf.capacity();
             while (cap < n) cap <<= 1;
             buf = org.lwjgl.BufferUtils.createByteBuffer(cap);
-            staging.set(buf);
+            ring[slot[0]] = buf;
         }
+        slot[0] = (slot[0] + 1) & (STAGING_RING - 1);
         return buf;
     }
 

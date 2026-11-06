@@ -64,8 +64,13 @@ public final class LongOpenHashSet {
     public boolean add(long key) {
         synchronized (this) {
             Table t = table;
+            // Membership MUST probe past tombstones (findKey): a key can
+            // live beyond a tombstone in its probe chain, and findSlot
+            // stops at the first tombstone — using it here would insert a
+            // DUPLICATE, and a later remove would take the first copy while
+            // the phantom second copy kept claiming the chunk forever.
+            if (findKey(t, key) >= 0) return false; // already present
             int i = findSlot(t, key);
-            if (t.keys[i] == key) return false; // already present
             insert(t, i, key);
             return true;
         }
@@ -75,8 +80,16 @@ public final class LongOpenHashSet {
     public boolean remove(long key) {
         synchronized (this) {
             Table t = table;
-            int i = findSlot(t, key);
-            if (t.keys[i] != key) return false;
+            // Probe PAST tombstones to the key or a true EMPTY slot.
+            // findSlot stops at the first tombstone, so a key inserted
+            // before some other key's removal (i.e. living beyond that
+            // tombstone in the probe chain) was NEVER found here — remove
+            // returned false and left a permanent phantom entry. For
+            // meshStates that meant a BUILDING claim no build owned:
+            // every later invalidation parked behind the dead claim and
+            // the chunk never rebuilt again (the permanent ghost blocks).
+            int i = findKey(t, key);
+            if (i < 0) return false;
             t.keys[i] = TOMBSTONE;
             size--;
             maybeShrink(t);
@@ -109,6 +122,19 @@ public final class LongOpenHashSet {
         while (true) {
             final long k = t.keys[i];
             if (k == key || k == EMPTY || k == TOMBSTONE) return i;
+            i = (i + 1) & t.mask;
+        }
+    }
+
+    /** Index of key's LIVE slot, or -1 if absent. Probes past tombstones
+     *  (they don't terminate a chain — only EMPTY does), matching
+     *  contains(). This is the only correct membership/removal probe. */
+    private static int findKey(Table t, long key) {
+        int i = start(t, key);
+        while (true) {
+            final long k = t.keys[i];
+            if (k == key) return i;
+            if (k == EMPTY) return -1;
             i = (i + 1) & t.mask;
         }
     }

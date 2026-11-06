@@ -209,10 +209,10 @@ public class CanvasWidget extends Widget {
     // ------------------------------------------------------------- interact
 
     @Override
-    public void onClick(float mouseX, float mouseY, int button) {
+    public boolean onClick(float mouseX, float mouseY, int button) {
         updateTransform();
-        if (button == 1) { select(null); return; } // right-click: deselect
-        if (button != 0) return;
+        if (button == 1) { select(null); return true; } // right-click: deselect
+        if (button != 0) return false;
 
         // 1) resize handles of current selection (free-positioned widgets only)
         if (selected != null && freePositioned(selected)) {
@@ -226,7 +226,7 @@ public class CanvasWidget extends Widget {
                     dragHandle = i;
                     origX = selected.x; origY = selected.y;
                     origW = selected.width; origH = selected.height;
-                    return;
+                    return true;
                 }
             }
         }
@@ -247,7 +247,7 @@ public class CanvasWidget extends Widget {
                 pendingReselect = true;
                 pendingMoved = false;
                 pressX = mouseX; pressY = mouseY;
-                return;
+                return true;
             }
         }
 
@@ -262,10 +262,11 @@ public class CanvasWidget extends Widget {
                 grabDX = dx - hit.x;
                 grabDY = dy - hit.y;
             }
-            return;
+            return true;
         }
 
         select(null);
+        return true; // the canvas owns every click inside it
     }
 
     /** Root widgets and panel canvas children own their position; box slot
