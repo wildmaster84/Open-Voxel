@@ -235,7 +235,14 @@ public final class VulkanGfx implements Gfx {
     private final VkCommandBuffer[] cmds = new VkCommandBuffer[FRAMES];
     private final long[] fences = new long[FRAMES];
     private final long[] imageAvailable = new long[FRAMES];
-    private final long[] renderFinished = new long[FRAMES];
+    /** One per SWAPCHAIN IMAGE, not per frame slot. Present's use of this
+     *  semaphore is not tracked by any fence, so reusing a frame-slot
+     *  semaphore while a present is still pending is a spec violation
+     *  (VUID-vkQueueSubmit-pSignalSemaphores-00067) and makes the driver
+     *  serialize. Indexed by the acquired image index: an image cannot be
+     *  re-acquired until its previous present finished, so by the time we
+     *  signal this semaphore again the earlier present is guaranteed done. */
+    private long[] renderFinished;
     private int frameSlot = 0;
     private int minUboAlign = 256;
     private String deviceName = "?";
@@ -540,8 +547,6 @@ public final class VulkanGfx implements Gfx {
             for (int i = 0; i < FRAMES; i++) {
                 check(vkCreateSemaphore(device, sci, null, ph), "vkCreateSemaphore");
                 imageAvailable[i] = ph.get(0);
-                check(vkCreateSemaphore(device, sci, null, ph), "vkCreateSemaphore");
-                renderFinished[i] = ph.get(0);
                 check(vkCreateFence(device, fci, null, ph), "vkCreateFence");
                 fences[i] = ph.get(0);
             }
@@ -850,6 +855,10 @@ public final class VulkanGfx implements Gfx {
         if (depthView != 0) { vkDestroyImageView(device, depthView, null); depthView = 0; }
         if (depthImage != 0) { vkDestroyImage(device, depthImage, null); depthImage = 0; }
         if (depthMemory != 0) { vkFreeMemory(device, depthMemory, null); depthMemory = 0; }
+        if (renderFinished != null) {
+            for (long s : renderFinished) vkDestroySemaphore(device, s, null);
+            renderFinished = null;
+        }
         if (swapchain != 0) { KHRSwapchain.vkDestroySwapchainKHR(device, swapchain, null); swapchain = 0; }
         framebuffers = null; swapViews = null; swapImages = null;
     }
@@ -928,6 +937,13 @@ public final class VulkanGfx implements Gfx {
             LongBuffer imgs = stack.mallocLong(pCount.get(0));
             check(KHRSwapchain.vkGetSwapchainImagesKHR(device, swapchain, pCount, imgs), "swapchain images");
             int n = pCount.get(0);
+            VkSemaphoreCreateInfo semci = VkSemaphoreCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO);
+            renderFinished = new long[n];
+            for (int i = 0; i < n; i++) {
+                check(vkCreateSemaphore(device, semci, null, ph), "vkCreateSemaphore");
+                renderFinished[i] = ph.get(0);
+            }
             swapImages = new long[n];
             swapViews = new long[n];
             framebuffers = new long[n];
@@ -1053,7 +1069,7 @@ public final class VulkanGfx implements Gfx {
             LongBuffer waitSem = stack.longs(imageAvailable[slot]);
             IntBuffer waitStage = stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
             PointerBuffer pCmds = stack.pointers(cmds[slot]);
-            LongBuffer sigSem = stack.longs(renderFinished[slot]);
+            LongBuffer sigSem = stack.longs(renderFinished[imageIndex]);
             VkSubmitInfo si = VkSubmitInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
                     .waitSemaphoreCount(1).pWaitSemaphores(waitSem)
@@ -2309,7 +2325,6 @@ public final class VulkanGfx implements Gfx {
         vkDestroyRenderPass(device, passDepth, null);
         for (int i = 0; i < FRAMES; i++) {
             vkDestroySemaphore(device, imageAvailable[i], null);
-            vkDestroySemaphore(device, renderFinished[i], null);
             vkDestroyFence(device, fences[i], null);
         }
         vkDestroyCommandPool(device, commandPool, null);

@@ -14,4 +14,5 @@ dependency-reduced-pom.xml
 publish.ps1
 /saves
 /engine/src/test
+/engine/src/test-planet
 /build
