@@ -434,7 +434,14 @@ public class FaceRenderer {
      * Immune to quad winding and rotated/flipped
      * model geometry. gx,gy,gz = the neighbor cell outside the face.
      */
-    public static float vertexAO(World world, int gx, int gy, int gz, int face,
+    /** State probe for AO: the mesher passes its per-mesh neighborhood
+     *  context so the 3 probes per vertex index a resolved chunk grid
+     * instead of paying the world chunk-map hash each time. */
+    public interface StateProbe {
+        long at(int x, int y, int z);
+    }
+
+    public static float vertexAO(StateProbe probe, int gx, int gy, int gz, int face,
                                  float lx, float ly, float lz) {
         int ux = UAX[face][0],  uy = UAX[face][1],  uz = UAX[face][2];
         int vx = VAX[face][0],  vy = VAX[face][1],  vz = VAX[face][2];
@@ -447,9 +454,9 @@ public class FaceRenderer {
         int sx2x = gx + vSign*vx, sx2y = gy + vSign*vy, sx2z = gz + vSign*vz;
         int scx  = sx1x + vSign*vx, scy = sx1y + vSign*vy, scz = sx1z + vSign*vz;
 
-        boolean s1 = isSolidState(world.getState(sx1x, sx1y, sx1z));
-        boolean s2 = isSolidState(world.getState(sx2x, sx2y, sx2z));
-        boolean sc = isSolidState(world.getState(scx , scy , scz ));
+        boolean s1 = isSolidState(probe.at(sx1x, sx1y, sx1z));
+        boolean s2 = isSolidState(probe.at(sx2x, sx2y, sx2z));
+        boolean sc = isSolidState(probe.at(scx , scy , scz ));
 
         int occ = (s1?1:0) + (s2?1:0) + (sc?1:0);
         if (s1 && s2)      return 0.40f;

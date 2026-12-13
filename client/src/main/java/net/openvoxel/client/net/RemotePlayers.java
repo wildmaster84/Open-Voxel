@@ -31,6 +31,11 @@ public final class RemotePlayers {
     /** Scratch transform for held items (render thread only). */
     private static final Matrix4f HELD_MAT = new Matrix4f();
 
+    /** Standing body-vs-head catch-up margin, in degrees. Must match
+     *  Renderer.HEAD_YAW_MARGIN so a remote body splits from its head by the
+     *  same amount a local one does. */
+    private static final float HEAD_YAW_MARGIN = 55f;
+
     public static final class Player {
         public final String uuid;
         public final String username;
@@ -44,6 +49,11 @@ public final class RemotePlayers {
         volatile float tyaw, tpitch;
         double x, y, z;
         float yaw, pitch;
+        /** Body/head split. The wire carries the LOOK yaw, so the body has to
+         *  be derived here (see the render loop) or the whole body turns with
+         *  the head. */
+        float bodyYaw, headYaw;
+        boolean bodyYawInit;
         float walkPhase, walkAmount;
         volatile int poseFlags;
         boolean appearanceLoaded;
@@ -181,6 +191,7 @@ public final class RemotePlayers {
         if (dx * dx + dy * dy + dz * dz > 100.0) { // > 10 blocks
             p.x = p.tx; p.y = p.ty; p.z = p.tz;
             p.yaw = p.tyaw; p.pitch = p.tpitch;
+            p.bodyYaw = p.yaw; p.bodyYawInit = true; // no body swing across a /tp
         }
     }
 
@@ -232,6 +243,23 @@ public final class RemotePlayers {
             p.walkAmount += (target - p.walkAmount) * Math.min(1f, dt * 8f);
             p.walkPhase += moved * 2.2f; // stride length in radians per block
 
+            // Body/head yaw split, same rule the local player uses (Renderer):
+            // the wire only carries the look yaw, so the body is derived here.
+            // Walking, the body turns to face where it is going; standing, it
+            // only catches up once the head passes the margin. Feeding the look
+            // yaw straight in as the body yaw (what this used to do) turned the
+            // whole body every time a remote player moved their head.
+            if (!p.bodyYawInit) { p.bodyYaw = p.yaw; p.bodyYawInit = true; }
+            float yawDiff = wrapDeg(p.yaw - p.bodyYaw);
+            float yawFollow = Math.min(1f, dt * 8f);
+            if (p.walkAmount > 0.3f) {
+                p.bodyYaw += yawDiff * yawFollow;
+            } else if (Math.abs(yawDiff) > HEAD_YAW_MARGIN) {
+                float targetYaw = p.yaw - HEAD_YAW_MARGIN * Math.signum(yawDiff);
+                p.bodyYaw += wrapDeg(targetYaw - p.bodyYaw) * yawFollow;
+            }
+            p.headYaw = wrapDeg(p.yaw - p.bodyYaw);
+
             // Pose from the networked flags: crouch wins, then airborne,
             // then sprint; plain movement is the walk cycle.
             int f = p.poseFlags;
@@ -242,11 +270,9 @@ public final class RemotePlayers {
                         : (f & Protocol.POSE_SPRINT) != 0 ? PlayerRenderer.POSE_RUN
                         : PlayerRenderer.POSE_NORMAL;
 
-            // No separate body/head tracking for remotes: body faces the
-            // networked yaw, head yaw delta is 0; pitch is head-only.
             p.renderer.render(new Vector3f((float) (p.x - camX), (float) (p.y - camY), (float) (p.z - camZ)),
                     p.x, p.y, p.z,
-                    p.yaw, 0f, p.pitch,
+                    p.bodyYaw, p.headYaw, p.pitch,
                     p.walkPhase, p.walkAmount, pose, projection, view);
 
             // Held items (ENTITY_HANDS-mirrored stacks). Static grip pose â€”
@@ -284,7 +310,7 @@ public final class RemotePlayers {
         // uses for the body yaw.
         HELD_MAT.identity()
                 .translate((float) (p.x - camX), (float) (p.y - camY), (float) (p.z - camZ))
-                .rotateY((float) Math.toRadians(p.yaw))
+                .rotateY((float) Math.toRadians(p.bodyYaw)) // hand rides the body, not the head
                 .translate(hx, hy, hz - 0.10f);
         if (stack.material().block() == null) // flat icon (same branch drawStack takes)
             HELD_MAT.rotateX((float) Math.toRadians(-20f));
