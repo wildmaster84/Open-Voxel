@@ -4,9 +4,6 @@ import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.engine.world.block.BlockType;
 import net.openvoxel.engine.world.block.LiquidProperties;
 
-import java.util.ArrayList;
-import java.util.Iterator;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -40,16 +37,32 @@ public class LiquidSimulator {
 
     private static final int MAX_PER_TICK = 512; // work bound per world tick
 
+    /** Due-tick ring: tick() drains exactly one bucket — O(due), not
+     *  O(backlog). Must exceed every liquid's flowDelayTicks by a wide
+     *  margin (water 4, lava 30); entries with due==tickCount are the
+     *  only ones a bucket can hold at drain time. */
+    private static final int BUCKETS = 256;
+
     private static final int[][] HORIZONTAL = {{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
 
     private final World world;
     private final BlockChangeListener listener;
     private volatile ChangeApprover approver = (x, y, z, o, n) -> true;
-    // Cell -> due tick. Object key, not bit packing: the old MC-style 26-bit
-    // packing truncated past ±33M, and an (x,z)-only key collapses cells in
-    // the same column (scheduleAround always queues y-1/y/y+1 together).
-    // Client threads scheduleAround() while the sim thread iterates — must be concurrent.
-    private final Map<Cell, Integer> pending = new java.util.concurrent.ConcurrentHashMap<>();
+    // Dedup index: cell -> due tick. Object key, not bit packing: the old
+    // MC-style 26-bit packing truncated past ±33M, and an (x,z)-only key
+    // collapses cells in the same column (scheduleAround always queues
+    // y-1/y/y+1 together). First schedule wins (putIfAbsent), exactly as
+    // before — a re-schedule while queued keeps the earlier due tick.
+    private final Map<Cell, Integer> index = new java.util.concurrent.ConcurrentHashMap<>();
+    // The due cells themselves, bucketed by (due % BUCKETS) so tick()
+    // never scans the backlog. Buckets are synchronized individually:
+    // client reader threads schedule while the sim thread drains.
+    @SuppressWarnings("unchecked")
+    private final java.util.ArrayDeque<Cell>[] ring =
+            new java.util.ArrayDeque[BUCKETS];
+    {
+        for (int i = 0; i < BUCKETS; i++) ring[i] = new java.util.ArrayDeque<>();
+    }
     private volatile int tickCount = 0; // written by sim thread, read by scheduling threads
 
     public LiquidSimulator(World world, BlockChangeListener listener) {
@@ -63,27 +76,18 @@ public class LiquidSimulator {
 
     public void schedule(int x, int y, int z) {
         if (y < 1 || y >= Chunk.HEIGHT) return;
-        // Different liquids flow at different speeds: schedule with the
-        // slowest delay among liquids that might act on this cell (the
-        // cell itself + neighbors). Cheap: 7 map lookups worst case.
-        int delay = Integer.MAX_VALUE;
-        int d = liquidDelay(world.getState(x, y, z));
-        if (d < delay) delay = d;
-        for (int[] dir : HORIZONTAL) {
-            d = liquidDelay(world.getState(x + dir[0], y, z + dir[2]));
-            if (d < delay) delay = d;
-        }
-        d = liquidDelay(world.getState(x, y + 1, z));
-        if (d < delay) delay = d;
-        if (delay == Integer.MAX_VALUE) delay = 4; // no liquid involved — default
-        pending.putIfAbsent(new Cell(x, y, z), tickCount + delay);
-    }
-
-    /** Flow delay for a state, or MAX_VALUE when the state is not a liquid. */
-    private static int liquidDelay(long state) {
-        BlockType t = BlockType.fromId(BlockState.typeId(state));
-        if (!t.isLiquid()) return Integer.MAX_VALUE;
-        return LiquidProperties.of(t.getId()).flowDelayTicks;
+        // ONE lookup, not seven: only liquid cells ever need a tick —
+        // process() is a no-op for anything else, and the sim schedules
+        // every cell it fills, so a non-liquid queue entry could only ever
+        // burn a process() call for nothing. The cell's own delay is the
+        // right one: it processes itself.
+        BlockType t = BlockType.fromId(BlockState.typeId(world.getState(x, y, z)));
+        if (!t.isLiquid()) return;
+        int due = tickCount + LiquidProperties.of(t.getId()).flowDelayTicks;
+        Cell cell = new Cell(x, y, z);
+        if (index.putIfAbsent(cell, due) != null) return; // already queued
+        java.util.ArrayDeque<Cell> bucket = ring[due & (BUCKETS - 1)];
+        synchronized (bucket) { bucket.addLast(cell); }
     }
 
     /** Call after any block edit: water in/around the cell re-evaluates. */
@@ -96,19 +100,29 @@ public class LiquidSimulator {
 
     public void tick() {
         tickCount++;
-        if (pending.isEmpty()) return;
-
-        List<Cell> due = new ArrayList<>();
-        Iterator<Map.Entry<Cell, Integer>> it = pending.entrySet().iterator();
-        while (it.hasNext() && due.size() < MAX_PER_TICK) {
-            Map.Entry<Cell, Integer> e = it.next();
-            if (e.getValue() <= tickCount) {
-                due.add(e.getKey());
-                it.remove();
+        java.util.ArrayDeque<Cell> bucket = ring[tickCount & (BUCKETS - 1)];
+        int processed = 0;
+        for (;;) {
+            Cell cell;
+            synchronized (bucket) { cell = bucket.pollFirst(); }
+            if (cell == null) break;
+            index.remove(cell); // 1:1 with the bucket entry (putIfAbsent)
+            if (processed++ < MAX_PER_TICK) {
+                process(cell.x, cell.y, cell.z);
+            } else {
+                // Over the per-tick bound: carry the remainder into the
+                // next tick's bucket instead of starving it for a full
+                // ring wrap.
+                java.util.ArrayDeque<Cell> next = ring[(tickCount + 1) & (BUCKETS - 1)];
+                synchronized (next) {
+                    next.addLast(cell);
+                    synchronized (bucket) {
+                        for (Cell rest; (rest = bucket.pollFirst()) != null;)
+                            next.addLast(rest);
+                    }
+                }
+                break;
             }
-        }
-        for (Cell pos : due) {
-            process(pos.x, pos.y, pos.z);
         }
     }
 
@@ -234,7 +248,6 @@ public class LiquidSimulator {
         listener.onBlockChanged(x, y, z);
     }
 
-    // 26 bits x, 26 bits z, 12 bits y
     /** Full-range cell key (int x/y/z — no bit budget, no truncation). */
     private static final class Cell {
         final int x, y, z;

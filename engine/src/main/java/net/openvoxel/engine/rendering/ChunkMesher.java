@@ -31,8 +31,6 @@ public final class ChunkMesher {
      *  The shader (CHUNK_VERT) rescales. 2.25x smaller than the old
      *  9-float layout — less VRAM, faster uploads. */
     static final int BYTES_PER_VERTEX = 16;
-    // Offsets within the packed vertex.
-    private static final int OFF_Y = 2; // u16-norm, /512
     /** ushort indices can address at most 65535 vertices; leave headroom
      *  for one quad's worth when deciding to split a batch. */
     private static final int MAX_BATCH_VERTS = 65535 - 6;
@@ -72,8 +70,14 @@ public final class ChunkMesher {
         /** Packed u16 indices (LE), idxSize bytes; 0 = non-indexed batch. */
         public final byte[] idx;
         public final int idxSize;
-        Verts(byte[] data, int size, byte[] idx, int idxSize) {
+        /** Y bounds of the emitted geometry (chunk-local), tracked during
+         *  emit — the renderer's frustum test rejects empty vertical spans
+         *  (caves, sky) without scanning vertex bytes. */
+        public final float minY;
+        public final float maxY;
+        Verts(byte[] data, int size, byte[] idx, int idxSize, float minY, float maxY) {
             this.data = data; this.size = size; this.idx = idx; this.idxSize = idxSize;
+            this.minY = minY; this.maxY = maxY;
         }
     }
 
@@ -155,6 +159,7 @@ public final class ChunkMesher {
         int size;
         byte[] idx = takeArray(256 * 12); // 6 u16 indices per quad
         int idxSize;
+        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         Batch(Texture texture) { this.texture = texture; }
         void ensure(int more) {
             int need = size + more;
@@ -178,7 +183,7 @@ public final class ChunkMesher {
             // Hand over the capacity array AS-IS: no exact-size copy (that
             // copy was the pool miss generator — every final size unique)
             // and no release; the renderer returns the array after upload.
-            Verts v = new Verts(data, size, idx, idxSize);
+            Verts v = new Verts(data, size, idx, idxSize, minY, maxY);
             data = null; idx = null; // batch is done — a second toVerts() fails loudly
             return v;
         }
@@ -221,6 +226,110 @@ public final class ChunkMesher {
     private final World world;
     private final LightEngine lightEngine;
 
+    private static final long AIR_STATE = BlockState.make(BlockType.AIR.getId());
+
+    /** Per-mesh neighborhood context: the 3x3 chunk grid resolved ONCE,
+     *  so hot probe paths (face culling, AO's 3 probes/vertex, light
+     *  sampling, stair corners, liquid-above checks) index a chunk
+     * directly instead of paying the world's chunk-map hash per probe —
+     * tens of thousands of hash lookups per surface chunk otherwise.
+     * 3x3, not +: AO corner probes at chunk corners cross into DIAGONAL
+     * neighbors. Probes never reach beyond the ring; the fallback keeps
+     * the contract total anyway. */
+    private final class Ctx implements FaceRenderer.StateProbe {
+        final int cx, cz, baseX, baseZ;
+        final Chunk[] n9 = new Chunk[9]; // (dx+1)*3 + (dz+1); [4] = self
+        Ctx(int cx, int cz, Chunk self) {
+            this.cx = cx; this.cz = cz;
+            this.baseX = cx * Chunk.SIZE; this.baseZ = cz * Chunk.SIZE;
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dz = -1; dz <= 1; dz++)
+                    n9[(dx + 1) * 3 + (dz + 1)] =
+                            (dx == 0 && dz == 0) ? self
+                                    : world.getChunkIfLoaded(cx + dx, cz + dz);
+        }
+        /** Chunk for world x/z: ring grid first, world fallback beyond. */
+        private Chunk chunkAt(int wx, int wz) {
+            int dx = (wx >> 4) - cx, dz = (wz >> 4) - cz;
+            if (dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1)
+                return n9[(dx + 1) * 3 + (dz + 1)];
+            return world.getChunkIfLoaded(wx >> 4, wz >> 4);
+        }
+        /** State at world coords; AIR outside height/missing chunks. */
+        @Override public long at(int wx, int wy, int wz) {
+            if (wy < 0 || wy >= Chunk.HEIGHT) return AIR_STATE;
+            Chunk c = chunkAt(wx, wz);
+            return c == null ? AIR_STATE : c.getState(wx & 15, wy, wz & 15);
+        }
+        /** Neighbor state from CHUNK-LOCAL coords (may be -1..16). */
+        long neighbor(int x, int y, int z, int face) {
+            int[] dir = FaceDirection.get(face);
+            int ny = y + dir[1];
+            if (ny < 0 || ny >= Chunk.HEIGHT) return AIR_STATE;
+            return at(baseX + x + dir[0], ny, baseZ + z + dir[2]);
+        }
+        boolean isLiquidAt(int wx, int wy, int wz) {
+            return BlockType.fromId(BlockState.typeId(at(wx, wy, wz))).isLiquid();
+        }
+        /** Day-independent skylight 0..1 — identical to
+         *  LightEngine.sampleSkyLight01(world, ..., 1.0f). */
+        float sky01(int wx, int wy, int wz) {
+            if (wy < 0 || wy >= Chunk.HEIGHT) return 0f;
+            Chunk c = chunkAt(wx, wz);
+            if (c == null) return 0f;
+            int level = c.getSkyLight(wx & 15, wy, wz & 15) & 0xFF;
+            return level <= 0 ? 0f : level / 15f;
+        }
+        /** 0..1 block light — identical to sampleBlockLight01. */
+        float block01(int wx, int wy, int wz) {
+            if (wy < 0 || wy >= Chunk.HEIGHT) return 0f;
+            Chunk c = chunkAt(wx, wz);
+            if (c == null) return 0f;
+            int level = c.getBlockLight(wx & 15, wy, wz & 15) & 0xFF;
+            return level <= 0 ? 0f : level / 15f;
+        }
+        /** Stair quad set with MC-style corner resolution (see StairCorners). */
+        float[][] cornerStairQuads(int x, int y, int z, long state) {
+            return ChunkMesher.cornerStairQuads(face -> neighbor(x, y, z, (int) face), state);
+        }
+    }
+
+    /** Corner-stair quads via an explicit neighbor probe. */
+    static float[][] cornerStairQuads(java.util.function.LongUnaryOperator nbr, long state) {
+        int[] ks = StairCorners.resolve(nbr, state);
+        List<float[]> quads = FaceRenderer.stairQuadsState(
+                BlockState.stairsFacing(state), BlockState.stairsUpside(state), ks[0], ks[1]);
+        float[][] out = new float[quads.size()][];
+        for (int i = 0; i < quads.size(); i++) out[i] = quads.get(i);
+        return out;
+    }
+
+    /** Test entry (StairCornerTest): same resolution against a live world. */
+    static float[][] cornerStairQuads(World world, int cx, int cz, Chunk chunk,
+                                      int x, int y, int z, long state) {
+        int baseX = cx * Chunk.SIZE, baseZ = cz * Chunk.SIZE;
+        return cornerStairQuads(face -> {
+            int[] dir = FaceDirection.get((int) face);
+            int ny = y + dir[1];
+            if (ny < 0 || ny >= Chunk.HEIGHT) return AIR_STATE;
+            int nx = x + dir[0], nz = z + dir[2];
+            if (nx >= 0 && nx < Chunk.SIZE && nz >= 0 && nz < Chunk.SIZE)
+                return chunk.getState(nx, ny, nz);
+            return world.getState(baseX + nx, ny, baseZ + nz);
+        }, state);
+    }
+
+    /** Reused per mesh thread: the batch maps are cleared at mesh start,
+     *  not reallocated (mesh storms churned them at chunk-arrival rate). */
+    private static final ThreadLocal<Map<Texture, Batch>> TL_OPAQUE =
+            ThreadLocal.withInitial(() -> new HashMap<>(16));
+    private static final ThreadLocal<Map<Texture, Batch>> TL_TRANS =
+            ThreadLocal.withInitial(() -> new HashMap<>(8));
+    private static final ThreadLocal<List<Batch>> TL_OV_OPAQUE =
+            ThreadLocal.withInitial(() -> new ArrayList<>(0));
+    private static final ThreadLocal<List<Batch>> TL_OV_TRANS =
+            ThreadLocal.withInitial(() -> new ArrayList<>(0));
+
     public ChunkMesher(World world, LightEngine lightEngine) {
         this.world = world;
         this.lightEngine = lightEngine;
@@ -232,6 +341,7 @@ public final class ChunkMesher {
      */
     public Result mesh(int cx, int cz, Chunk chunk) {
         final int blockVersionAtBuild = chunk.blockVersion();
+        final Ctx ctx = new Ctx(cx, cz, chunk);
 
         // Relight only when light inputs changed since the last build of
         // this chunk: its own blocks, or a neighbor's light spreading in
@@ -240,7 +350,7 @@ public final class ChunkMesher {
         // longer re-runs the 131k-cell column scan + BFS floods.
         int lightVersionAtBuild = chunk.lightVersion();
         for (int i = 0; i < 4; i++) {
-            Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
+            Chunk nb = ctx.n9[(NB[i][0] + 1) * 3 + (NB[i][1] + 1)];
             if (nb != null) lightVersionAtBuild += nb.skylightVersion();
         }
         if (lightVersionAtBuild != chunk.lastBuiltLightInputs()) {
@@ -252,7 +362,7 @@ public final class ChunkMesher {
             // confirm-nothing relight.
             lightVersionAtBuild = chunk.lightVersion();
             for (int i = 0; i < 4; i++) {
-                Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
+                Chunk nb = ctx.n9[(NB[i][0] + 1) * 3 + (NB[i][1] + 1)];
                 if (nb != null) lightVersionAtBuild += nb.skylightVersion();
             }
             chunk.setLastBuiltLightInputs(lightVersionAtBuild);
@@ -260,23 +370,23 @@ public final class ChunkMesher {
 
         int[] neighborLightVersions = new int[4];
         for (int i = 0; i < 4; i++) {
-            Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
+            Chunk nb = ctx.n9[(NB[i][0] + 1) * 3 + (NB[i][1] + 1)];
             neighborLightVersions[i] = (nb != null) ? nb.skylightVersion() : -1;
         }
         int[] neighborBlockVersions = new int[4];
         int missingMask = 0; // bit i set = cardinal neighbor i not streamed yet
         for (int i = 0; i < 4; i++) {
-            Chunk nb = world.getChunkIfLoaded(cx + NB[i][0], cz + NB[i][1]);
+            Chunk nb = ctx.n9[(NB[i][0] + 1) * 3 + (NB[i][1] + 1)];
             neighborBlockVersions[i] = (nb != null) ? nb.blockVersion() : -1;
             if (nb == null) missingMask |= 1 << i;
         }
 
-        Map<Texture, Batch> opaque = new HashMap<>(16);
-        Map<Texture, Batch> trans  = new HashMap<>(8);
+        Map<Texture, Batch> opaque = TL_OPAQUE.get(); opaque.clear();
+        Map<Texture, Batch> trans  = TL_TRANS.get();  trans.clear();
         // Batches closed early by the ushort-index vertex limit; assembled
         // into the result as extra pieces of the same texture.
-        List<Batch> opaqueOverflow = new ArrayList<>(0);
-        List<Batch> transOverflow = new ArrayList<>(0);
+        List<Batch> opaqueOverflow = TL_OV_OPAQUE.get(); opaqueOverflow.clear();
+        List<Batch> transOverflow = TL_OV_TRANS.get();  transOverflow.clear();
 
         final int baseX = cx * Chunk.SIZE;
         final int baseZ = cz * Chunk.SIZE;
@@ -302,7 +412,7 @@ public final class ChunkMesher {
 
                     // Liquid surface: lower the top face when no liquid above.
                     float topOffset = 0f;
-                    if (type.isLiquid() && !isLiquidAt(world, wx, y + 1, wz)
+                    if (type.isLiquid() && !ctx.isLiquidAt(wx, y + 1, wz)
                             && !BlockState.waterFalling(state)) {
                         // Source sits at 0.96; flowing levels step down to
                         // 0.12 at level 7. Falling columns stay full height.
@@ -318,11 +428,12 @@ public final class ChunkMesher {
                             Texture tex = model.textures.length > q ? model.textures[q] : null;
                             if (tex == null) continue;
                             int cullFace = model.noCull ? -1 : faceForQuad(model, q);
-                            if (cullFace >= 0 && !shouldDrawFace(type, state, cullFace, world, cx, cz, chunk, x, y, z, missingMask)) continue;
+                            if (cullFace >= 0 && !shouldDrawFace(type, state, cullFace,
+                                    ctx.neighbor(x, y, z, cullFace), missingMask)) continue;
                             Batch b = roomFor(batchMap,
                                     translucentBlock ? transOverflow : opaqueOverflow,
                                     tex, batchMap.get(tex.batchKey()));
-                            emitModelQuad(b, model.quads[q], x, y, z, wx, wy, wz, cullFace, topOffset, type, tex);
+                            emitModelQuad(ctx, b, model.quads[q], x, y, z, wx, wy, wz, cullFace, topOffset, type, tex);
                         }
                     } else {
                         // CUBE: six faces, one quad each, culled against the
@@ -341,7 +452,7 @@ public final class ChunkMesher {
                         if (shape == BlockShape.STAIRS) {
                             // Corner stairs resolve per-instance (MC corner
                             // rule): dynamic quad list, no precomputed table.
-                            quads = cornerStairQuads(world, cx, cz, chunk, x, y, z, state);
+                            quads = ctx.cornerStairQuads(x, y, z, state);
                             quadFaces = null;
                         } else {
                             quads = shape.quads(state);
@@ -362,7 +473,7 @@ public final class ChunkMesher {
                             // (corner stairs, models) still scan here.
                             int face = (quadFaces != null) ? quadFaces[q] : faceForQuad(quads[q]);
                             if (face >= 0) {
-                                long nState = neighborState(world, cx, cz, chunk, x, y, z, face);
+                                long nState = ctx.neighbor(x, y, z, face);
                                 if (!shouldDrawFace(type, state, face, nState, missingMask)) continue;
                             }
                             Texture tex = type.getTextureForFace(face >= 0 ? face : 0, state);
@@ -370,7 +481,7 @@ public final class ChunkMesher {
                             Batch b = roomFor(batchMap,
                                     translucentBlock ? transOverflow : opaqueOverflow,
                                     tex, batchMap.get(tex.batchKey()));
-                            emitQuad(b, type, state, quads[q], face, x, y, z, wx, wy, wz, topOffset, tex);
+                            emitQuad(ctx, b, type, state, quads[q], face, x, y, z, wx, wy, wz, topOffset, tex);
                         }
                     }
                 }
@@ -385,25 +496,16 @@ public final class ChunkMesher {
         for (Map.Entry<Texture, Batch> e : trans.entrySet())
             t.add(new Piece(e.getKey(), e.getValue().toVerts()));
         for (Batch b : transOverflow) t.add(new Piece(b.texture, b.toVerts()));
-        // Y bounds across all batches (packed stride 16: y is the u16-norm
-        // at offset 2, scaled /512). One linear scan per chunk — negligible next to the
-        // meshing itself.
+        // Y bounds: tracked per batch during emit — no post-hoc scan over
+        // every vertex byte.
         float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         for (Piece pc : o) {
-            Verts v = pc.verts;
-            for (int i = OFF_Y; i < v.size; i += BYTES_PER_VERTEX) {
-                float y = ((v.data[i] & 0xFF) | (v.data[i + 1] << 8)) * (512f / 65535f);
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
-            }
+            if (pc.verts.minY < minY) minY = pc.verts.minY;
+            if (pc.verts.maxY > maxY) maxY = pc.verts.maxY;
         }
         for (Piece pc : t) {
-            Verts v = pc.verts;
-            for (int i = OFF_Y; i < v.size; i += BYTES_PER_VERTEX) {
-                float y = ((v.data[i] & 0xFF) | (v.data[i + 1] << 8)) * (512f / 65535f);
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
-            }
+            if (pc.verts.minY < minY) minY = pc.verts.minY;
+            if (pc.verts.maxY > maxY) maxY = pc.verts.maxY;
         }
         if (minY > maxY) { minY = 0f; maxY = 0f; } // fully empty chunk
         return new Result(o, t, neighborLightVersions, neighborBlockVersions, blockVersionAtBuild, minY, maxY);
@@ -429,20 +531,6 @@ public final class ChunkMesher {
     // ---- face culling (property-driven) ----
 
     /**
-     * Stair quad set with MC-style corner resolution (see StairCorners).
-     */
-    static float[][] cornerStairQuads(World world, int cx, int cz, Chunk chunk,
-                                      int x, int y, int z, long state) {
-        int[] ks = StairCorners.resolve(
-            face -> neighborState(world, cx, cz, chunk, x, y, z, (int) face), state);
-        List<float[]> quads = FaceRenderer.stairQuadsState(
-            BlockState.stairsFacing(state), BlockState.stairsUpside(state), ks[0], ks[1]);
-        float[][] out = new float[quads.size()][];
-        for (int i = 0; i < quads.size(); i++) out[i] = quads.get(i);
-        return out;
-    }
-
-    /**
      * Cull direction of a model quad, derived from POSITION, not winding:
      * a quad is only cullable when all its verts lie on one block boundary
      * plane (x=0, x=1, y=0, y=1, z=0, z=1). Interior/diagonal quads return
@@ -460,14 +548,6 @@ public final class ChunkMesher {
      *  static shapes get theirs from BlockShape.faceIndices instead. */
     private static int faceForQuad(float[] v) {
         return FaceRenderer.faceOfQuad(v);
-    }
-
-    /** Neighbor state for a model quad's approximate face direction. */
-    private static boolean shouldDrawFace(BlockType type, long state, int face,
-                                          World world, int cx, int cz, Chunk chunk, int x, int y, int z,
-                                          int missingMask) {
-        long nState = neighborState(world, cx, cz, chunk, x, y, z, face);
-        return shouldDrawFace(type, state, face, nState, missingMask);
     }
 
     /** Face-aware culling shared by cube and model paths. Liquid side faces
@@ -547,7 +627,7 @@ public final class ChunkMesher {
      *  cube path and the multi-quad shape path (slabs, stairs). */
     /** lx0/ly0/lz0: chunk-local vertex offset (0..16). wx/wy/wz: world block
      *  coords, used ONLY for light/AO sampling (ints, exact at any distance). */
-    private void emitQuad(Batch b, BlockType type, long state, float[] verts, int face,
+    private void emitQuad(Ctx ctx, Batch b, BlockType type, long state, float[] verts, int face,
                           float lx0, float ly0, float lz0, int wx, int wy, int wz, float topOffset,
                           Texture tex) {
         // Interior quads (slab underside at mid-height, stair step riser,
@@ -563,8 +643,8 @@ public final class ChunkMesher {
         int[] nrm = FaceDirection.get(lightFace);
         int gx = wx + nrm[0], gy = wy + nrm[1], gz = wz + nrm[2];
 
-        float skylight = lightEngine.sampleSkyLight01(world, gx, gy, gz, 1.0f);
-        float blockLight = lightEngine.sampleBlockLight01(world, gx, gy, gz);
+        float skylight = ctx.sky01(gx, gy, gz);
+        float blockLight = ctx.block01(gx, gy, gz);
 
         // Face arrays are already 6-vertex tri-strips laid out linearly as
         // (c0,c1,c2, c0,c2,c3). Read them verbatim (src = v*5).
@@ -618,14 +698,17 @@ public final class ChunkMesher {
             float u = verts[src + 3];
             float vv = verts[src + 4];
             if (swapUv) { float tmp = u; u = vv; vv = tmp; }
-            float ao = (useAO ? FaceRenderer.vertexAO(world, gx, gy, gz, lightFace, lx, y, lz) : 1f) * shade;
+            float ao = (useAO ? FaceRenderer.vertexAO(ctx, gx, gy, gz, lightFace, lx, y, lz) : 1f) * shade;
             // Lowered liquid tops: drop the top verts' V by the same amount so
             // the texture clips at the surface instead of squashing. Side faces
             // only — V maps to Y there (bottom-anchored, seamless across cells).
             if (face > 1 && y > 0.99f && topOffset != 0f) vv += topOffset;
             int p = b.size;
+            float py = y + ly0 + (y > 0.99f ? topOffset : 0f);
+            if (py < b.minY) b.minY = py;
+            if (py > b.maxY) b.maxY = py;
             putU16(b.data, p,      quant16((verts[src] + lx0) * (1f / 16f)));
-            putU16(b.data, p + 2,  quant16((y + ly0 + (y > 0.99f ? topOffset : 0f)) * (1f / 512f)));
+            putU16(b.data, p + 2,  quant16(py * (1f / 512f)));
             putU16(b.data, p + 4,  quant16((verts[src + 2] + lz0) * (1f / 16f)));
             putU16(b.data, p + 6,  quant16(u));
             putU16(b.data, p + 8,  quant16(vv));
@@ -700,7 +783,7 @@ public final class ChunkMesher {
      * models aren't black. cullFace < 0: no-cull model (crosses), light from
      * the block's own cell.
      */
-    private void emitModelQuad(Batch b, float[] verts, float lx0, float ly0, float lz0,
+    private void emitModelQuad(Ctx ctx, Batch b, float[] verts, float lx0, float ly0, float lz0,
                                int wx, int wy, int wz,
                                int cullFace, float topOffset, BlockType type, Texture tex) {
         int gx = wx, gy = wy, gz = wz;
@@ -708,8 +791,8 @@ public final class ChunkMesher {
             int[] nrm = FaceDirection.get(cullFace);
             gx += nrm[0]; gy += nrm[1]; gz += nrm[2];
         }
-        float skylight = lightEngine.sampleSkyLight01(world, gx, gy, gz, 1.0f);
-        float blockLight = lightEngine.sampleBlockLight01(world, gx, gy, gz);
+        float skylight = ctx.sky01(gx, gy, gz);
+        float blockLight = ctx.block01(gx, gy, gz);
 
         // Boundary quads of cullable models get real per-vertex AO (position-
         // derived, so rotated/flipped variants shade correctly). Interior and
@@ -734,10 +817,13 @@ public final class ChunkMesher {
             int v = dedupe ? DEDUP_VERTS[i] : i;
             int src = v * 5;
             float lx = verts[src], ly = verts[src + 1], lz = verts[src + 2];
-            float ao = (useAO ? FaceRenderer.vertexAO(world, gx, gy, gz, cullFace, lx, ly, lz) : 1f) * shade;
+            float ao = (useAO ? FaceRenderer.vertexAO(ctx, gx, gy, gz, cullFace, lx, ly, lz) : 1f) * shade;
             int p = b.size;
+            float py = ly + ly0 + (ly > 0.99f ? topOffset : 0f);
+            if (py < b.minY) b.minY = py;
+            if (py > b.maxY) b.maxY = py;
             putU16(b.data, p,      quant16((verts[src] + lx0) * (1f / 16f)));
-            putU16(b.data, p + 2,  quant16((ly + ly0 + (ly > 0.99f ? topOffset : 0f)) * (1f / 512f)));
+            putU16(b.data, p + 2,  quant16(py * (1f / 512f)));
             putU16(b.data, p + 4,  quant16((verts[src + 2] + lz0) * (1f / 16f)));
             putU16(b.data, p + 6,  quant16(verts[src + 3]));
             putU16(b.data, p + 8,  quant16(verts[src + 4]));
@@ -761,10 +847,6 @@ public final class ChunkMesher {
         b.idxSize += 12;
     }
 
-    private static boolean isLiquidAt(World world, int x, int y, int z) {
-        return BlockType.fromId(BlockState.typeId(world.getState(x, y, z))).isLiquid();
-    }
-
     /** Texture-array layer for a face vertex; animated textures emit their
      *  base layer and the shader adds the current-frame offset. Warns once
      *  per texture if a face texture never joined the array (it would sample
@@ -778,13 +860,4 @@ public final class ChunkMesher {
         return layer;
     }
 
-    private static long neighborState(World world, int cx, int cz, Chunk chunk, int x, int y, int z, int face) {
-        int[] dir = FaceDirection.get(face);
-        int nx = x + dir[0], ny = y + dir[1], nz = z + dir[2];
-        if (ny < 0 || ny >= Chunk.HEIGHT) return BlockState.make(BlockType.AIR.getId());
-        if (nx >= 0 && nx < Chunk.SIZE && nz >= 0 && nz < Chunk.SIZE) {
-            return chunk.getState(nx, ny, nz); // fast path: same chunk
-        }
-        return world.getState(cx * Chunk.SIZE + nx, ny, cz * Chunk.SIZE + nz);
-    }
 }
