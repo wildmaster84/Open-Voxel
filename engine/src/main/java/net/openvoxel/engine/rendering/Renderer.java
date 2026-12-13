@@ -489,6 +489,14 @@ public class Renderer {
             if (delMs > RenderStats.drainDelMaxMs) RenderStats.drainDelMaxMs = delMs;
             long cpu0 = RenderStats.threadCpuNow();
             float addWholePre = RenderStats.drainAddWholeMs;
+            // Per-iteration sub-probes so a slow drain can name the stage
+            // instead of just "upload".
+            float createPre = RenderStats.drainCreateMs;
+            float copyPre = RenderStats.drainCopyMs;
+            float upWholePre = RenderStats.drainUploadWholeMs;
+            float allocPre = RenderStats.drainAllocMs;
+            float attribPre = RenderStats.drainAttribMs;
+            float subPre = RenderStats.drainSubMs;
             long tCtor0 = System.nanoTime();
             mesh = new ChunkMesh();
             float ctorMs = (System.nanoTime() - tCtor0) / 1_000_000f;
@@ -565,8 +573,18 @@ public class Renderer {
                 }
                 System.err.println(String.format(
                         "[renderer] slow drain iter %.1fms: delete=%.1f upload=%.1f"
+                        + " [create=%.1f copy=%.1f upW=%.1f alloc=%.1f"
+                        + " attrib=%.1f sub=%.1f mid=%.1f tail=%.1f midcpu=%.1f"
+                        + " ctor=%.1f glue=%.1f]"
                         + " gcDelta=%d chunk=%d,%d",
                         delMs + upMs, delMs, upMs,
+                        RenderStats.drainCreateMs - createPre,
+                        RenderStats.drainCopyMs - copyPre,
+                        RenderStats.drainUploadWholeMs - upWholePre,
+                        RenderStats.drainAllocMs - allocPre,
+                        RenderStats.drainAttribMs - attribPre,
+                        RenderStats.drainSubMs - subPre,
+                        midMs, tailMs, midCpuMs, ctorMs, iterResid,
                         gcNow - lastGcCountSeen, pm.cx, pm.cz));
                 lastGcCountSeen = gcNow;
             }
