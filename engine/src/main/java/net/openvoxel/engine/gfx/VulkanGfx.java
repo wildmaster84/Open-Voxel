@@ -138,6 +138,14 @@ public final class VulkanGfx implements Gfx {
      *  is created without a GL context. Returns null → OpenGL fallback. */
     static Probe probe() {
         try {
+            // LWJGL's thread-local MemoryStack defaults to 64 KB, which a
+            // driver-derived array can exceed (see hasDeviceExtension: 250
+            // extensions is already 65000 bytes). Raise the ceiling before any
+            // Vulkan struct is pushed. This is belt-and-braces - the arrays
+            // that scale with driver data are allocated on the heap - but it
+            // keeps headroom for the ones that scale with our own counts.
+            // Must run before the stack is first used on this thread.
+            org.lwjgl.system.Configuration.STACK_SIZE.set(256);
             // LWJGL's VK class self-initializes on class load (static block
             // calls create() unless VULKAN_EXPLICIT_INIT is set), so an
             // unconditional create() here throws "already been created".
