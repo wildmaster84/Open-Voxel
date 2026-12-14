@@ -43,8 +43,6 @@ public final class EntityIO {
             p.inventory().toNbt().write(out);
             writeHand(out, p.mainHand());
             writeHand(out, p.offHand());
-            // Game mode trails the hands (EOF-tolerant read): records
-            // written before gamemode existed load as the field default.
             out.writeByte(p.gameMode);
         }
         if (e.type == EntityType.ITEM) {
@@ -75,7 +73,7 @@ public final class EntityIO {
         float health = in.readFloat(), maxHealth = in.readFloat();
         boolean dead = in.readBoolean();
         Entity e;
-        if (typeId == 0) { // PLAYER
+        if (typeId == EntityType.PLAYER.id) {
             PlayerEntity p = new PlayerEntity();
             p.uuid = in.readUTF();
             p.username = in.readUTF();
@@ -92,7 +90,7 @@ public final class EntityIO {
                 // Record written before gamemode existed: keep default.
             }
             e = p;
-        } else if (typeId == 2) { // ITEM
+        } else if (typeId == EntityType.ITEM.id) {
             ItemStack stack = ItemStack.fromNbt(NbtCompound.read(in));
             if (stack == null) return null; // unknown material — drop the record
             ItemEntity it = new ItemEntity(stack);
