@@ -116,9 +116,10 @@ import org.lwjgl.vulkan.VkDebugUtilsMessengerCallbackDataEXT;
  *    gl_Position assignment, remapping GL's [-w,w] clip z to
  *    Vulkan's [0,w] — including the z=w far-plane overlay trick.
  *
- * Frames: 2 in flight, each with its own command buffer, fence,
- * semaphores, UBO slice cursor and mesh/UBO storage. Resources deleted
- * mid-frame are destroyed two frames later, after that slot's fence.
+ * Frames: FRAMES in flight (see the constant below), each with its own
+ * command buffer, fence, semaphores, UBO slice cursor and mesh/UBO
+ * storage. Resources deleted mid-frame are destroyed FRAMES frames
+ * later, after that slot's fence.
  */
 public final class VulkanGfx implements Gfx {
     private static final int FRAMES = 2;
@@ -304,6 +305,14 @@ public final class VulkanGfx implements Gfx {
     private final long[] upStageCursor = new long[FRAMES];
     private final long[] flushFence = new long[FRAMES];
     private final VkCommandBuffer[] flushCmd = new VkCommandBuffer[FRAMES];
+    /** True while this slot's flush submit is still in flight. flushUploads
+     *  may run more than once per frame (lazily at the first draw, again if
+     *  the staging buffer grows mid-drain, and as the endFrame safety net),
+     *  and resetting flushCmd/flushFence while the previous flush is still
+     *  pending is illegal (VUID-vkResetCommandBuffer-commandBuffer-00046 /
+     *  VUID-vkResetFences-pFences-01123). Waiting the fence first makes the
+     *  reuse safe; beginFrame's flush-fence wait clears it too. */
+    private final boolean[] flushArmed = new boolean[FRAMES];
     /** Pending copy ops for the current frame: dst buffer, staging src
      *  offset, byte size. Grown geometrically; render thread only. */
     private long[] opDst = new long[64];
@@ -915,6 +924,10 @@ public final class VulkanGfx implements Gfx {
             }
             if (w <= 0 || h <= 0) return false;
             int imageCount = caps.minImageCount() + 1;
+            // The swapchain must hold at least one image per frame in flight:
+            // vkAcquireNextImageKHR can only hand out an image no in-flight
+            // frame is still using, so FRAMES > imageCount stalls the acquire.
+            if (imageCount < FRAMES) imageCount = FRAMES;
             if (caps.maxImageCount() > 0 && imageCount > caps.maxImageCount()) imageCount = caps.maxImageCount();
             VkSwapchainCreateInfoKHR sci = VkSwapchainCreateInfoKHR.calloc(stack)
                     .sType(KHRSwapchain.VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR)
@@ -999,6 +1012,7 @@ public final class VulkanGfx implements Gfx {
         if (flushFence[slot] != 0) {
             pFence1.put(0, flushFence[slot]);
             check(vkWaitForFences(device, pFence1, true, -1L), "wait flush fence");
+            flushArmed[slot] = false;
         }
         // Ops staged outside a frame (init-time meshes) must flush against
         // the slot's staging BEFORE the cursor reset below clobbers them.
@@ -1686,7 +1700,7 @@ public final class VulkanGfx implements Gfx {
             // 0-size VkBuffer reports no valid memory types and allocation
             // fails ("no memory type with properties 6"). Mark the mesh
             // empty — draws already skip count <= 0.
-            m.byteCounts[0] = m.byteCounts[1] = 0;
+            for (int s = 0; s < FRAMES; s++) m.byteCounts[s] = 0;
             return;
         }
         if (m.dynamic) {
@@ -1723,12 +1737,14 @@ public final class VulkanGfx implements Gfx {
         if (ob != 0) {
             queueDelete(() -> releaseStaticBuffer(ob, om, ocap, false));
         }
-        m.buffers[0] = m.buffers[1] = buf;
-        m.memory[0] = m.memory[1] = got[1];
-        m.mapped[0] = m.mapped[1] = null;
-        m.addr[0] = m.addr[1] = 0;
-        m.capacityBytes[0] = m.capacityBytes[1] = got[2];
-        m.byteCounts[0] = m.byteCounts[1] = floatCount * 4;
+        for (int s = 0; s < FRAMES; s++) {
+            m.buffers[s] = buf;
+            m.memory[s] = got[1];
+            m.mapped[s] = null;
+            m.addr[s] = 0;
+            m.capacityBytes[s] = got[2];
+            m.byteCounts[s] = floatCount * 4;
+        }
     }
 
     /** Packed-layout upload (ByteBuffer vertex data). Static meshes only —
@@ -1738,7 +1754,7 @@ public final class VulkanGfx implements Gfx {
         VkMesh m = (VkMesh) meshHandle;
         if (m.dynamic) throw new UnsupportedOperationException("packed dynamic meshes");
         if (byteCount <= 0) {
-            m.byteCounts[0] = m.byteCounts[1] = 0;
+            for (int s = 0; s < FRAMES; s++) m.byteCounts[s] = 0;
             return;
         }
         // Same fresh-allocation-per-upload static flow as the FloatBuffer
@@ -1751,12 +1767,14 @@ public final class VulkanGfx implements Gfx {
         if (ob != 0) {
             queueDelete(() -> releaseStaticBuffer(ob, om, ocap, false));
         }
-        m.buffers[0] = m.buffers[1] = buf;
-        m.memory[0] = m.memory[1] = got[1];
-        m.mapped[0] = m.mapped[1] = null;
-        m.addr[0] = m.addr[1] = 0;
-        m.capacityBytes[0] = m.capacityBytes[1] = got[2];
-        m.byteCounts[0] = m.byteCounts[1] = byteCount;
+        for (int s = 0; s < FRAMES; s++) {
+            m.buffers[s] = buf;
+            m.memory[s] = got[1];
+            m.mapped[s] = null;
+            m.addr[s] = 0;
+            m.capacityBytes[s] = got[2];
+            m.byteCounts[s] = byteCount;
+        }
     }
 
     /** Element buffer for indexed chunk meshes: device-local buffer via
@@ -1833,6 +1851,14 @@ public final class VulkanGfx implements Gfx {
         if (opCount == 0) return;
         int slot = frameSlot;
         if (upStageBuf[slot] == 0) return; // no staging ever created
+        // This slot's previous flush may still be in flight (flushUploads can
+        // run more than once per frame). Reset of the cmd buffer and fence
+        // below is only legal once that submit has completed.
+        if (flushArmed[slot]) {
+            pFence1.put(0, flushFence[slot]);
+            check(vkWaitForFences(device, pFence1, true, -1L), "wait flush fence (reuse)");
+            flushArmed[slot] = false;
+        }
         if (flushCmd[slot] == null) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkCommandBufferAllocateInfo ai = VkCommandBufferAllocateInfo.calloc(stack)
@@ -1886,6 +1912,7 @@ public final class VulkanGfx implements Gfx {
             pFence1.put(0, flushFence[slot]);
             check(vkResetFences(device, pFence1), "reset flush fence");
             check(vkQueueSubmit(queue, si, flushFence[slot]), "flush submit");
+            flushArmed[slot] = true;
         }
         opCount = 0;
     }
@@ -2259,7 +2286,8 @@ public final class VulkanGfx implements Gfx {
         }
         for (VkMesh m : liveMeshes) {
             for (int s = 0; s < FRAMES; s++) {
-                if (m.buffers[s] != 0) {
+                // Static meshes share one buffer across slots - destroy once.
+                if (m.buffers[s] != 0 && (s == 0 || m.buffers[s] != m.buffers[0])) {
                     vkDestroyBuffer(device, m.buffers[s], null);
                     vkFreeMemory(device, m.memory[s], null);
                 }
