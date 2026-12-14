@@ -7,7 +7,6 @@ import net.openvoxel.client.ServerUiScreen;
 import net.openvoxel.client.SessionInfo;
 import net.openvoxel.client.UiTextures;
 
-import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -24,7 +23,7 @@ import net.openvoxel.engine.entity.PlayerEntity;
 import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.item.Material;
 import net.openvoxel.engine.net.ChunkCodec;
-import net.openvoxel.engine.net.StackIO;
+import net.openvoxel.engine.net.packet.*;
 import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.ChatHud;
 import net.openvoxel.engine.ui.DebugInfo;
@@ -114,50 +113,44 @@ public class NetClient {
             DataInputStream in = new DataInputStream(socket.getInputStream());
             out = new DataOutputStream(socket.getOutputStream());
 
-            Protocol.writeFrame(out, new Protocol.PayloadWriter().id(Protocol.HELLO)
-                    .utf(net.openvoxel.engine.EngineVersion.get())
-                    .utf(session.username != null ? session.username : "Player")
-                    .utf(session.uuid != null ? session.uuid : "")
-                    .utf(session.token != null ? session.token : "")
-                    .utf(serverId)
-                    .toArray());
+            HelloPacket hello = new HelloPacket();
+            hello.version = net.openvoxel.engine.EngineVersion.get();
+            hello.username = session.username != null ? session.username : "Player";
+            hello.uuid = session.uuid != null ? session.uuid : "";
+            hello.token = session.token != null ? session.token : "";
+            hello.serverId = serverId;
+            Protocol.writeFrame(out, Packets.encode(hello));
 
             byte[] resp = Protocol.readFrame(in);
             if (resp == null) throw new IOException("server closed during handshake");
             int id = resp[0] & 0xff;
             if (id == Protocol.KICK) {
-                String reason = new Protocol.PayloadReader(resp, 1).utf();
-                throw new IOException("kicked: " + reason);
+                throw new IOException("kicked: " + ((KickPacket) Packets.decode(resp)).reason);
             }
             if (id != Protocol.HELLO_ACK) throw new IOException("unexpected handshake response " + id);
 
-            Protocol.PayloadReader r = new Protocol.PayloadReader(resp, 1);
-            int ok = r.u8(); r.utf();
-            double sx = r.f64(), sy = r.f64(), sz = r.f64();
-            if (ok != 1) throw new IOException("login rejected");
+            HelloAckPacket ack = (HelloAckPacket) Packets.decode(resp);
+            double sx = ack.spawnX, sy = ack.spawnY, sz = ack.spawnZ;
+            if (!ack.accepted) throw new IOException("login rejected");
             // Seed was appended to HELLO_ACK after spawnZ; older servers don't
             // send it. EOF on readLong is not fatal — seed just stays 0.
-            try { world.setServerSeed(r.i64()); }
-            catch (java.io.EOFException ignored) { }
+            world.setServerSeed(ack.seed);
             // Health was appended after the seed (entity persistence); older
             // servers don't send it — default full.
-            float health = 20f;
-            try { health = r.f32(); }
-            catch (java.io.EOFException ignored) { }
+            float health = ack.health;
             // Server view-distance cap (appended after health; EOF-tolerant).
             // The client's render-distance setting is clamped to this.
-            try {
+            if (ack.viewDistanceCap != 0) {
                 net.openvoxel.engine.VoxelEngine.getEngine()
-                        .setServerViewDistanceCap(r.u8());
-            } catch (java.io.EOFException ignored) { }
+                        .setServerViewDistanceCap(ack.viewDistanceCap);
+            }
 
             // v15 login state machine, step 3: pre-login ENDS here. The
             // confirm is written raw (send() still refuses frames), then
             // loggedIn flips — from this point (and only this point) the
             // client may transmit. The server mirrors the state: it sends
             // nothing but HELLO_ACK until it sees this confirm.
-            Protocol.writeFrame(out, new Protocol.PayloadWriter()
-                    .id(Protocol.HELLO_CONFIRM).toArray());
+            Protocol.writeFrame(out, Packets.encode(new HelloConfirmPacket()));
             loggedIn = true;
 
             running = true;
@@ -189,17 +182,14 @@ public class NetClient {
                 if (frame == null) break;
                 bytesIn.addAndGet(frame.length + 4);
                 framesIn.incrementAndGet();
-                Protocol.PayloadReader r = new Protocol.PayloadReader(frame, 1);
                 if (PACKET_DEBUG) {
                     System.out.println("[pkt] id=0x" + Integer.toHexString(frame[0] & 0xff)
                             + " len=" + frame.length);
                 }
                 switch (frame[0] & 0xff) {
                     case Protocol.CHUNK: {
-                        int cx = r.i32(), cz = r.i32();
-                        int rawLen = (int) r.u32(), compLen = (int) r.u32();
-                        byte[] comp = new byte[compLen];
-                        r.bytes(comp);
+                        ChunkPacket p = (ChunkPacket) Packets.decode(frame);
+                        int cx = p.chunkX, cz = p.chunkZ;
                         // Backpressure: don't let decode outrun the render
                         // thread's apply loop. Every queued chunk parks a 1 MB
                         // states array in the backlog; an unbounded join burst
@@ -213,7 +203,7 @@ public class NetClient {
                             try { Thread.sleep(1); }
                             catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
                         }
-                        long[] states = inflateStates(comp, rawLen);
+                        long[] states = inflateStates(p.compressed, p.rawLength);
                         pendingWorldEdits.add(() -> {
                             world.applyChunkData(cx, cz, states);
                             world.getChunk(cx, cz).bumpBlockVersion(); // remesh via version guard
@@ -227,7 +217,9 @@ public class NetClient {
                         break;
                     }
                     case Protocol.BLOCK_UPDATE: {
-                        int x = r.i32(), y = r.i32(), z = r.i32(); long state = r.i64();
+                        BlockUpdatePacket p = (BlockUpdatePacket) Packets.decode(frame);
+                        int x = p.x, y = p.y, z = p.z;
+                        long state = p.state;
                         pendingWorldEdits.add(() -> {
                             // Only remesh when the state actually changed —
                             // our own prediction already applied and remeshed.
@@ -241,14 +233,14 @@ public class NetClient {
                         break;
                     }
                     case Protocol.KICK: {
-                        String reason = r.utf();
+                        String reason = ((KickPacket) Packets.decode(frame)).reason;
                         running = false;
                         listener.onKicked(reason);
                         return;
                     }
                     case Protocol.PONG: {
                         // In-game RTT probe reply: server echoes our timestamp.
-                        long ts = r.i64();
+                        long ts = ((PongPacket) Packets.decode(frame)).timestamp;
                         pingMs = (System.nanoTime() - ts) / 1_000_000f;
                         break;
                     }
@@ -258,37 +250,40 @@ public class NetClient {
                         // the real rule on CREATIVE_SET_HELD.
                         net.openvoxel.engine.entity.PlayerEntity lp =
                                 net.openvoxel.engine.VoxelEngine.getEngine().getLocalPlayer();
-                        if (lp != null) lp.gameMode = r.u8();
+                        if (lp != null) lp.gameMode = ((GameModePacket) Packets.decode(frame)).mode;
                         break;
                     }
                     case Protocol.WEATHER: {
                         // Authoritative weather for this player (the server
                         // picks the form from the local biome). Rendering is
                         // a local particle column — no per-particle traffic.
-                        net.openvoxel.engine.particles.Weather.set(r.u8());
+                        net.openvoxel.engine.particles.Weather.set(
+                                ((WeatherPacket) Packets.decode(frame)).weather);
                         break;
                     }
                     case Protocol.TIME: {
                         // Authoritative world clock (20 tps, 24000/day). The
                         // client advances locally between pushes so sun/moon
                         // phase is smooth and identical for every player.
-                        net.openvoxel.engine.rendering.SkyState.sync(r.u32());
+                        net.openvoxel.engine.rendering.SkyState.sync(
+                                ((TimePacket) Packets.decode(frame)).worldTicks);
                         break;
                     }
                     case Protocol.CLOUDS: {
                         // Sky cloud cover 0..255 — drives the cloud layer
                         // and overcast sky dimming. Eased client-side.
-                        net.openvoxel.engine.rendering.SkyState.setClouds(r.u8());
+                        net.openvoxel.engine.rendering.SkyState.setClouds(
+                                ((CloudsPacket) Packets.decode(frame)).cover);
                         break;
                     }
                     case Protocol.PLAYER_JOIN: {
-                        String uuid = r.utf(), username = r.utf();
+                        PlayerJoinPacket jp = (PlayerJoinPacket) Packets.decode(frame);
+                        String uuid = jp.uuid, username = jp.username;
                         RemotePlayers.Player p = remotePlayers.add(uuid, username);
                         // Servers that broadcast ENTITY_HANDS append the
                         // server-side entity id here; older servers don't —
                         // EOF is fine (hands just never resolve).
-                        try { remotePlayers.bindEntityId(uuid, r.i32()); }
-                        catch (IOException e) { /* older server: no entity id */ }
+                        if (jp.entityId != 0) remotePlayers.bindEntityId(uuid, jp.entityId);
                         // Fetch their appearance (skin + model) from the auth
                         // server; applies on the render thread when ready.
                         SessionInfo s = ClientMain.getSession();
@@ -299,63 +294,55 @@ public class NetClient {
                         break;
                     }
                     case Protocol.PLAYER_LEAVE: {
-                        String uuid = r.utf();
+                        String uuid = ((PlayerLeavePacket) Packets.decode(frame)).uuid;
                         remotePlayers.remove(uuid);
                         System.out.println("[net] player left: " + uuid);
                         break;
                     }
                     case Protocol.PLAYER_STATE: {
-                        int entityId = r.i32();
-                        double x = r.f32(), y = r.f32(), z = r.f32();
-                        float yaw = (float) Protocol.yawFromWire(r.u16());
-                        float pitch = (float) Protocol.pitchFromWire(r.i16());
-                        int flags = r.u8();
-                        remotePlayers.updateStateById(entityId, x, y, z, yaw, pitch, flags);
+                        PlayerStatePacket p = (PlayerStatePacket) Packets.decode(frame);
+                        remotePlayers.updateStateById(p.entityId, p.x, p.y, p.z,
+                                (float) p.yawDegrees(), (float) p.pitchDegrees(), p.flags);
                         break;
                     }
                     case Protocol.PLAYER_SWING: {
-                        remotePlayers.startSwingById(r.i32());
+                        remotePlayers.startSwingById(
+                                ((PlayerSwingPacket) Packets.decode(frame)).entityId);
                         break;
                     }
                     case Protocol.CHAT: {
-                        String sender = r.utf(), message = r.utf();
+                        ChatPacket p = (ChatPacket) Packets.decode(frame);
                         // Net-reader thread -> ChatHud.addLine is thread-safe;
                         // render picks the line up next frame.
-                        ChatHud.addLine(
-                                sender.isEmpty() ? message : "<" + sender + "> " + message);
+                        ChatHud.addLine(p.sender.isEmpty()
+                                ? p.message : "<" + p.sender + "> " + p.message);
                         break;
                     }
                     case Protocol.ENTITY_SPAWN: {
-                        // Parsed through frameData (DataInput) — the type-2
-                        // payload tail is a StackIO stack, which PayloadReader
-                        // can't read.
-                        DataInputStream data = frameData(frame);
-                        int entityId = data.readInt();
-                        int entityType = data.readUnsignedByte();
-                        double ex = data.readDouble(), ey = data.readDouble(), ez = data.readDouble();
-                        double evx = data.readDouble(), evy = data.readDouble(), evz = data.readDouble();
-                        if (entityType == 1) { // FALLING_BLOCK
-                            long blockState = data.readLong();
-                            fallingBlocks.onSpawn(entityId, ex, ey, ez, evx, evy, evz, blockState);
-                        } else if (entityType == 2) { // ITEM (ground drop): trailing stack
-                            itemDrops.onSpawn(entityId, ex, ey, ez, evx, evy, evz,
-                                    StackIO.read(data));
+                        // The type-specific tail is resolved by the packet's
+                        // payload sub-registry, so no if-chain over types.
+                        EntitySpawnPacket p = (EntitySpawnPacket) Packets.decode(frame);
+                        if (p.payload instanceof FallingBlockSpawn) {
+                            fallingBlocks.onSpawn(p.entityId, p.x, p.y, p.z, p.vx, p.vy, p.vz,
+                                    ((FallingBlockSpawn) p.payload).blockState);
+                        } else if (p.payload instanceof ItemSpawn) {
+                            itemDrops.onSpawn(p.entityId, p.x, p.y, p.z, p.vx, p.vy, p.vz,
+                                    ((ItemSpawn) p.payload).stack);
                         }
                         break;
                     }
                     case Protocol.ENTITY_VELOCITY: {
-                        int entityId = r.i32();
-                        double vx = r.f64(), vy = r.f64(), vz = r.f64();
-                        fallingBlocks.onVelocity(entityId, vx, vy, vz);
-                        itemDrops.onVelocity(entityId, vx, vy, vz); // no-op unless tracked
+                        EntityVelocityPacket p = (EntityVelocityPacket) Packets.decode(frame);
+                        fallingBlocks.onVelocity(p.entityId, p.vx, p.vy, p.vz);
+                        itemDrops.onVelocity(p.entityId, p.vx, p.vy, p.vz); // no-op unless tracked
                         break;
                     }
                     case Protocol.ENTITY_RIDE: {
-                        listener.onRide(r.i32());
+                        listener.onRide(((EntityRidePacket) Packets.decode(frame)).vehicleId);
                         break;
                     }
                     case Protocol.ENTITY_REMOVE: {
-                        int entityId = r.i32();
+                        int entityId = ((EntityRemovePacket) Packets.decode(frame)).entityId;
                         fallingBlocks.onRemove(entityId);
                         itemDrops.onRemove(entityId); // pickup/merge/despawn
                         // Our ride despawned under us: drop to standing.
@@ -377,10 +364,10 @@ public class NetClient {
                         // PlayerEntity fields are render-thread state. Our own
                         // hands arrive via window-0 sync instead, so a frame
                         // resolving to the local player is ignored.
-                        DataInputStream data = frameData(frame);
-                        int entityId = data.readInt();
-                        ItemStack mainHand = StackIO.read(data);
-                        ItemStack offHand = StackIO.read(data);
+                        EntityHandsPacket hp = (EntityHandsPacket) Packets.decode(frame);
+                        int entityId = hp.entityId;
+                        ItemStack mainHand = hp.mainHand;
+                        ItemStack offHand = hp.offHand;
                         ClientMain.runOnMainThread(() -> {
                             RemotePlayers.Player p = remotePlayers.getByEntityId(entityId);
                             if (p == null) return; // unknown/gone — drop it
@@ -396,38 +383,37 @@ public class NetClient {
                     }
                     case Protocol.HEALTH: {
                         // Server-authoritative health/death push (v6).
-                        float health = r.f32();
-                        boolean dead = r.u8() != 0;
-                        listener.onHealth(health, dead);
+                        HealthPacket p = (HealthPacket) Packets.decode(frame);
+                        listener.onHealth(p.health, p.dead);
                         break;
                     }
                     case Protocol.SPAWN: {
                         // Server force-positioned us (respawn).
-                        listener.onServerSpawn(r.f64(), r.f64(), r.f64(), (r.u8() & 1) != 0);
+                        SpawnPacket p = (SpawnPacket) Packets.decode(frame);
+                        listener.onServerSpawn(p.x, p.y, p.z, p.isRespawn());
                         break;
                     }
                     case Protocol.UI_OPEN: {
                         // Server-driven declarative UI (v9). Everything is
                         // capped and unknown types dropped -- the server
                         // sends data, never layout logic.
-                        int uiId = r.i32();
-                        String title = cap(r.utf(), Protocol.UI_MAX_TITLE);
-                        int wPct = r.u8(), hPct = r.u8();
-                        int count = Math.min(r.u8(), Protocol.UI_MAX_ELEMENTS);
+                        UiOpenPacket p = (UiOpenPacket) Packets.decode(frame);
+                        int uiId = p.uiId;
+                        String title = cap(p.title, Protocol.UI_MAX_TITLE);
+                        int wPct = p.widthPct, hPct = p.heightPct;
                         List<ServerUiScreen.Element> els = new ArrayList<>();
-                        for (int i = 0; i < count; i++) {
-                            int type = r.u8();
-                            String id = cap(r.utf(), Protocol.UI_MAX_ID);
-                            String text = cap(r.utf(), Protocol.UI_MAX_TEXT);
-                            String value = cap(r.utf(), Protocol.UI_MAX_TEXT);
-                            String extra = cap(r.utf(), Protocol.UI_MAX_TEXT);
-                            int ex = r.u8(), ey = r.u8(), ew = r.u8(), eh = r.u8();
-                            String windowId = cap(r.utf(), Protocol.UI_MAX_ID);
-                            int color = r.i32(); // text color 0xRRGGBB, -1 = theme (v15)
-                            if (type >= ServerUiScreen.TYPE_LABEL
-                                    && type <= ServerUiScreen.TYPE_WINDOW) {
+                        for (UiOpenPacket.Element e : p.elements) {
+                            if (e.type >= ServerUiScreen.TYPE_LABEL
+                                    && e.type <= ServerUiScreen.TYPE_WINDOW) {
                                 els.add(new ServerUiScreen.Element(
-                                        type, id, text, value, extra, ex, ey, ew, eh, windowId, color));
+                                        e.type,
+                                        cap(e.id, Protocol.UI_MAX_ID),
+                                        cap(e.text, Protocol.UI_MAX_TEXT),
+                                        cap(e.value, Protocol.UI_MAX_TEXT),
+                                        cap(e.extra, Protocol.UI_MAX_TEXT),
+                                        e.x, e.y, e.w, e.h,
+                                        cap(e.windowId, Protocol.UI_MAX_ID),
+                                        e.color));
                             }
                         }
                         final int fUiId = uiId;
@@ -441,27 +427,25 @@ public class NetClient {
                     case Protocol.UI_ASSET: {
                         // Server-pushed image asset (bounded PNG). Decoded
                         // into the texture cache; over-cap dropped.
-                        String assetId = cap(r.utf(), Protocol.UI_MAX_ID);
-                        long len = r.u32();
-                        if (len > 0 && len <= Protocol.UI_MAX_ASSET_BYTES) {
-                            byte[] png = new byte[(int) len];
-                            r.bytes(png);
-                            UiTextures.put(assetId, png);
+                        UiAssetPacket p = (UiAssetPacket) Packets.decode(frame);
+                        // Over-cap payloads arrive as an empty array.
+                        if (p.png.length > 0) {
+                            UiTextures.put(cap(p.assetId, Protocol.UI_MAX_ID), p.png);
                         }
                         break;
                     }
                     case Protocol.UI_CLOSE: {
-                        int uiId = r.i32();
+                        int uiId = ((UiClosePacket) Packets.decode(frame)).uiId;
                         ClientMain.runOnMainThread(() ->
                                 ServerUiScreen.closeFromServer(uiId));
                         break;
                     }
                     case Protocol.UI_UPDATE: {
-                        int uiId = r.i32();
-                        String elementId = cap(r.utf(), Protocol.UI_MAX_ID);
-                        int flags = r.u8();
-                        String text = (flags & 1) != 0 ? cap(r.utf(), Protocol.UI_MAX_TEXT) : null;
-                        String value = (flags & 2) != 0 ? cap(r.utf(), Protocol.UI_MAX_TEXT) : null;
+                        UiUpdatePacket p = (UiUpdatePacket) Packets.decode(frame);
+                        int uiId = p.uiId;
+                        String elementId = cap(p.elementId, Protocol.UI_MAX_ID);
+                        String text = p.text == null ? null : cap(p.text, Protocol.UI_MAX_TEXT);
+                        String value = p.value == null ? null : cap(p.value, Protocol.UI_MAX_TEXT);
                         ClientMain.runOnMainThread(() ->
                                 ServerUiScreen.updateFromServer(
                                         uiId, elementId, text, value));
@@ -471,11 +455,9 @@ public class NetClient {
                         // Server-pushed plugin asset (v14): write to the
                         // disk cache; Texture resolves cache-first, so the
                         // file must simply exist before first render.
-                        DataInputStream data = frameData(frame);
-                        String path = data.readUTF();
-                        int len = data.readInt();
-                        byte[] bytes = new byte[len];
-                        data.readFully(bytes);
+                        AssetPacket p = (AssetPacket) Packets.decode(frame);
+                        String path = p.path;
+                        byte[] bytes = p.bytes;
                         java.io.File root = Texture.assetCacheRoot();
                         if (root != null && isSafeAssetPath(path)) {
                             java.io.File out = new java.io.File(root,
@@ -491,29 +473,10 @@ public class NetClient {
                         // Parsed fully, then applied atomically — the push
                         // REPLACES the previous session's set (switching
                         // servers must not collide with stale local ids).
-                        Protocol.PayloadReader pr = new Protocol.PayloadReader(frame, 1);
-                        int count = pr.u8();
-                        java.util.List<Material.SyncedDef> defs = new java.util.ArrayList<>(count);
-                        for (int i = 0; i < count; i++) {
-                            int id = pr.i32();
-                            String name = pr.utf();
-                            String model = pr.utf();
-                            String texture = pr.utf();
-                            int maxStack = pr.i32();
-                            Material.Behavior behavior = Material.Behavior.values()[pr.u8()];
-                            String target = pr.utf();
-                            boolean animated = pr.u8() != 0;
-                            int tagCount = pr.u8();
-                            java.util.Set<String> tags = new java.util.LinkedHashSet<>();
-                            for (int t = 0; t < tagCount; t++) tags.add(pr.utf());
-                            defs.add(new Material.SyncedDef(name, id,
-                                    model.isEmpty() ? null : model,
-                                    texture.isEmpty() ? null : texture,
-                                    maxStack, tags, behavior,
-                                    target.isEmpty() ? null : target, animated));
-                        }
-                        Material.applySyncedRegistry(defs);
-                        System.out.println("[items] server registry applied: " + count + " custom materials");
+                        ItemRegistryPacket p = (ItemRegistryPacket) Packets.decode(frame);
+                        Material.applySyncedRegistry(p.defs);
+                        System.out.println("[items] server registry applied: "
+                                + p.defs.size() + " custom materials");
                         break;
                     }
                     case Protocol.INVENTORY_SYNC: {
@@ -521,19 +484,12 @@ public class NetClient {
                         // the reader, applied on the render thread — the local
                         // PlayerEntity and the container mirror are game state
                         // and may only be touched where the UI reads them.
-                        DataInputStream data = frameData(frame);
-                        int windowId = data.readUnsignedShort();
-                        boolean full = data.readUnsignedByte() != 0;
-                        // Over-cap counts are truncated, never trusted.
-                        int entryCount = Math.min(data.readUnsignedShort(),
-                                Protocol.MAX_INVENTORY_SLOTS + 8);
-                        int[] slots = new int[entryCount];
-                        ItemStack[] stacks = new ItemStack[entryCount];
-                        for (int i = 0; i < entryCount; i++) {
-                            slots[i] = data.readUnsignedShort();
-                            stacks[i] = StackIO.read(data); // null = empty slot
-                        }
-                        int hotbarSelection = data.readUnsignedByte();
+                        InventorySyncPacket p = (InventorySyncPacket) Packets.decode(frame);
+                        int windowId = p.windowId;
+                        boolean full = p.full;
+                        int[] slots = p.slots;
+                        ItemStack[] stacks = p.stacks;
+                        int hotbarSelection = p.hotbarSelection;
                         ClientMain.runOnMainThread(() ->
                                 clientInventory.applySync(windowId, full, slots, stacks,
                                         hotbarSelection));
@@ -543,11 +499,10 @@ public class NetClient {
                         // Server opened a container window (v10). Phase 6
                         // builds the UI from the listener hook; for now the
                         // slot mirror is all that consumes this.
-                        DataInputStream data = frameData(frame);
-                        int windowId = data.readUnsignedShort();
-                        String title = cap(data.readUTF(), Protocol.UI_MAX_TITLE);
-                        int size = Math.min(data.readUnsignedShort(),
-                                Protocol.MAX_INVENTORY_SLOTS);
+                        ContainerOpenPacket p = (ContainerOpenPacket) Packets.decode(frame);
+                        int windowId = p.windowId;
+                        String title = cap(p.title, Protocol.UI_MAX_TITLE);
+                        int size = p.size;
                         System.out.println("[net] container opened: \"" + title
                                 + "\" (window " + windowId + ", " + size + " slots)");
                         ClientMain.runOnMainThread(() ->
@@ -555,7 +510,7 @@ public class NetClient {
                         break;
                     }
                     case Protocol.CONTAINER_CLOSE: {
-                        int windowId = frameData(frame).readUnsignedShort();
+                        int windowId = ((ContainerClosePacket) Packets.decode(frame)).windowId;
                         ClientMain.runOnMainThread(() ->
                                 clientInventory.closeContainer(windowId));
                         break;
@@ -564,14 +519,10 @@ public class NetClient {
                         // Plugin-driven effect: exact spawn, rendered by the
                         // particle engine on the render thread (thread-safe
                         // queue — we're on the net thread here).
-                        String style = r.utf();
-                        double x = r.f64(), y = r.f64(), z = r.f64();
-                        int count = r.u16();
-                        int color = r.i32();
-                        float vx = r.f32(), vy = r.f32(), vz = r.f32();
-                        float sizeScale = r.f32();
+                        ParticlePacket p = (ParticlePacket) Packets.decode(frame);
                         net.openvoxel.engine.particles.ParticleEngine.spawnDirect(
-                                style, x, y, z, count, color, vx, vy, vz, sizeScale);
+                                p.style, p.x, p.y, p.z, p.count, p.color,
+                                p.vx, p.vy, p.vz, p.sizeScale);
                         break;
                     }
                     default: break;
@@ -650,46 +601,50 @@ public class NetClient {
     }
 
     public void sendSetBlock(int x, int y, int z, long state) {
-        send(new Protocol.PayloadWriter().id(Protocol.SET_BLOCK)
-                .i32(x).i32(y).i32(z).i64(state).toArray());
+        SetBlockPacket p = new SetBlockPacket();
+        p.x = x; p.y = y; p.z = z; p.state = state;
+        send(p);
     }
 
     public void sendChat(String message) {
-        send(new Protocol.PayloadWriter().id(Protocol.CHAT)
-                .utf(message).toArray());
+        send(ChatPacket.toServer(message));
     }
 
     /** Client's effective render distance — the server streams and prunes
      *  chunks by this so its sentChunks set stays in lockstep with what
      *  this client actually holds. Sent on join and on every live change. */
     public void sendRenderDistance(int distance) {
-        send(new Protocol.PayloadWriter().id(Protocol.SET_RENDER_DISTANCE)
-                .u8(distance).toArray());
+        SetRenderDistancePacket p = new SetRenderDistancePacket();
+        p.distance = distance;
+        send(p);
     }
 
     /** Death-screen respawn request (v6): server answers with SPAWN + HEALTH. */
     public void sendRespawn() {
-        send(new Protocol.PayloadWriter().id(Protocol.RESPAWN).toArray());
+        send(new RespawnPacket());
     }
 
     public void sendPlayerPos(double x, double y, double z, float yawDeg, float pitchDeg,
                               int poseFlags) {
-        send(new Protocol.PayloadWriter().id(Protocol.PLAYER_POS)
-                .f32((float) x).f32((float) y).f32((float) z)
-                .u16(Protocol.yawToWire(yawDeg)).i16(Protocol.pitchToWire(pitchDeg))
-                .u8(poseFlags).toArray());
+        PlayerPosPacket p = new PlayerPosPacket();
+        p.x = (float) x; p.y = (float) y; p.z = (float) z;
+        p.yawWire = Protocol.yawToWire(yawDeg);
+        p.pitchWire = Protocol.pitchToWire(pitchDeg);
+        p.poseFlags = poseFlags;
+        send(p);
     }
 
     /** Interact (attack/use) arm swing — relayed to other players. */
     public void sendSwing() {
-        send(new Protocol.PayloadWriter().id(Protocol.PLAYER_SWING).toArray());
+        send(new PlayerSwingPacket());
     }
 
     /** Creative palette pick: ask the server to put this block in the main
      *  hand (v11). The INV sync applies it; nothing is granted locally. */
     public void sendCreativeSetHeld(int blockTypeId) {
-        send(new Protocol.PayloadWriter().id(Protocol.CREATIVE_SET_HELD)
-                .i32(blockTypeId).toArray());
+        CreativeSetHeldPacket p = new CreativeSetHeldPacket();
+        p.blockTypeId = blockTypeId;
+        send(p);
     }
 
     /** Rejects absolute paths and traversal before an ASSET packet is
@@ -704,27 +659,40 @@ public class NetClient {
      *  The server confirms with ENTITY_RIDE(0) — position stays locked
      *  until then. */
     public void sendDismount() {
-        send(new Protocol.PayloadWriter().id(Protocol.ENTITY_RIDE).toArray());
+        send(new EntityRidePacket());
     }
 
     /** Inventory click (v10): window 0 = player inventory, &gt;0 = the open
      *  container. action is a Protocol.CLICK_* constant; the server answers
      *  with INVENTORY_SYNC. */
     public void sendSlotClick(int windowId, int slotId, int action) {
-        send(u16(u16(new Protocol.PayloadWriter().id(Protocol.SLOT_CLICK), windowId), slotId)
-                .u8(action).toArray());
+        SlotClickPacket p = new SlotClickPacket();
+        p.windowId = windowId; p.slotId = slotId; p.action = action;
+        send(p);
     }
 
     /** Ask the server to open the container block at (x, y, z) (v10). The
      *  server answers with CONTAINER_OPEN + INVENTORY_SYNC, or nothing. */
     public void sendOpenContainer(int x, int y, int z) {
-        send(new Protocol.PayloadWriter().id(Protocol.OPEN_CONTAINER)
-                .i32(x).i32(y).i32(z).toArray());
+        OpenContainerPacket p = new OpenContainerPacket();
+        p.x = x; p.y = y; p.z = z;
+        send(p);
     }
 
     /** Close the open container window (v10); the server echoes CONTAINER_CLOSE. */
     public void sendContainerClose(int windowId) {
-        send(u16(new Protocol.PayloadWriter().id(Protocol.CONTAINER_CLOSE), windowId).toArray());
+        ContainerClosePacket p = new ContainerClosePacket();
+        p.windowId = windowId;
+        send(p);
+    }
+
+    /** Encodes a packet object and hands the frame to the wire. */
+    private void send(Packet p) {
+        try {
+            send(Packets.encode(p));
+        } catch (IOException e) {
+            System.out.println("[net] encode failed (dropping packet): " + e.getMessage());
+        }
     }
 
     private void send(byte[] frame) {
@@ -744,23 +712,14 @@ public class NetClient {
         return s == null ? "" : s.length() <= max ? s : s.substring(0, max);
     }
 
-    /** java.io.DataInput view of a frame payload (past the id byte): u16,
-     *  readUTF and StackIO all need DataInput, which PayloadReader isn't. */
-    private static DataInputStream frameData(byte[] frame) {
-        return new DataInputStream(new ByteArrayInputStream(frame, 1, frame.length - 1));
-    }
-
-    /** PayloadWriter has no u16 — write it as two big-endian bytes (the same
-     *  order DataOutputStream.writeShort uses). */
-    private static Protocol.PayloadWriter u16(Protocol.PayloadWriter w, int v) {
-        return w.u8((v >>> 8) & 0xff).u8(v & 0xff);
-    }
-
     /** Server-UI interaction report (v9): click / input / close. */
     public void sendUiEvent(int uiId, String elementId, String action, String value) {
-        send(new Protocol.PayloadWriter().id(Protocol.UI_EVENT)
-                .i32(uiId).utf(cap(elementId, Protocol.UI_MAX_ID))
-                .utf(cap(action, 16)).utf(cap(value, Protocol.UI_MAX_TEXT)).toArray());
+        UiEventPacket p = new UiEventPacket();
+        p.uiId = uiId;
+        p.elementId = cap(elementId, Protocol.UI_MAX_ID);
+        p.action = cap(action, 16);
+        p.value = cap(value, Protocol.UI_MAX_TEXT);
+        send(p);
     }
 
     public void disconnect() {
@@ -785,8 +744,9 @@ public class NetClient {
     /** Sends an RTT probe; call ~1x/sec from the render thread. */
     public void sendPing() {
         if (!running) return;
-        send(new Protocol.PayloadWriter().id(Protocol.PING)
-                .i64(System.nanoTime()).toArray());
+        PingPacket p = new PingPacket();
+        p.timestamp = System.nanoTime();
+        send(p);
     }
 
     /** Samples transfer rates; call ~4x/sec from the render thread (DebugInfo provider). */

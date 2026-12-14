@@ -1,6 +1,9 @@
 package net.openvoxel.client;
 
 import net.openvoxel.engine.net.Protocol;
+import net.openvoxel.engine.net.packet.Packets;
+import net.openvoxel.engine.net.packet.PingPacket;
+import net.openvoxel.engine.net.packet.PongPacket;
 import net.openvoxel.server.GameServer;
 
 import java.io.DataInputStream;
@@ -53,17 +56,19 @@ public final class ServerPinger {
 
             DataOutputStream out = new DataOutputStream(sock.getOutputStream());
             DataInputStream in = new DataInputStream(sock.getInputStream());
-            Protocol.writeFrame(out, new Protocol.PayloadWriter().id(Protocol.PING).toArray());
+            Protocol.writeFrame(out, Packets.encode(new PingPacket()));
 
             long rttStart = System.nanoTime();
             byte[] frame = Protocol.readFrame(in);
             long rtt = (System.nanoTime() - rttStart) / 1_000_000;
-            if (frame == null || (frame[0] & 0xff) != Protocol.PONG) {
+            PongPacket pong = frame == null ? null : (PongPacket) Packets.decode(frame);
+            if (pong == null) {
                 r.state = STATE_UNREACHABLE;
             } else {
-                Protocol.PayloadReader pr = new Protocol.PayloadReader(frame, 1);
-                r.online = (int) pr.u32();
-                r.max = (int) pr.u32();
+                // The probe reply is the online/max form, not the in-game echo.
+                pong.readProbe(new Protocol.PayloadReader(frame, 1));
+                r.online = pong.online;
+                r.max = pong.max;
                 r.pingMs = rtt; // actual PING->PONG round trip, not connect time
                 r.state = STATE_OK;
             }

@@ -278,6 +278,11 @@ public static final int DAY_TICKS = 24000;         // one in-game day: 24000 tic
         public PayloadWriter utf(String s) { try { out.writeUTF(s == null ? "" : s); } catch (IOException e) { throw new RuntimeException(e); } return this; }
         public PayloadWriter bytes(byte[] b) { try { out.write(b); } catch (IOException e) { throw new RuntimeException(e); } return this; }
         public byte[] toArray() { return buf.toByteArray(); }
+
+        /** Raw view for payloads that need DataOutput (StackIO, NBT, ...).
+         *  Without this, callers bounce through a scratch ByteArrayOutputStream
+         *  just to reach writeUTF/writeShort. */
+        public DataOutputStream out() { return out; }
     }
 
     /** Reader over a received payload (position 0 = packet id, already consumed by caller). */
@@ -296,5 +301,14 @@ public static final int DAY_TICKS = 24000;         // one in-game day: 24000 tic
         public double f64() throws IOException { return in.readDouble(); }
         public String utf() throws IOException { return in.readUTF(); }
         public void bytes(byte[] dst) throws IOException { in.readFully(dst); }
+
+        /** Raw view for payloads that need DataInput (StackIO, NBT, ...). */
+        public DataInputStream in() { return in; }
+
+        /** True when unread bytes remain. For trailing fields that older
+         *  senders omitted (EOF-tolerant reads). */
+        public boolean hasMore() {
+            try { return in.available() > 0; } catch (IOException e) { return false; }
+        }
     }
 }
