@@ -1,6 +1,7 @@
 package net.openvoxel.engine.entity;
 
 import net.openvoxel.engine.VoxelEngine;
+import net.openvoxel.engine.world.World;
 
 /**
  * A block in free-fall. Server-side: created by FallingBlockSimulator,
@@ -16,9 +17,6 @@ import net.openvoxel.engine.VoxelEngine;
 public class FallingBlockEntity extends Entity {
     /** The block state being carried (what to place on landing). */
     public final long blockState;
-    /** True once the entity has landed and should be converted to a block. */
-    public boolean landed;
-
     /** MC-like gravity for falling blocks. */
     private static final double GRAVITY = 26.0; // blocks/s^2
     /** Terminal velocity cap so long falls don't get absurd. */
@@ -27,6 +25,7 @@ public class FallingBlockEntity extends Entity {
     public FallingBlockEntity(long blockState) {
         super(EntityType.FALLING_BLOCK, 0); // carries nothing but its block state
         this.blockState = blockState;
+        this.floatOnWater = false; // sand/gravel sink through liquid
     }
 
     /** Client-side: predict position after `elapsed` seconds of fall.
@@ -73,4 +72,9 @@ public class FallingBlockEntity extends Entity {
 
     public static double getGravity() { return GRAVITY; }
     public static double getMaxFallSpeed() { return MAX_FALL_SPEED; }
+
+    /** Falling blocks run their own integration in {@link #tick()} (the server
+     *  sim owns their landing), so the shared step is a no-op here. */
+    @Override
+    public void integrate(World world, double dt) { }
 }

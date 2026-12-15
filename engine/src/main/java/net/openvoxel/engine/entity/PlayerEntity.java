@@ -1,6 +1,7 @@
 package net.openvoxel.engine.entity;
 
 import net.openvoxel.engine.item.ItemStack;
+import net.openvoxel.engine.world.World;
 
 /**
  * A player as an entity — local or remote. Movement/physics state lives
@@ -48,6 +49,10 @@ public class PlayerEntity extends Entity {
 
     public PlayerEntity() {
         super(EntityType.PLAYER, DEFAULT_INVENTORY_SIZE);
+        // Players already swim (PhysicsEngine's buoyancy + swim-up), so the
+        // generic float would pin them to the surface and they could never
+        // dive. Mobs and drops get the float; players opt out.
+        this.floatOnWater = false;
     }
 
     /** The main hand is the SELECTED hotbar slot (pointer, not a fixed
@@ -70,4 +75,9 @@ public class PlayerEntity extends Entity {
     public void tick() {
         // Player movement is driven by input/net, not by autonomous logic.
     }
+
+    /** Player physics (gravity, swim, landing) belongs to PhysicsEngine and
+     *  the net layer, so the shared entity step is a no-op here. */
+    @Override
+    public void integrate(World world, double dt) { }
 }

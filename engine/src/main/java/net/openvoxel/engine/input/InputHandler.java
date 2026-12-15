@@ -627,7 +627,13 @@ public class InputHandler {
                 // on the adjacent cell here broke door toggles when the cell
                 // past the face was solid (open door against a wall) and slab
                 // merging with a block above.
-                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, hit.x, hit.y, hit.z));
+                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, hit.x, hit.y, hit.z, true));
+            } else {
+                // Miss: fire anyway. Item behaviors (a fishing rod cast at
+                // the sky, a throwable) have no block to hit and must still
+                // be usable; onBlock=false marks the coords meaningless so
+                // the handler skips block interaction and placement.
+                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, 0, 0, 0, false));
             }
         }
 

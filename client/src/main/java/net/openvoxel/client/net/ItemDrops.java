@@ -1,6 +1,7 @@
 package net.openvoxel.client.net;
 
 import net.openvoxel.engine.entity.FallingBlockEntity;
+import net.openvoxel.engine.entity.Entity;
 import net.openvoxel.engine.entity.ItemEntity;
 import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.rendering.Texture;
@@ -46,8 +47,12 @@ public final class ItemDrops {
 
     private static final class Tracked {
         final ItemEntity entity;
-        /** Render-thread seconds since spawn — drives the spin/bob phase. */
-        float age;
+        /** Render-thread seconds since the drop came to REST. The idle spin
+         *  and bob phase from here, not from spawn: gating a spawn-based age
+         *  behind the resting check made the spin jump from 0 to age*90 on
+         *  the landing frame, so a thrown item snapped to a random angle the
+         *  instant it touched down. */
+        float restAge;
         Tracked(ItemEntity e) { this.entity = e; }
     }
 
@@ -95,33 +100,16 @@ public final class ItemDrops {
 
         for (Tracked t : drops.values()) {
             ItemEntity e = t.entity;
-            t.age += dt;
 
             // Same integration as ItemEntity.tick (per-frame dt instead of
             // fixed 20Hz steps — exactly how FallingBlocks predicts). Resting
             // drops don't integrate; the spin/bob below is cosmetic only.
-            if (!e.landed) {
-                e.velocity.y -= FallingBlockEntity.getGravity() * dt;
-                if (e.velocity.y < -FallingBlockEntity.getMaxFallSpeed())
-                    e.velocity.y = -FallingBlockEntity.getMaxFallSpeed();
-                e.position.x += e.velocity.x * dt;
-                e.position.y += e.velocity.y * dt;
-                e.position.z += e.velocity.z * dt;
-
-                // Land on the solid block under the feet (server sim's rule).
-                if (e.velocity.y <= 0 && world != null) {
-                    int bx = (int) Math.floor(e.position.x);
-                    int by = (int) Math.floor(e.position.y - 1e-3);
-                    int bz = (int) Math.floor(e.position.z);
-                    BlockType below = BlockType.fromId(
-                            BlockState.typeId(world.getState(bx, by, bz)));
-                    if (below.isSolid()) {
-                        e.position.y = by + 1;
-                        e.velocity.set(0, 0, 0);
-                        e.landed = true;
-                    }
-                }
-            }
+            // The entity's own shared integration (per-frame dt instead of
+            // fixed 20Hz steps - exactly how FallingBlocks predicts). It
+            // carries the liquid float and the solid landing rule, so the
+            // client predicts the same rest position the server sim lands on.
+            // Resting drops don't integrate; the spin/bob below is cosmetic.
+            e.integrate(world, dt);
 
             float brightness = sampleBrightness(world, lightEngine, dayFactor,
                     e.position.x, e.position.y, e.position.z);
@@ -141,10 +129,18 @@ public final class ItemDrops {
             // spin + gentle bob once the drop is resting.
             float lift = CUBE_HALF;
             float spin = 0f;
-            if (e.landed) {
-                float phase = (e.entityId & 15) * 0.7f; // desync nearby drops
-                spin = t.age * 90f + phase * 60f;
-                lift += (float) Math.sin(t.age * 2f + phase) * 0.05f;
+            // At rest either way: on the ground, or held still by the water.
+            if (e.landed || e.floatState == Entity.FLOAT_RESTING) {
+                t.restAge += dt;
+                // Desync nearby drops by RATE, not by a constant offset: an
+                // additive phase is itself a step at restAge=0, which would
+                // reintroduce the same snap. Rate keeps spin/bob at exactly
+                // 0 on the landing frame, so the animation starts continuous.
+                float phase = (e.entityId & 15) * 0.7f;
+                spin = t.restAge * (90f + phase * 6f);
+                lift += (float) Math.sin(t.restAge * (2f + phase * 0.1f)) * 0.05f;
+            } else {
+                t.restAge = 0f;
             }
             // The old GL stack: translate(pos) * rotateY(spin) * translate(lift).
             TMP_MAT.identity()

@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.entity.Entity;
+import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.engine.world.block.BlockType;
 import net.openvoxel.engine.world.saving.SaveManager;
@@ -120,7 +121,52 @@ public class World {
     /** One world tick for entities — currently only the client render thread
      *  calls this (the dedicated server does not tick entities yet). */
     public void tickEntities() {
-        for (Entity e : entities.values()) e.tick();
+        final double dt = 1.0 / VoxelEngine.WORLD_TICK_RATE;
+        for (Entity e : entities.values()) {
+            e.tick();
+            e.integrate(this, dt);
+        }
+    }
+
+    /** True when the cell just under the entity's feet is solid - the landing
+     *  rule {@link Entity#integrate} uses. */
+    public boolean isSolidBelow(Entity e) {
+        final int bx = (int) Math.floor(e.position.x);
+        final int by = (int) Math.floor(e.position.y - 1e-3);
+        final int bz = (int) Math.floor(e.position.z);
+        return BlockType.fromId(BlockState.typeId(getState(bx, by, bz))).isSolid();
+    }
+
+    /** Buoyancy for one integration step, for an entity that floats. Finds the
+     *  surface of the liquid in the entity's own column - the liquid it is IN
+     *  (its feet cell) or ON (the cell just below, once it has settled on the
+     *  top) - and hands that to {@link Entity#applyBuoyancy}. Does nothing when
+     *  neither cell holds liquid, so a dry cave is never affected by water
+     *  further up the column.
+     *
+     *  <p>Returns {@link Entity#FLOAT_NONE} when there was no liquid, else the
+     *  entity's own float state. Public because the
+     *  simulations that own their own integration (the server's drop pass, the
+     *  client's drop renderer) have to ask the same question the world tick
+     *  does. */
+    public int applyBuoyancy(Entity e, double dt) {
+        final int x = (int) Math.floor(e.position.x);
+        final int z = (int) Math.floor(e.position.z);
+        int feet = (int) Math.floor(e.position.y);
+        if (feet < 0) feet = 0;
+        if (feet >= Chunk.HEIGHT) return Entity.FLOAT_NONE;
+
+        int surface = feet;
+        if (!isLiquid(x, feet, z)) {
+            if (feet == 0 || !isLiquid(x, feet - 1, z)) return Entity.FLOAT_NONE;
+            surface = feet - 1;
+        }
+        while (surface + 1 < Chunk.HEIGHT && isLiquid(x, surface + 1, z)) surface++;
+        return e.applyBuoyancy(surface + 1.0, dt);
+    }
+
+    private boolean isLiquid(int x, int y, int z) {
+        return BlockType.fromId(BlockState.typeId(getState(x, y, z))).isLiquid();
     }
 
     private final long seed;

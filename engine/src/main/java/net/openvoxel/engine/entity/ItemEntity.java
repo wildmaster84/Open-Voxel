@@ -1,6 +1,5 @@
 package net.openvoxel.engine.entity;
 
-import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.item.ItemStack;
 
 /**
@@ -15,12 +14,15 @@ import net.openvoxel.engine.item.ItemStack;
  * identical fall locally, so no per-tick move packets.
  */
 public class ItemEntity extends Entity {
-    /** Same gravity as falling blocks so drops land where they look like they should. */
-    private static final double GRAVITY = 26.0;
-    private static final double MAX_FALL_SPEED = 40.0;
-
     /** Ticks before the drop can be picked up (throws don't boomerang). */
     public static final int DEFAULT_PICKUP_DELAY = 10; // 0.5 s at 20 Hz
+    /** Ticks before a PLAYER-THROWN drop can be picked up. MC uses 40 here
+     *  and 10 for every other source (wiki, Item (entity): "a delay of 10
+     *  ticks (half a second) ... or 40 ticks (2 seconds) if thrown by a
+     *  player"). At the default 10 the ~0.4 s toss flight eats the whole
+     *  window, so the item is re-absorbed the tick it lands and you never
+     *  see it hit the ground. */
+    public static final int PLAYER_DROP_PICKUP_DELAY = 40; // 2 s at 20 Hz
     /** Ticks until an unpicked drop despawns (MC's 5 minutes). */
     public static final int DESPAWN_AGE = 6000;
 
@@ -30,13 +32,12 @@ public class ItemEntity extends Entity {
     public int age;
     /** Ticks until pickup is allowed. */
     public int pickupDelay = DEFAULT_PICKUP_DELAY;
-    /** True once resting on the ground (no more fall integration). */
-    public boolean landed;
 
     public ItemEntity(ItemStack stack) {
         super(EntityType.ITEM, 0); // the stack field IS its storage
         if (stack == null) throw new IllegalArgumentException("drop needs a stack");
         this.stack = stack;
+        this.floatOnWater = true;
     }
 
     public ItemStack stack()              { return stack; }
@@ -53,18 +54,11 @@ public class ItemEntity extends Entity {
         return other.stack.count() - move;
     }
 
-    /** Server-side fall integration; landing detection lives in the sim
-     *  (world access), same split as FallingBlockEntity. */
+    /** Lifetime only. Motion is {@link Entity#integrate} - shared with every
+     *  other entity so floatOnWater needs no drop-specific code. */
     @Override
     public void tick() {
         age++;
         if (pickupDelay > 0) pickupDelay--;
-        if (landed) return;
-        final double dt = 1.0 / VoxelEngine.WORLD_TICK_RATE;
-        velocity.y -= GRAVITY * dt;
-        if (velocity.y < -MAX_FALL_SPEED) velocity.y = -MAX_FALL_SPEED;
-        position.x += velocity.x * dt;
-        position.y += velocity.y * dt;
-        position.z += velocity.z * dt;
     }
 }

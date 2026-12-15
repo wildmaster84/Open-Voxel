@@ -272,6 +272,9 @@ public class Renderer {
     }
 
     private void cacheUniforms() {
+        // The opaque pass below relies on this: drawInternal draws with the
+        // current program, so nothing may run between here and the opaque
+        // loop. Passes that run later establish their own (see drawPass).
         shader.use();
         shader.uniform1i("blockTexture", 0);
         net.openvoxel.engine.gfx.Gfx.get().useProgram(null);
@@ -741,6 +744,26 @@ public class Renderer {
         RenderStats.genBuilt = buildsThisFrame;
         staleMeshWatchdog();
 
+        // Entity passes (own third-person body, remote players, drops) run
+        // HERE, ahead of translucency. They are opaque geometry - WorldQuads
+        // is blend-off + alpha-test - and the translucent pass WRITES DEPTH,
+        // so anything drawn after it is z-rejected by the nearest water/glass
+        // surface. Drawing them first lets water blend OVER them, which is
+        // what makes a submerged drop visible through the surface instead of
+        // being hidden by it (and the mirror case: standing in water and
+        // looking at a drop on land, where the surface is between you).
+        if (camera.isThirdPerson()) {
+            // F5: render own body in third person (debug player model).
+            // Camera-relative: the model sits at the camera origin minus eye
+            // height (the view matrix carries no translation anymore).
+            org.joml.Vector3d wp = camera.getPosition();
+            playerRenderer.render(REL_PLAYER_POS, wp.x, wp.y, wp.z,
+                    playerBodyYaw, playerHeadYaw, camera.getPitch(),
+                    walkPhase, walkAmount, localPose, projection, view);
+        }
+        // Remote players + drops (game client hooks this in on world join).
+        if (extraRenderHook != null) extraRenderHook.accept(projection, view);
+
         drawPass(ChunkMesh::drawTranslucent);
         RenderStats.ms[RenderStats.TRANS] = (System.nanoTime() - tScan1) / 1_000_000f;
         long tClouds0 = System.nanoTime();
@@ -773,17 +796,6 @@ public class Renderer {
             var h = input.getHoverHit();
             if (h != null) drawHoverOutline(h);
         }
-        // F5: render own body in third person (debug player model).
-        if (camera.isThirdPerson()) {
-            // Camera-relative: the model sits at the camera origin minus eye
-            // height (the view matrix carries no translation anymore).
-            org.joml.Vector3d wp = camera.getPosition();
-            playerRenderer.render(REL_PLAYER_POS, wp.x, wp.y, wp.z,
-                    playerBodyYaw, playerHeadYaw, camera.getPitch(),
-                    walkPhase, walkAmount, localPose, projection, view);
-        }
-        // Remote players (game client hooks this in on world join).
-        if (extraRenderHook != null) extraRenderHook.accept(projection, view);
         if (showChunkBorders) drawChunkBorders();
         if (!camera.isThirdPerson() && !net.openvoxel.engine.ui.UIManager.get().hasActiveGUIs()) {
             drawCrosshair();
@@ -834,6 +846,14 @@ public class Renderer {
         // slab/stair faces don't z-fight.
         net.openvoxel.engine.gfx.Gfx.get().setBlend(true);
         net.openvoxel.engine.gfx.Gfx.get().setPolygonOffset(-1f, true);
+        // This pass OWNS its program. drawInternal draws with whatever
+        // program is CURRENT, and the chunk shader is only made current by
+        // the frame setup just before the opaque pass - so any pass that
+        // runs in between (player renderer, WorldQuads) leaves its own
+        // program, or null, behind and every draw here silently no-ops.
+        // Establish it here, exactly like the cloud/particle/outline/player
+        // passes do, instead of inheriting it from the opaque pass.
+        shader.use();
         long t0 = System.nanoTime();
         for (int i = 0; i < transQueueLen; i++) {
             TransItem ti = transQueue.get(i);
@@ -843,6 +863,7 @@ public class Renderer {
         }
         net.openvoxel.engine.gfx.Gfx.get().setPolygonOffset(-1f, false);
         net.openvoxel.engine.gfx.Gfx.get().setBlend(false);
+        net.openvoxel.engine.gfx.Gfx.get().useProgram(null);
         RenderStats.transDrawMs = (System.nanoTime() - t0) / 1_000_000f;
     }
 

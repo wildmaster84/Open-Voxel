@@ -37,6 +37,7 @@ import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import net.openvoxel.engine.entity.Entity;
 import net.openvoxel.engine.entity.PlayerEntity;
+import net.openvoxel.engine.item.Material;
 
 public class VoxelEngine {
 	private static VoxelEngine engine;
@@ -623,7 +624,15 @@ private static final int MIN_BREAKABLE_Y = 1;
 		eventManager.register(ClickEvent.class, e -> {
 			if (!worldActive) return;
 			if (localPlayer != null && localPlayer.dead) return; // no interaction on the death screen
+
+			// Right-click item use runs before anything block-shaped: it must
+			// work on a miss (a rod cast at the sky) and it takes priority over
+			// block interaction. PLACE_BLOCK is deliberately NOT consumed here
+			// so it falls through to the placement path below.
+			if (e.type == ClickEvent.ClickType.RIGHT && useHeldItem(e)) return;
+
 			final int x = e.worldX, y = e.worldY, z = e.worldZ;
+			if (!e.onBlock) return; // air click: no block to interact with or place against
 			if (y < 0 || y >= Chunk.HEIGHT) return;
 
 			switch (e.type) {
@@ -701,6 +710,50 @@ private static final int MIN_BREAKABLE_Y = 1;
 				}
 			}
 		});
+	}
+
+	// ------------------------------------------------------------------
+	// Item use (right-click). The behavior comes from the held Material:
+	//   PLACE_BLOCK     not consumed - falls through to block placement
+	//   PLACE_ENTITY    itemUseHook spawns behaviorTarget (a rod's bobber)
+	//   OPEN_INVENTORY  itemUseHook opens the container named by behaviorTarget
+	//   NONE            nothing
+	// ------------------------------------------------------------------
+
+	/** Right-click item-use hook: (held material, click) -> consumed.
+	 *  Wired by the game, which dispatches on the material's behavior. Unset
+	 *  means non-block items are inert. PLACE_BLOCK never reaches it - block
+	 *  placement owns that path. */
+	public volatile java.util.function.BiPredicate<Material, ClickEvent> itemUseHook;
+
+	/** Supplies the Material of the stack in the player's main hand, or null.
+	 *  The client wires this to its inventory; when unset (or null) the block
+	 *  in hand is used, which covers every creative block item. */
+	public volatile java.util.function.Supplier<Material> heldMaterialProvider;
+
+	/** Material of the held stack: the provider's answer, else the block in
+	 *  hand as its implicit place-block item. Null when the hand is empty. */
+	public Material getHeldMaterial() {
+		java.util.function.Supplier<Material> p = heldMaterialProvider;
+		if (p != null) {
+			Material m = p.get();
+			if (m != null) return m;
+		}
+		final AbstractBlock inHand = camera.getBlockInHand();
+		final BlockType t = inHand != null ? inHand.getType() : null;
+		if (t == null || t == BlockType.AIR) return null;
+		return Material.registerBlockItem(t);
+	}
+
+	/** Runs the held item's right-click behavior. Returns true when the item
+	 *  consumed the click, so no block interaction or placement runs. */
+	private boolean useHeldItem(ClickEvent e) {
+		final Material held = getHeldMaterial();
+		if (held == null) return false;
+		final Material.Behavior b = held.behavior();
+		if (b == Material.Behavior.NONE || b == Material.Behavior.PLACE_BLOCK) return false;
+		java.util.function.BiPredicate<Material, ClickEvent> hook = itemUseHook;
+		return hook != null && hook.test(held, e);
 	}
 
 	/** One edit path: server-authoritative in multiplayer, local in singleplayer. */

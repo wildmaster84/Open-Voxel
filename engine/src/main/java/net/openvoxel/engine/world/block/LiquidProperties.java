@@ -72,6 +72,12 @@ public final class LiquidProperties {
         return p != null ? p : DEFAULT;
     }
 
+    /** True when this liquid hurts anything standing in it. The amount is
+     *  {@link #damagePerTick} (per 20 Hz game tick, so x20 for damage/sec) -
+     *  a new liquid only has to register its own entry to be lethal, no
+     *  lava-shaped special case anywhere. */
+    public boolean doesDamage() { return damagePerTick > 0f; }
+
     static {
         // Water: swimmy, harmless, spreads far.
         register(BlockType.WATER.getId(), builder()
