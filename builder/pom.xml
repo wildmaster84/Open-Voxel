@@ -7,7 +7,7 @@
 	<parent>
 		<groupId>net.openvoxel</groupId>
 		<artifactId>openvoxel-parent</artifactId>
-		<version>0.0.8-Debug</version>
+		<version>0.0.9-Debug</version>
 	</parent>
 
 	<artifactId>openvoxel-builder</artifactId>

@@ -6,7 +6,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>net.openvoxel</groupId>
     <artifactId>openvoxel-parent</artifactId>
-    <version>0.0.8-Debug</version>
+    <version>0.0.9-Debug</version>
     <packaging>pom</packaging>
     <name>Open-Voxel</name>
     <description>MIT-licensed Java voxel game engine</description>

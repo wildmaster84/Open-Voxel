@@ -9,11 +9,15 @@ if errorlevel 1 (
     echo BUILD FAILED
     exit /b 1
 )
-REM NOT 0.0.8-Dev: that id IS in the launcher manifest, so the launcher
-REM treats the local jar as a stale install and re-downloads over it.
-REM 0.0.8-Planets is absent from the manifest, so it is a local build and
-REM is never sha-checked or replaced.
-set "VDIR=%APPDATA%\OpenVoxel\OpenVoxel Launcher\game\versions\0.0.8-Planets"
+REM The version id must be ABSENT from the launcher manifest
+REM (game\versions_manifest.json), or the launcher treats the local jar as a
+REM stale install and re-downloads over it. 0.0.8-Debug and 0.0.8-Dev are both
+REM in the manifest now -- do not deploy to either.
+set "VDIR=%APPDATA%\OpenVoxel\OpenVoxel Launcher\game\versions\0.0.9-Debug"
 if not exist "%VDIR%" mkdir "%VDIR%"
-copy /y client\target\client-0.0.8-Debug.jar "%VDIR%\openvoxel-0.0.8-Planets.jar" >nul
-echo Deployed 0.0.8-Planets -- pick "0.0.8-Planets (local build)" in the launcher version list.
+if not exist "client\target\client-0.0.9-Debug.jar" (
+    echo BUILD FAILED - client\target\client-0.0.9-Debug.jar not found
+    exit /b 1
+)
+copy /y client\target\client-0.0.9-Debug.jar "%VDIR%\openvoxel-0.0.9-Debug.jar" >nul
+echo Deployed 0.0.9-Debug -- pick "0.0.9-Debug (local build)" in the launcher version list.
