@@ -3,42 +3,17 @@ package net.openvoxel.engine.world.block;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * Per-liquid behavior + presentation properties. One record per liquid
- * block type, registered by id — adding a future liquid (oil, acid, mud)
- * is a new BlockType constant with a registered LiquidProperties entry,
- * and physics/rendering/sim/HUD all pick it up automatically.
- *
- * All fields are per-game-tick values (20 Hz world tick).
- */
 public final class LiquidProperties {
 
-    // ---- presentation ----
-    /** Fullscreen overlay tint (RGB 0..1) while the camera is inside. */
     public final float tintR, tintG, tintB;
-    /** Overlay strength at full depth (0 = no overlay). */
     public final float tintStrength;
-
-    // ---- physics ----
-    /** Movement speed multiplier while the player box is inside. */
     public final float moveFactor;
-    /** Damage per game tick (20 Hz) while submerged; 0 = harmless. */
     public final float damagePerTick;
-    /** Gravity inside the liquid (blocks/s²). */
     public final float gravity;
-    /** Swim-up accel while jump is held (blocks/s²). */
     public final float swimUpAccel;
-    /** Vertical speed clamps inside the liquid. */
     public final float vyUpMax, vyDownMax;
-
-    // ---- simulation ----
-    /** Sim ticks between cell updates (higher = slower flow). */
     public final int flowDelayTicks;
-    /** How far a source can spread horizontally (MC: water 7, lava 3 in the
-     *  overworld). A source spreads to levels 1..spreadRange. */
     public final int spreadRange;
-    /** MC source formation: flowing cells over solid ground with 2+ adjacent
-     *  sources convert to sources. True for water; lava never forms sources. */
     public final boolean formsSources;
 
     private LiquidProperties(Builder b) {
@@ -56,26 +31,19 @@ public final class LiquidProperties {
 
     public static Builder builder() { return new Builder(); }
 
-    /** Fallback for liquids without a registered entry. */
     public static final LiquidProperties DEFAULT = builder().build();
 
-    // ---- registry ----
     private static final Map<Integer, LiquidProperties> BY_ID = new HashMap<>();
 
     public static void register(int blockId, LiquidProperties props) {
         BY_ID.put(blockId, props);
     }
 
-    /** Properties for a liquid block id; never null (falls back to DEFAULT). */
     public static LiquidProperties of(int blockId) {
         LiquidProperties p = BY_ID.get(blockId);
         return p != null ? p : DEFAULT;
     }
 
-    /** True when this liquid hurts anything standing in it. The amount is
-     *  {@link #damagePerTick} (per 20 Hz game tick, so x20 for damage/sec) -
-     *  a new liquid only has to register its own entry to be lethal, no
-     *  lava-shaped special case anywhere. */
     public boolean doesDamage() { return damagePerTick > 0f; }
 
     static {
@@ -101,7 +69,6 @@ public final class LiquidProperties {
             .build());
     }
 
-    /** Fluent builder so new liquids read as one declarative block. */
     public static final class Builder {
         private float tintR = 0.2f, tintG = 0.3f, tintB = 0.5f;
         private float tintStrength = 0.45f;

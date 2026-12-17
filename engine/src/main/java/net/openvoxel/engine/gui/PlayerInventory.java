@@ -13,15 +13,8 @@ import net.openvoxel.engine.input.InputHandler;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Creative-style inventory: lists every block type (except AIR) in pages and lets the player
- * equip a block into their hand by clicking it. Shows block side texture in each slot.
- */
 public class PlayerInventory extends GUI {
 
-    /** Fired when the player clicks a block in the palette. The client wires
-     *  this to CREATIVE_SET_HELD so the server grants the main hand; the
-     *  palette itself only updates the first-person visual. */
     public static volatile java.util.function.Consumer<BlockType> selectionHook;
 
     private static final int ROWS = 4;
@@ -48,11 +41,10 @@ public class PlayerInventory extends GUI {
         this.windowWidth = camera.getAspect()[0];
         this.windowHeight = camera.getAspect()[1];
 
-        // populate list with all blocks (skip AIR)
         for (BlockType bt : BlockType.values()) {
             if (bt == null) continue;
             if (bt == BlockType.AIR) continue;
-            if (bt.hiddenFromInventory()) continue; // structural halves (door top)
+            if (bt.hiddenFromInventory()) continue;
             allBlocks.add(bt);
         }
     }
@@ -95,13 +87,11 @@ public class PlayerInventory extends GUI {
         float startX = panelX + (PANEL_WIDTH - (COLS * (SLOT_SIZE + SLOT_PADDING) - SLOT_PADDING)) / 2;
         float startY = panelY + 60;
 
-        // compute page indices
         int totalPages = Math.max(1, (allBlocks.size() + SLOTS_PER_PAGE - 1) / SLOTS_PER_PAGE);
         if (page < 0) page = 0;
         if (page >= totalPages) page = totalPages - 1;
         int offset = page * SLOTS_PER_PAGE;
 
-        // draw slots and block icons/text
         BlockType held = camera.getBlockInHand().getType();
 
         for (int row = 0; row < ROWS; row++) {
@@ -114,7 +104,6 @@ public class PlayerInventory extends GUI {
                 float r, g, b, a;
                 if (globalIndex < allBlocks.size()) {
                     BlockType bt = allBlocks.get(globalIndex);
-                    // highlight if it's the held block
                     if (bt == held) {
                         float pulse = (float) Math.abs(Math.sin(totalTicks * 0.004));
                         r = 0.2f + pulse * 0.25f;
@@ -125,7 +114,6 @@ public class PlayerInventory extends GUI {
                         r = 0.18f; g = 0.18f; b = 0.18f; a = 1.0f;
                     }
                 } else {
-                    // empty slot
                     r = 0.08f; g = 0.08f; b = 0.08f; a = 1.0f;
                 }
 
@@ -136,9 +124,6 @@ public class PlayerInventory extends GUI {
 
                 if (globalIndex < allBlocks.size()) {
                     BlockType bt = allBlocks.get(globalIndex);
-                    // Isometric 3D icon of the block's real shape (stairs,
-                    // slabs, models included); falls back to the flat side
-                    // texture, then the name label.
                     float iconSize = SLOT_SIZE - 12;
                     float icx = slotX + SLOT_SIZE / 2f;
                     float icy = slotY + SLOT_SIZE / 2f;
@@ -161,7 +146,6 @@ public class PlayerInventory extends GUI {
             }
         }
 
-        // Pagination / controls
         final float btnW = 36, btnH = 24;
         float prevX = panelX + 16;
         float prevY = panelY + PANEL_HEIGHT - 40;
@@ -176,7 +160,6 @@ public class PlayerInventory extends GUI {
 
         GLUIRenderer.drawText(pageText, pageTextX, prevY + 4, 0.8f, 0.8f, 0.8f, 1.0f);
 
-        // Info line
         String info = "Left-click a block to equip it to your hand | ESC to close";
         float infoX = panelX + (PANEL_WIDTH - info.length() * 8) / 2;
         float infoY = panelY + PANEL_HEIGHT - 16;
@@ -194,7 +177,6 @@ public class PlayerInventory extends GUI {
         float startX = panelX + (PANEL_WIDTH - (COLS * (SLOT_SIZE + SLOT_PADDING) - SLOT_PADDING)) / 2;
         float startY = panelY + 60;
 
-        // check slots
         int offset = page * SLOTS_PER_PAGE;
         for (int row = 0; row < ROWS; row++) {
             for (int col = 0; col < COLS; col++) {
@@ -207,19 +189,14 @@ public class PlayerInventory extends GUI {
                     if (globalIndex < allBlocks.size()) {
                         BlockType selected = allBlocks.get(globalIndex);
                         camera.setBlockInHand(new AbstractBlock(selected));
-                        // Server authority: the palette only renders; the grant
-                        // (main hand = the selected block) is the server's call.
                         java.util.function.Consumer<BlockType> hook = selectionHook;
                         if (hook != null) hook.accept(selected);
-                        // keep GUI open — if you prefer to auto-close, uncomment the next line:
-                        // close();
                     }
                     return;
                 }
             }
         }
 
-        // check previous / next buttons
         final float btnW = 36, btnH = 24;
         float prevX = panelX + 16;
         float prevY = panelY + PANEL_HEIGHT - 40;

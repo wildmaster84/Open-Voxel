@@ -16,7 +16,7 @@ import java.nio.file.Paths;
  * The hashes are of the REWRITTEN GLSL (VulkanShaders.rewrite), matching
  * VulkanShaders.compile's runtime lookup.
  *
- * <p>Usage: {@code ShaderBake <classes-output-dir>} — writes into
+ * <p>Usage: {@code ShaderBake <classes-output-dir>}; writes into
  * {@code <dir>/shaders/spv/}.
  */
 public final class ShaderBake {

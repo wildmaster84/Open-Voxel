@@ -6,18 +6,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Sampling call-stack profiler (spark-style): a daemon thread samples every
- * other thread's stack at a fixed interval into a rolling buffer; snapshots
- * aggregate a time window into per-thread call trees of Class.method nodes
- * with total/self sample counts.
- *
- * Always-on while started (default 5 ms interval) — the buffer keeps the
- * last 150 s, so opening the UI after a spike still shows it. snapshot()
- * is safe from any thread; the UI runs it on a background executor so
- * aggregation never hitches the render thread. Times are sample counts x
- * the interval — an approximation, like every sampling profiler.
- */
 public final class Profiler {
     private static final int MAX_SAMPLES = 60_000;
     private static final long BUFFER_NANOS = 150_000_000_000L; // 150 s
@@ -32,9 +20,6 @@ public final class Profiler {
     }
     private static final ArrayDeque<Sample> BUFFER = new ArrayDeque<>();
 
-    // 10ms: each sample is a global safepoint on JDK 11 (all-stack walk), so
-    // a 5ms interval put a multi-ms pause in the game every 5ms while the
-    // profiler screen was open — the tool distorted what it measured.
     private static volatile int intervalMs = 10;
     private static volatile boolean running;
     private static Thread sampler;
@@ -82,7 +67,6 @@ public final class Profiler {
                     while (BUFFER.size() > MAX_SAMPLES) BUFFER.pollFirst();
                 }
             } catch (Throwable ignored) {
-                // Never let the profiler take the game down.
             }
             long sleepMs = intervalMs - (System.nanoTime() - t0) / 1_000_000;
             try {
@@ -93,16 +77,10 @@ public final class Profiler {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Aggregation
-    // ------------------------------------------------------------------
-
-    /** One frame in a call tree. Children are keyed by frame name. */
     public static final class Node {
         public final String frame;
         public final Node parent;
         public final int depth;
-        /** Parent-chain key — stable identity for expand/collapse state. */
         public final String path;
         long total, self;
         final Map<String, Node> children = new HashMap<>();
@@ -115,20 +93,19 @@ public final class Profiler {
         public Map<String, Node> children() { return children; }
     }
 
-    /** One thread's aggregated tree for the window. */
     public static final class ThreadView {
         public final String name;
         public final long samples;
-        public final Node root;      // synthetic root (depth -1)
+        public final Node root;
         ThreadView(String name, long samples, Node root) {
             this.name = name; this.samples = samples; this.root = root;
         }
     }
 
     public static final class Snapshot {
-        public final List<ThreadView> threads;   // sorted, busiest first
+        public final List<ThreadView> threads;
         public final int intervalMs;
-        public final long windowNanos;          // actual span covered
+        public final long windowNanos;
         public final long sampleCount;
         Snapshot(List<ThreadView> threads, int intervalMs,
                  long windowNanos, long sampleCount) {
@@ -137,10 +114,6 @@ public final class Profiler {
         }
     }
 
-    /**
-     * Aggregate the last {@code windowMs} into per-thread call trees.
-     * Thread-safe; moderately expensive (run off the render thread).
-     */
     public static Snapshot snapshot(long windowMs) {
         long cutoff = System.nanoTime() - windowMs * 1_000_000L;
         List<Sample> snap;
@@ -169,8 +142,6 @@ public final class Profiler {
                 count++;
                 Node node = root;
                 StackTraceElement[] st = s.stack;
-                // Walk bottom-up: stack[len-1] is the deepest caller,
-                // stack[0] is the leaf (where the thread is right now).
                 for (int i = st.length - 1; i >= 0; i--) {
                     String frame = frameName(st[i]);
                     Node child = node.children.get(frame);
@@ -190,7 +161,6 @@ public final class Profiler {
         return new Snapshot(views, intervalMs, last - first, snap.size());
     }
 
-    /** "ClassSimpleName.method" (packages dropped — they only add noise). */
     private static String frameName(StackTraceElement e) {
         String cn = e.getClassName();
         int dot = cn.lastIndexOf('.');

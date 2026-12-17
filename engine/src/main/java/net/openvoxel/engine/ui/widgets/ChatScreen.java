@@ -4,14 +4,7 @@ import net.openvoxel.engine.rendering.Camera;
 
 import org.lwjgl.glfw.GLFW;
 
-/**
- * Chat input box (T key, Minecraft-style): a single text field at the
- * bottom of the screen. Enter sends via the callback and closes; ESC
- * just closes. Does NOT pause input handling — players keep moving
- * while typing, like MC.
- */
 public class ChatScreen extends Screen {
-    /** Receives the submitted text. Called on the UI thread. */
     public interface SubmitListener {
         void submit(String message);
     }
@@ -19,11 +12,8 @@ public class ChatScreen extends Screen {
     private final SubmitListener onSubmit;
     private TextField field;
 
-    /** Sent-message history (chat + /commands), shared across opens.
-     *  UP recalls older entries, DOWN walks back toward the draft. */
     private static final java.util.LinkedList<String> HISTORY = new java.util.LinkedList<>();
     private static final int HISTORY_MAX = 50;
-    /** Position in HISTORY; == HISTORY.size() means "live draft". */
     private int histPos = HISTORY.size();
     private String draft = "";
 
@@ -58,12 +48,12 @@ public class ChatScreen extends Screen {
             if (!text.isEmpty() && onSubmit != null) onSubmit.submit(text);
             return;
         }
-        super.onKeyPress(key); // TextField editing + ESC close
+        super.onKeyPress(key);
     }
 
     private void historyUp() {
         if (field == null || HISTORY.isEmpty() || histPos == 0) return;
-        if (histPos == HISTORY.size()) draft = field.getText(); // save draft once
+        if (histPos == HISTORY.size()) draft = field.getText();
         histPos--;
         field.setText(HISTORY.get(histPos));
     }
@@ -86,7 +76,6 @@ public class ChatScreen extends Screen {
         super.onClose();
     }
 
-    /** The current draft text (used when the screen is closed unexpectedly). */
     public String getDraft() {
         return field != null ? field.getText() : "";
     }

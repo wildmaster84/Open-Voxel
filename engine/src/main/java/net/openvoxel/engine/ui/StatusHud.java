@@ -5,15 +5,9 @@ import net.openvoxel.engine.item.Inventory;
 import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.ui.widgets.ItemSlot;
 
-/**
- * In-game status HUD: hearts row (health) and the death overlay with
- * respawn. Drawn in the 2D pass after the world, before F3.
- */
 public final class StatusHud {
     private StatusHud() {}
 
-    /** Pixel-art heart on an 8x8 grid, scaled to the given size.
-     *  Row bitmasks: row 0 top. 1 = fill, drawn as rects. */
     private static final int[] HEART_ROWS = {
         0b01100110,
         0b11111111,
@@ -30,9 +24,6 @@ public final class StatusHud {
         net.openvoxel.engine.entity.PlayerEntity p = engine.getLocalPlayer();
         if (p == null) return;
 
-        // UI space is window coordinates (the mouse's space); the camera
-        // aspect is framebuffer-sized for the 3D pass — wrong here on
-        // DPI-scaled displays.
         int[] aspect = new int[]{1280, 720};
         long win = net.openvoxel.engine.ui.UIManager.get().getWindow();
         if (win != 0) {
@@ -54,17 +45,16 @@ public final class StatusHud {
         GLUIRenderer.restore3DRendering();
     }
 
-    /** Hearts row: 10 hearts, half-heart steps, above the hotbar position. */
     private static void renderHearts(net.openvoxel.engine.entity.PlayerEntity p, int w, int h) {
         float size = 14f;
         float gap = 3f;
         float total = 10 * size + 9 * gap;
         float x0 = (w - total) / 2f;
-        float y = h - 58f; // clear of the chat input box (bottom 28px)
+        float y = h - 58f;
 
         for (int i = 0; i < 10; i++) {
             float x = x0 + i * (size + gap);
-            drawHeart(x, y, size, 0.15f, 0.05f, 0.05f, 0.55f); // empty background
+            drawHeart(x, y, size, 0.15f, 0.05f, 0.05f, 0.55f);
             float hp = p.health - i * 2f;
             if (hp >= 2f) {
                 drawHeart(x, y, size, 0.85f, 0.12f, 0.15f, 1f);
@@ -84,18 +74,15 @@ public final class StatusHud {
         }
     }
 
-    /** Hotbar row: inventory slots 40-49 (slot 40 = the main hand),
-     *  directly under the hearts. Reads the live inventory mirror the
-     *  net code keeps in the local player entity. */
     private static void renderHotbar(net.openvoxel.engine.entity.PlayerEntity p, int w, int h) {
         Inventory inv = p.inventory();
-        if (inv.size() < 50) return; // no hotbar row in this inventory
+        if (inv.size() < 50) return;
 
         float slot = 34f;
         float gap = 2f;
         float total = 10 * slot + 9 * gap;
         float x0 = (w - total) / 2f;
-        float y = h - 42f; // hearts end at h-44; 2px gap
+        float y = h - 42f;
 
         for (int i = 0; i < 10; i++) {
             ItemStack stack = inv.get(40 + i);
@@ -104,7 +91,6 @@ public final class StatusHud {
 
             GLUIRenderer.drawRect(x, y, slot, slot,
                     Theme.SUNKEN[0], Theme.SUNKEN[1], Theme.SUNKEN[2], Theme.SUNKEN[3]);
-            // The selected slot IS the main hand (pointer semantics).
             float[] bc = isSelected ? Theme.BLUE : Theme.BORDER;
         GLUIRenderer.drawBorder(x, y, slot, slot, 1f, bc[0], bc[1], bc[2], bc[3]);
 
@@ -118,8 +104,6 @@ public final class StatusHud {
         }
     }
 
-    /** The item currently in the main hand, bottom-right: backing panel,
-     *  icon, stack count, and the item name above. */
     private static void renderHeldItem(net.openvoxel.engine.entity.PlayerEntity p, int w, int h) {
         ItemStack held = p.mainHand();
         if (held == null) return;
@@ -144,8 +128,6 @@ public final class StatusHud {
         GLUIRenderer.drawText(name, w - pad - tw, ty, scale, 1f, 1f, 1f, 0.9f);
     }
 
-    /** Stack count in the bottom-right corner of a box (MC convention):
-     *  black drop shadow + white text, right-aligned at (right, bottom). */
     private static void drawCount(String s, float right, float bottom) {
         float scale = 0.7f;
         float tw = GLUIRenderer.getTextWidth(s) * scale;
@@ -156,7 +138,6 @@ public final class StatusHud {
         GLUIRenderer.drawText(s, tx, ty, scale, 1f, 1f, 1f, 1f);
     }
 
-    /** Left half only (half-heart). */
     private static void drawHeartHalf(float x, float y, float size,
                                       float r, float g, float b, float a) {
         float px = size / 8f;
@@ -167,8 +148,6 @@ public final class StatusHud {
         }
     }
 
-    /** Draws one row of the heart grid, merging consecutive set pixels.
-     *  Columns [from, to) of the 8-wide grid. */
     private static void drawRun(float x, float y, float size, float px,
                                 int row, int mask, int from, int to,
                                 float r, float g, float b, float a) {
@@ -182,7 +161,6 @@ public final class StatusHud {
         }
     }
 
-    /** Red vignette + "You died" + respawn hint. */
     private static void renderDeathScreen(int w, int h) {
         GLUIRenderer.drawRect(0, 0, w, h, 0.35f, 0.02f, 0.02f, 0.45f);
 

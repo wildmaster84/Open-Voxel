@@ -10,43 +10,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Data-driven sound style, loaded from {@code resources/sounds/<id>.json}
- * (the index file {@code sounds/index.json} lists which files load) — the
- * exact pattern ParticleDefinition uses.
- *
- * <h2>Inheritance</h2>
- * A def may name a {@code "parent"}: every field it leaves out is inherited
- * from the parent (which may itself have a parent). So one generic sound can
- * carry the files/volume, and per-material overrides tweak only what
- * differs:
- * <pre>{
- *   "parent": "block.break",     // inherit files, volume, distances...
- *   "pitch": 0.8                 // ...and just detune it
- * }</pre>
- *
- * <h2>Fallback</h2>
- * {@link #get} falls back by dropping the SECOND dot-segment until a def is
- * found: {@code block.stone.break} → {@code block.break} → {@code break}.
- * Groups with no def of their own play the generic one, so
- * {@code block.<group>.break|place|step} hooks never need per-group defs
- * unless a group actually sounds different.
- *
- * <h2>Full field list</h2>
- * <pre>{
- *   "parent": "block.break",                  // optional inheritance
- *   "files": ["grass_step1", "grass_step2"],  // variants under sounds/flac/,
- *                                            // one picked at random per play
- *   "volume": 0.8,                            // base gain
- *   "volumeJitter": 0.1,                      // random ± per play
- *   "pitch": 1.0,                             // playback rate multiplier
- *   "pitchJitter": 0.08,
- *   "refDistance": 4,                         // full-volume distance, blocks
- *   "maxDistance": 24,                        // silent beyond, blocks
- *   "category": "block",                      // block | entity | ui | music | ambient
- *   "loop": false                             // for attached/ambient loops
- * }</pre>
- */
 public final class SoundDefinition {
     public String id;
     public String parent;
@@ -60,7 +23,6 @@ public final class SoundDefinition {
     public String category = "block";
     public boolean loop;
 
-    // ---- raw (pre-inheritance) parse state: unset = NaN / null ----
     private static final class Raw {
         String id, parent, category;
         final List<String> files = new ArrayList<>();
@@ -72,11 +34,6 @@ public final class SoundDefinition {
 
     private static final Map<String, SoundDefinition> REGISTRY = new HashMap<>();
 
-    /**
-     * Resolved def for an id, with second-segment fallback
-     * (block.stone.break → block.break). Null if nothing matches
-     * (callers no-op, like particles).
-     */
     public static SoundDefinition get(String id) {
         if (REGISTRY.isEmpty()) loadAll();
         SoundDefinition d = REGISTRY.get(id);
@@ -90,7 +47,6 @@ public final class SoundDefinition {
         return d;
     }
 
-    /** Number of registered defs (debug overlay). */
     public static int count() {
         if (REGISTRY.isEmpty()) loadAll();
         return REGISTRY.size();
@@ -110,11 +66,10 @@ public final class SoundDefinition {
                 }
             }
         } catch (Exception e) {
-            System.err.println("[sounds] index.json missing/unreadable — no sound defs loaded");
+            System.err.println("[sounds] index.json missing/unreadable; no sound defs loaded");
             return;
         }
 
-        // Resolve inheritance chains into concrete defs.
         for (Map.Entry<String, Raw> e : raw.entrySet()) {
             try {
                 REGISTRY.put(e.getKey(), resolve(e.getValue(), raw));
@@ -125,10 +80,7 @@ public final class SoundDefinition {
         System.out.println("[sounds] loaded " + REGISTRY.size() + " definitions");
     }
 
-    /** Fill unset fields from the parent chain, then apply hard defaults. */
     private static SoundDefinition resolve(Raw r, Map<String, Raw> raw) {
-        // Walk up the parent chain (cycle-guarded), then apply root-down:
-        // the def itself wins over parents.
         List<Raw> chain = new ArrayList<>();
         Raw cur = r;
         chain.add(cur);

@@ -15,26 +15,18 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/**
- * Spark-style profiler UI (F6): live sampling call tree per thread with
- * total/self time, expandable rows, selectable window and interval.
- *
- * Custom-drawn (not widget-built): the tree is dense text, and row
- * hitboxes are computed directly from layout. Aggregation runs on a
- * background executor; the render thread only reads finished snapshots.
- */
 public final class ProfilerScreen extends GUI {
     private static final long[] WINDOWS_MS = {5_000, 15_000, 30_000, 60_000};
     private static final long REFRESH_NANOS = 400_000_000L;
 
-    private final Camera camera; // nullable (menu mode)
+    private final Camera camera;
     private int winW, winH;
 
-    private int windowIdx = 2;                 // default 30 s
+    private int windowIdx = 2;
     private boolean paused;
-    private String selectedThread;             // null = busiest thread
+    private String selectedThread;
     private final Set<String> collapsed = new HashSet<>();
-    private float scroll;                      // in rows
+    private float scroll;
 
     private volatile Profiler.Snapshot snap;
     private volatile List<Row> rows = new ArrayList<>();
@@ -48,7 +40,6 @@ public final class ProfilerScreen extends GUI {
         return t;
     });
 
-    /** Layout state from the last render, used to route clicks. */
     private static final class Zone {
         final float x, y, w, h;
         final String id;
@@ -75,16 +66,12 @@ public final class ProfilerScreen extends GUI {
     public void onOpen() {
         if (!Profiler.isRunning()) Profiler.start();
         if (camera != null) camera.getInputHandler().paused = true;
-        lastRefreshNanos = 0; // refresh immediately
+        lastRefreshNanos = 0;
     }
 
     @Override
     public void onClose() {
         aggregator.shutdownNow();
-        // The sampler MUST stop with the screen: Thread.getAllStackTraces()
-        // every 5ms is a global JVM safepoint on JDK 11 — with it left running
-        // (it never was before), every phase of the game took multi-ms
-        // safepoint pauses that look nothing like GC in the logs.
         Profiler.stop();
         if (camera != null) camera.getInputHandler().paused = false;
     }
@@ -110,11 +97,6 @@ public final class ProfilerScreen extends GUI {
         });
     }
 
-    /**
-     * Re-flatten rows from the CURRENT snapshot + collapse set. Pure local
-     * view operation — thread switching and folding work on the frozen
-     * snapshot while paused, so the spike under investigation never moves.
-     */
     private void rebuildView() {
         Profiler.Snapshot s = snap;
         Profiler.ThreadView tv = s == null ? null : pickThread(s, selectedThread);
@@ -133,7 +115,6 @@ public final class ProfilerScreen extends GUI {
         return s.threads.get(0);
     }
 
-    /** DFS respecting the collapsed set; children sorted by total desc. */
     private static void flatten(Profiler.Node node, int depth,
                                Set<String> collapsed, List<Row> out) {
         List<Profiler.Node> kids = new ArrayList<>(node.children().values());
@@ -145,10 +126,6 @@ public final class ProfilerScreen extends GUI {
                 flatten(c, depth + 1, collapsed, out);
         }
     }
-
-    // ------------------------------------------------------------------
-    // Input
-    // ------------------------------------------------------------------
 
     @Override
     public void onMouseClick(int x, int y, int button) {
@@ -165,7 +142,7 @@ public final class ProfilerScreen extends GUI {
     private void handleZone(String id) {
         if (id.equals("pause")) {
             paused = !paused;
-            if (!paused) lastRefreshNanos = 0; // resume: refresh immediately
+            if (!paused) lastRefreshNanos = 0;
             return;
         }
         if (id.equals("unfold")) {
@@ -175,19 +152,19 @@ public final class ProfilerScreen extends GUI {
         }
         if (id.startsWith("win:")) {
             windowIdx = Integer.parseInt(id.substring(4));
-            lastRefreshNanos = 0; // applies on next refresh (or on resume)
+            lastRefreshNanos = 0;
             return;
         }
         if (id.startsWith("int:")) {
             Profiler.setIntervalMs(Integer.parseInt(id.substring(4)));
-            lastRefreshNanos = 0; // applies on next refresh (or on resume)
+            lastRefreshNanos = 0;
             return;
         }
         if (id.startsWith("thread:")) {
             selectedThread = id.substring(7);
             collapsed.clear();
             scroll = 0;
-            rebuildView(); // local: works while paused, snapshot stays frozen
+            rebuildView();
             return;
         }
         if (id.startsWith("row:")) {
@@ -196,7 +173,7 @@ public final class ProfilerScreen extends GUI {
             if (idx >= 0 && idx < r.size()) {
                 Profiler.Node n = r.get(idx).node;
                 if (!collapsed.remove(n.path)) collapsed.add(n.path);
-                rebuildView(); // local: fold/unfold works while paused
+                rebuildView();
             }
         }
     }
@@ -204,7 +181,6 @@ public final class ProfilerScreen extends GUI {
     @Override
     public void onScroll(int x, int y, double dy) {
         scroll -= dy * 3f;
-        // clamped during render (row count is known there)
     }
 
     @Override
@@ -213,10 +189,6 @@ public final class ProfilerScreen extends GUI {
             UIManager.get().closeTopGUI();
         }
     }
-
-    // ------------------------------------------------------------------
-    // Render
-    // ------------------------------------------------------------------
 
     @Override
     public void render() {
@@ -235,13 +207,11 @@ public final class ProfilerScreen extends GUI {
         float lineH = fontH + 2f;
         float x0 = 12f;
 
-        // backdrop
         GLUIRenderer.drawRect(0, 0, winW, winH, 0.06f, 0.07f, 0.09f, 0.96f);
 
         Profiler.Snapshot s = snap;
         List<Row> r = rows;
 
-        // ---- line 1: summary ----
         float y = 8f + fontH;
         float coverage = 0f;
         String summary;
@@ -259,7 +229,6 @@ public final class ProfilerScreen extends GUI {
         }
         GLUIRenderer.drawText(summary, x0, y, 1f, 0.9f, 0.92f, 0.95f, 1f);
 
-        // ---- line 2: controls ----
         y += lineH + 4f;
         float cx = x0;
         cx = control(cx, y, paused ? "Resume" : "Pause", "pause",
@@ -282,7 +251,6 @@ public final class ProfilerScreen extends GUI {
         cx += 10f;
         control(cx, y, "Unfold all", "unfold", 0.75f, 0.78f, 0.82f);
 
-        // ---- thread tabs (wrapped, max 4 rows) ----
         y += lineH + 4f;
         if (s != null && !s.threads.isEmpty()) {
             float tx = x0;
@@ -314,7 +282,6 @@ public final class ProfilerScreen extends GUI {
             }
         }
 
-        // ---- line 4: column headers ----
         y += lineH + 6f;
         float colSelfMs = winW - 216f, colSelfPct = winW - 150f;
         float colTotMs = winW - 78f, colTotPct = winW - 12f;
@@ -324,7 +291,6 @@ public final class ProfilerScreen extends GUI {
         rightText("total ms", colTotMs, y, 0.55f, 0.58f, 0.62f);
         rightText("total %", colTotPct, y, 0.55f, 0.58f, 0.62f);
 
-        // ---- rows ----
         float rowsTop = y + lineH + 2f;
         float footerH = fontH + 14f;
         float rowsBottom = winH - footerH;
@@ -346,9 +312,7 @@ public final class ProfilerScreen extends GUI {
         float interval = s != null ? s.intervalMs : 5f;
 
         int hoverRow = -1;
-        // Rows are drawn/hit-tested one font ascent ABOVE their baseline
-        // (ry - fontH - 1), so the band origin is rowsTop - fontH - 1, not
-        // rowsTop — using the baseline here made hover land one row high.
+
         float bandTop = rowsTop - fontH - 1f;
         if (mouseY >= bandTop && mouseY < rowsBottom) {
             hoverRow = first + (int) Math.floor((mouseY - bandTop) / lineH);
@@ -390,7 +354,6 @@ public final class ProfilerScreen extends GUI {
                     colTotPct, ry, tc[0], tc[1], tc[2]);
         }
 
-        // scrollbar
         if (totalRows > visibleRows) {
             float trackX = winW - 6f;
             GLUIRenderer.drawRect(trackX, rowsTop, 3f, rowsH, 0.2f, 0.22f, 0.25f, 0.9f);
@@ -399,7 +362,6 @@ public final class ProfilerScreen extends GUI {
             GLUIRenderer.drawRect(trackX, thumbY, 3f, thumbH, 0.5f, 0.55f, 0.6f, 1f);
         }
 
-        // ---- footer ----
         float fy = winH - 10f;
         String hoverPath = "";
         if (hoverRow >= 0 && hoverRow < totalRows) {
@@ -417,7 +379,6 @@ public final class ProfilerScreen extends GUI {
         GLUIRenderer.restore3DRendering();
     }
 
-    /** Draws a small control chip; returns the x just past it. */
     private float control(float x, float y, String label, String id,
                            float r, float g, float b) {
         float tw = GLUIRenderer.getTextWidth(label);
@@ -437,7 +398,6 @@ public final class ProfilerScreen extends GUI {
         return s.length() <= max ? s : s.substring(0, max - 1) + ".";
     }
 
-    /** Truncates with an ellipsis to fit maxWidth (approximate: avg char width). */
     private static String clipText(String s, float maxWidth) {
         if (maxWidth <= 20f) return "";
         if (GLUIRenderer.getTextWidth(s) <= maxWidth) return s;

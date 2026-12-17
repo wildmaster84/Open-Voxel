@@ -13,31 +13,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Loads BlockBench-exported block model JSON.
- *
- * Supported subset:
- *  - "elements": boxes with from/to [0..16], optional single-axis rotation
- *  - "faces": { north/south/east/west/up/down: { uv: [x1,y1,x2,y2], texture: "#N" } }
- *  - "textures": { "0": "textures/blocks/xxx.png" } (BlockBench style texture map)
- *  - "openvoxel:collision_boxes": [[x0,y0,z0,x1,y1,z1], ...] in [0..1] space
- *  - "openvoxel:no_cull": true (cross shapes like flowers/torches)
- *
- * Minecraft/BlockBench model space is [0,16], Y-up (0 = bottom) — same
- * orientation as the engine, just scaled by /16. UVs are top-based in image
- * space; textures load vertically flipped (GL v=0 = image bottom), so v is
- * converted as v_gl = 1 - uv/16.
- * A tiny hand-rolled JSON parser keeps the engine dependency-free.
- */
 public final class BlockModelLoader {
     private BlockModelLoader() {}
 
-    /** Loads a model from the classpath, e.g. "models/blocks/torch.json". */
     public static BlockModel load(String path) {
         return parse(readResource(path));
     }
-
-    // ---- tiny JSON parser (Map / List / String / Double / Boolean / null) ----
 
     static Object parseJson(String text) {
         Parser p = new Parser(text);
@@ -166,8 +147,6 @@ public final class BlockModelLoader {
         }
     }
 
-    // ---- model baking ----
-
     @SuppressWarnings("unchecked")
     public static BlockModel parse(String json) {
         return bake(structure(json, BlockModelLoader::loadText));
@@ -179,7 +158,6 @@ public final class BlockModelLoader {
         return readResource(path);
     }
 
-    /** Single resource reader — load() and loadText() were copy-paste twins. */
     private static String readResource(String path) {
         InputStream in = BlockModelLoader.class.getClassLoader().getResourceAsStream(path);
         if (in == null) throw new IllegalArgumentException("Block model not found: " + path);
@@ -193,7 +171,6 @@ public final class BlockModelLoader {
         }
     }
 
-    /** Raw model structure with parent resolution (child overrides parent). */
     private static final class Structure {
         List<Object> elements;               // null = inherit parent's
         Map<String, Object> textures = new HashMap<>();
@@ -211,7 +188,6 @@ public final class BlockModelLoader {
         Map<String, Object> root = (Map<String, Object>) parseJson(json);
 
         Structure s = new Structure();
-        // Parent first: child fields override, textures merge (child wins).
         Object parent = root.get("parent");
         if (parent instanceof String) {
             String parentPath = (String) parent;
@@ -270,7 +246,6 @@ public final class BlockModelLoader {
                 float[] f = floats(fromL, 3);
                 float[] t = floats(toL, 3);
 
-                // MC model space: [0,16], Y-up. Engine: [0,1], Y-up.
                 float x0 = f[0] / 16f, y0 = f[1] / 16f, z0 = f[2] / 16f;
                 float x1 = t[0] / 16f, y1 = t[1] / 16f, z1 = t[2] / 16f;
                 if (x0 > x1) { float tmp = x0; x0 = x1; x1 = tmp; }
@@ -280,10 +255,6 @@ public final class BlockModelLoader {
                 Rotation rot = parseRotation((Map<String, Object>) el.get("rotation"));
                 anyBox = true;
 
-                // Zero-thickness elements (cross planes): north/south (etc.) faces
-                // are coplanar and z-fight. The engine renders without backface
-                // culling, so a single quad is already double-sided — emit only
-                // one face of each coplanar pair.
                 boolean flatX = Math.abs(x1 - x0) < 1e-6f;
                 boolean flatY = Math.abs(y1 - y0) < 1e-6f;
                 boolean flatZ = Math.abs(z1 - z0) < 1e-6f;
@@ -302,7 +273,7 @@ public final class BlockModelLoader {
                     float[] uv = faceUv(fd);
                     float[] q = buildQuad(fe.getKey(), x0, y0, z0, x1, y1, z1, uv, rot);
                     if (q == null) continue;
-                    // Bounds from the final (possibly rotated) vertices.
+					
                     for (int v = 0; v < 6; v++) {
                         mnX = Math.min(mnX, q[v*5]);   mnY = Math.min(mnY, q[v*5+1]); mnZ = Math.min(mnZ, q[v*5+2]);
                         mxX = Math.max(mxX, q[v*5]);   mxY = Math.max(mxY, q[v*5+1]); mxZ = Math.max(mxZ, q[v*5+2]);
@@ -312,16 +283,12 @@ public final class BlockModelLoader {
                 }
             }
 
-            // Only trust the accumulated bounds when a quad actually emitted;
-            // a model whose faces all failed would otherwise produce a
-            // MAX_VALUE/-MAX_VALUE AABB (world-covering collision box).
             if (anyBox && !quads.isEmpty()) {
                 minx = mnX; miny = mnY; minz = mnZ;
                 maxx = mxX; maxy = mxY; maxz = mxZ;
             }
         }
 
-        // Collision: explicit boxes win; else derived from geometry bounds.
         List<AABB> boxes = parseCollisionBoxes(s.collisionBoxes);
         if (boxes == null) {
             boxes = new ArrayList<>(1);
@@ -344,9 +311,7 @@ public final class BlockModelLoader {
             if (r.endsWith(".png")) {
                 try {
                     Texture mt = new Texture(r);
-                    // Chunk-shader batching: model textures join the shared
-                    // array so their faces merge into the chunk's single
-                    // static draw. Only 16x16 tiles fit the array layers.
+
                     if (mt.getWidth() == 16 && mt.getHeight() == 16) {
                         mt.initArrayLayers(1);
                     } else {
@@ -396,9 +361,6 @@ public final class BlockModelLoader {
         return out;
     }
 
-    // ---- element rotation (MC/BlockBench format) ----
-
-    /** Single-axis element rotation around an origin point, MC model format. */
     private static final class Rotation {
         float ox, oy, oz;  // origin in [0,1] block space
         int axis;          // 0=x, 1=y, 2=z
@@ -429,18 +391,12 @@ public final class BlockModelLoader {
         } else {
             rot.ox = rot.oy = rot.oz = 0.5f;
         }
-        // MC rescale keeps rotated shapes at their original size (45° -> x1.414).
+
         rot.rescale = Boolean.TRUE.equals(r.get("rescale")) && Math.abs(rot.cos) > 1e-4f
                 ? 1f / rot.cos : 1f;
         return rot;
     }
 
-    /**
-     * Rotates a point around the rotation origin (right-hand rule, +axis),
-     * then applies MC's rescale: the two perpendicular components of the
-     * rotated offset are scaled by sec(angle), so a 45°-rotated plane still
-     * spans its original axis-aligned extent (corner-to-corner for crosses).
-     */
     private static void rotateCorner(Rotation r, float[] p) {
         float x = p[0] - r.ox, y = p[1] - r.oy, z = p[2] - r.oz;
         float nx, ny, nz;
@@ -464,16 +420,9 @@ public final class BlockModelLoader {
         p[0] = nx + r.ox; p[1] = ny + r.oy; p[2] = nz + r.oz;
     }
 
-    /**
-     * Builds a 6-vertex quad for one face of a box, matching the engine's
-     * (c0,c1,c2, c0,c2,c3) tri layout. UVs converted from [0,16] to [0,1].
-     * Optional rotation is applied to corner positions (UVs stay on the face).
-     */
     private static float[] buildQuad(String faceName, float x0, float y0, float z0,
                                      float x1, float y1, float z1, float[] uv, Rotation rot) {
-        // MC uv is [u1,v1,u2,v2] in [0,16], top-based in image space.
-        // Textures load vertically flipped (GL v=0 = image bottom), so
-        // v_gl = 1 - v_mc/16. vTop = image row uv[1], vBottom = image row uv[3].
+
         float u0 = 0f, u1 = 1f, vT = 1f, vB = 0f;
         if (uv != null) {
             u0 = uv[0] / 16f; u1 = uv[2] / 16f;
@@ -481,7 +430,6 @@ public final class BlockModelLoader {
             vB = 1f - uv[3] / 16f;
         }
 
-        // 4 corners + their UVs per face (positions may then be rotated).
         float[][] c; // [corner][x,y,z]
         float[][] t; // [corner][u,v]
         switch (faceName) {

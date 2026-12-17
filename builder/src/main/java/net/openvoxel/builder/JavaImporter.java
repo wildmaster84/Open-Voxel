@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  * into a {@link ScreenModel} so the project file can be rebuilt from the
  * exported code (which is what gets committed/copied into the client).
  *
- * <p>Scope: the exporter's own grammar — ScaleBox root, addChild calls,
+ * <p>Scope: the exporter's own grammar - ScaleBox root, addChild calls,
  * slot chains, setBounds, fluent color/textScale/border chains, and the
  * known widget ctors. Hand-edits that keep the structure (wired action
  * bodies, reordered statements) import fine; the action NAME is recovered
@@ -68,7 +68,7 @@ public final class JavaImporter {
         // ---- build() body ------------------------------------------------
         String body = extractBuildBody(src);
         if (body == null) {
-            r.warnings.add("no build(float, float) method found — nothing imported");
+            r.warnings.add("no build(float, float) method found; nothing imported");
             return r;
         }
 
@@ -80,7 +80,7 @@ public final class JavaImporter {
 
         for (Map.Entry<String, WidgetModel> e : c.byVar.entrySet()) {
             if (!c.attached.contains(e.getKey())) {
-                r.warnings.add("widget variable '" + e.getKey() + "' was never added — skipped");
+                r.warnings.add("widget variable '" + e.getKey() + "' was never added; skipped");
             }
         }
         m.fixParents();
@@ -177,7 +177,7 @@ public final class JavaImporter {
 
             WidgetModel parent = "root".equals(target) ? null : c.byVar.get(target);
             if (!"root".equals(target) && parent == null) {
-                c.r.warnings.add("addChild target '" + target + "' unknown — skipped");
+                c.r.warnings.add("addChild target '" + target + "' unknown; skipped");
                 return;
             }
 
@@ -185,7 +185,7 @@ public final class JavaImporter {
             if (expr.matches("^\\w+$")) {
                 WidgetModel w = c.byVar.get(expr);
                 if (w == null || c.attached.contains(expr)) {
-                    c.r.warnings.add("addChild of unknown variable '" + expr + "' — skipped");
+                    c.r.warnings.add("addChild of unknown variable '" + expr + "'; skipped");
                     return;
                 }
                 attach(w, parent, weight, c);
@@ -225,7 +225,7 @@ public final class JavaImporter {
                 }
                 return;
             }
-            // non-widget creation (non-UI object) — wiring, skip silently
+            // non-widget creation (non-UI object); wiring, skip silently
             return;
         }
 
@@ -255,7 +255,7 @@ public final class JavaImporter {
             return;
         }
 
-        // anything else inside build() is hand-written wiring — but only
+        // anything else inside build() is hand-written wiring; but only
         // warn about things that LOOK like they were meant to be layout
         if (s.contains("addChild") || s.contains(".add(") || s.contains("new ")) {
             c.r.warnings.add("unrecognized statement skipped: " + abbrev(s));
@@ -284,7 +284,7 @@ public final class JavaImporter {
         String cls = cm.group(1);
         String type = typeOf(cls);
         if (type == null) {
-            r.warnings.add("unknown widget class '" + cls + "' — skipped");
+            r.warnings.add("unknown widget class '" + cls + "'; skipped");
             return null;
         }
         List<String> args = splitArgs(expr.substring(cm.end(), matchingParen(expr, cm.end() - 1)));
@@ -307,7 +307,7 @@ public final class JavaImporter {
                 break;
             case "label":
                 if (args.size() >= 3) w.props.put("text", unquote(args.get(2)));
-                // 2-coord ctor: no size args — keep the model defaults
+                // 2-coord ctor: no size args; keep the model defaults
                 wd = w.width;
                 ht = w.height;
                 break;
@@ -348,7 +348,7 @@ public final class JavaImporter {
                     w.props.put("max", numOr(args.get(5), "100"));
                     if (!numStr(args.get(6)).matches("-?\\d+(\\.\\d+)?")) {
                         r.warnings.add("dynamic slider value '" + abbrev(args.get(6))
-                                + "' can't be imported — defaulted to 50");
+                                + "' can't be imported; defaulted to 50");
                     }
                     w.props.put("value", numOr(args.get(6), "50"));
                 }
@@ -453,7 +453,7 @@ public final class JavaImporter {
                     if (!args.isEmpty()) w.props.put("spacing", numStr(args.get(0)));
                     break;
                 default:
-                    r.warnings.add("unknown chain ." + method + "(…) on " + w.type + " — ignored");
+                    r.warnings.add("unknown chain ." + method + "(…) on " + w.type + "; ignored");
             }
         }
     }
@@ -490,7 +490,7 @@ public final class JavaImporter {
                     i = eol + 1;
                     continue;
                 }
-                // comment inside a statement (lambda body) — keep, skip to EOL
+                // comment inside a statement (lambda body); keep, skip to EOL
                 int eol = body.indexOf('\n', i);
                 if (eol < 0) eol = n;
                 cur.append(body, i, eol).append('\n');
@@ -638,7 +638,7 @@ public final class JavaImporter {
         return s;
     }
 
-    /** numStr when the arg is a literal number, otherwise the fallback —
+    /** numStr when the arg is a literal number, otherwise the fallback ; 
      *  dynamic values (s.renderDistance, Math.max(…)) can't be imported. */
     private static String numOr(String s, String fallback) {
         String v = numStr(s);
@@ -692,7 +692,7 @@ public final class JavaImporter {
         String stripped = body.replaceAll("//\\s*TODO: wire action[^\n]*", "").trim();
         if (!stripped.isEmpty()) {
             r.warnings.add("hand-written action code in '" + (var != null ? var : "?")
-                    + "' is not imported — re-wire it in the exported Java");
+                    + "' is not imported; re-wire it in the exported Java");
         }
     }
 

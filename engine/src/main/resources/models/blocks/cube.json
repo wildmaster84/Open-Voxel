@@ -1,0 +1,18 @@
+{
+  "//": "Base full-cube model. Declares no textures on purpose: a child that",
+  "//2": "declares only what it needs avoids loading the parent's defaults.",
+  "elements": [
+    {
+      "from": [0, 0, 0],
+      "to": [16, 16, 16],
+      "faces": {
+        "up":    { "texture": "#all" },
+        "down":  { "texture": "#all" },
+        "west":  { "texture": "#all" },
+        "east":  { "texture": "#all" },
+        "north": { "texture": "#all" },
+        "south": { "texture": "#all" }
+      }
+    }
+  ]
+}

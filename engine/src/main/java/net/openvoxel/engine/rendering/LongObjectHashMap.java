@@ -1,33 +1,13 @@
 package net.openvoxel.engine.rendering;
 
-/**
- * Primitive long-keyed (long → V) hash map for the renderer's mesh cache.
- *
- * Replaces HashMap&lt;Long, ChunkMesh&gt;: the scan loop looks up every visible
- * chunk offset every frame, and each boxed-key lookup on JDK 11 can allocate
- * (Long.valueOf beyond the small-value cache) — the render loop was boxing
- * a Long per chunk per frame while exploring.
- *
- * Open addressing, linear probing, power-of-two capacity, tombstones for
- * removal (probes continue past them; maybeShrink compacts when they
- * dominate). NOT thread-safe: the mesh cache is touched only on the render
- * thread (drain / scan / evict / clear). Cross-thread chunk state
- * (meshStates) uses LongOpenHashSet instead, which has the lock-free-read
- * machinery this class omits.
- *
- * Slot emptiness is marked by vals[i] == null (key 0 is a REAL chunk key:
- * chunk (0, 0)), the same convention as world.ChunkMap.
- */
 public final class LongObjectHashMap<V> {
-    /** Slot marker for removed entries. Never a real key: it decodes to
-     *  chunk (-2147483648, 1) — far outside any clamped world. */
     private static final long TOMBSTONE = Long.MIN_VALUE + 1;
 
     private long[] keys;
     private Object[] vals;
     private int mask;
     private int size;
-    private int used; // live + tombstones
+    private int used;
 
     public LongObjectHashMap(int initialCapacityPow2) {
         keys = new long[initialCapacityPow2];
@@ -37,8 +17,6 @@ public final class LongObjectHashMap<V> {
 
     public int size() { return size; }
 
-    /** Live keys, tombstones skipped. Snapshot array; caller iterates and
-     *  calls get() per key (render thread only, so no concurrent mutation). */
     public long[] keys() {
         long[] out = new long[size];
         int n = 0;
@@ -54,7 +32,7 @@ public final class LongObjectHashMap<V> {
         while (true) {
             Object v = vals[i];
             if (v == null) {
-                if (keys[i] != TOMBSTONE) return null; // true empty: miss
+                if (keys[i] != TOMBSTONE) return null;
             } else if (keys[i] == key) {
                 return (V) v;
             }
@@ -62,7 +40,6 @@ public final class LongObjectHashMap<V> {
         }
     }
 
-    /** Inserts or replaces. Returns the previous value, or null. */
     @SuppressWarnings("unchecked")
     public V put(long key, V value) {
         int i = findSlot(key);
@@ -75,7 +52,6 @@ public final class LongObjectHashMap<V> {
         return null;
     }
 
-    /** Removes the entry. Returns the removed value, or null. */
     @SuppressWarnings("unchecked")
     public V remove(long key) {
         int i = findSlot(key);
@@ -88,8 +64,6 @@ public final class LongObjectHashMap<V> {
         return (V) old;
     }
 
-    /** Drops every entry without calling back into values (callers delete
-     *  GPU resources via removeIf first). */
     public void clear() {
         java.util.Arrays.fill(keys, 0L);
         java.util.Arrays.fill(vals, null);
@@ -97,8 +71,6 @@ public final class LongObjectHashMap<V> {
         used = 0;
     }
 
-    /** Removes entries accepted by the filter. Iteration order is
-     *  unspecified; the filter must not modify this map. */
     public void removeIf(LongObjectPredicate<V> filter) {
         for (int i = 0; i < vals.length; i++) {
             Object v = vals[i];
@@ -118,23 +90,18 @@ public final class LongObjectHashMap<V> {
         boolean test(long key, V value);
     }
 
-    // ---- internals ----
-
     private int start(long key) {
         int h = (int) (key ^ (key >>> 32));
         h *= 0x9E3779B9;
         return (h ^ (h >>> 16)) & mask;
     }
 
-    /** Index of key's slot: occupied, or the first empty/tombstone slot
-     *  where it should go. Probes always terminate: the table is kept
-     *  >= 25% truly empty by the load-factor grow below. */
     private int findSlot(long key) {
         int i = start(key);
         while (true) {
             Object v = vals[i];
             if (v == null) {
-                if (keys[i] != TOMBSTONE) return i; // true empty: insert here
+                if (keys[i] != TOMBSTONE) return i;
             } else if (keys[i] == key) {
                 return i;
             }
@@ -172,9 +139,6 @@ public final class LongObjectHashMap<V> {
     }
 
     private void maybeShrink() {
-        // Compact tombstone bloat when it dominates the table, sizing the
-        // fresh table for ~4x the live entries (never below the initial
-        // capacity, always pow2, always >= 25% empty so probes terminate).
         if (used >= size * 4 && keys.length > 1024) {
             int cap = Math.max(1024, Integer.highestOneBit(Math.max(1, size * 4 - 1)) << 1);
             rehash(cap);

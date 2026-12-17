@@ -8,11 +8,6 @@ import net.openvoxel.engine.world.AbstractBlock.Facing;
 
 import java.util.List;
 
-/**
- * Geometry + collision shape of a block. All block behavior that depends on
- * the physical shape lives here, so adding a new block only means picking a
- * shape (or adding one here) instead of special-casing renderers/physics.
- */
 public enum BlockShape {
     CUBE {
         @Override public float[][] quads(long state) { return CUBE_QUADS; }
@@ -61,7 +56,6 @@ public enum BlockShape {
         }
         @Override public boolean occludes(long state) { return false; }
     },
-    /** Custom geometry from a BlockBench JSON model. */
     MODEL {
         @Override public float[][] quads(long state) {
             BlockModel m = BlockType.fromId(BlockState.typeId(state)).getModel(state);
@@ -76,8 +70,6 @@ public enum BlockShape {
             return m != null && m.fullCube;
         }
     },
-    /** Two-block door: thin panel on the facing edge (closed) or hinged edge
-     *  (open). Lower/upper halves share geometry; only textures differ. */
     DOOR {
         @Override public float[][] quads(long state) {
             int i = doorVariantIndex(state);
@@ -95,17 +87,10 @@ public enum BlockShape {
         @Override public boolean occludes(long state) { return false; }
     };
 
-    /** Baked quads: each quad is 6 vertices x 5 floats (x,y,z,u,v). */
     public abstract float[][] quads(long state);
-    /** Face index per quad, parallel to {@link #quads(long)}: the boundary
-     *  face each quad lies on, or -1 for interior quads. Precomputed once at
-     *  class init with the same geometric rule the mesher uses, so meshing
-     *  skips the per-quad 6-vert scan. Null (default) for dynamic shapes
-     *  (MODEL) — callers fall back to geometric classification. */
+
     public int[] faceIndices(long state) { return null; }
-    /** Local [0..1] collision boxes. */
     public abstract List<AABB> collisionBoxes(long state);
-    /** Whether this state hides the neighboring block's face against it. */
     public abstract boolean occludes(long state);
 
     private static final List<AABB> FULL_CUBE  = List.of(new AABB(0, 0, 0, 1, 1, 1));
@@ -126,7 +111,6 @@ public enum BlockShape {
     private static final int[] SLAB_BOTTOM_FACES = facesFor(SLAB_BOTTOM_QUADS);
     private static final int[] SLAB_TOP_FACES    = facesFor(SLAB_TOP_QUADS);
 
-    // 4 facings x 2 up/down variants, precomputed.
     private static final float[][][] STAIR_QUADS = new float[8][][];
     private static final int[][] STAIR_FACES = new int[8][];
     private static final List<AABB>[] STAIR_BOXES = buildStairBoxes();
@@ -152,10 +136,7 @@ public enum BlockShape {
         return STAIR_BOXES[(facing & 3) * 2 + (upsideDown ? 1 : 0)];
     }
 
-    /** Same facing->visual mapping the renderer previously used. */
     private static Facing quadFacing(int f) {
-        // State facing points where the block FACES; the visual model front
-        // points the opposite way. Single mapping, documented on Facing.
         switch (f & 3) {
             case 2: return Facing.WEST;   // FACING_EAST
             case 3: return Facing.EAST;   // FACING_WEST
@@ -196,15 +177,12 @@ public enum BlockShape {
         return out;
     }
 
-    /** Face index per quad of a baked table (geometric classification),
-     *  parallel to the quad array — computed once at class init. */
     private static int[] facesFor(float[][] quads) {
         int[] out = new int[quads.length];
         for (int i = 0; i < quads.length; i++) out[i] = FaceRenderer.faceOfQuad(quads[i]);
         return out;
     }
 
-    // ---- door variants: 4 facings x 2 open x 2 half x 2 hinge, precomputed ----
     private static int doorVariantIndex(long state) {
         return (BlockState.doorFacing(state) & 3) * 8
              + (BlockState.doorHinge(state) ? 4 : 0)

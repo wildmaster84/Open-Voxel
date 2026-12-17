@@ -5,12 +5,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Minimal JSON parser (no dependencies). Produces Map<String,Object>,
- * List<Object>, String, Double, Boolean, or null. Throws JsonException with
- * a position on malformed input. Used for .bbmodel custom player models —
- * those are validated for shape separately, this only guarantees syntax.
- */
 public final class Json {
 
     public static final class JsonException extends Exception {
@@ -26,7 +20,6 @@ public final class Json {
         return v;
     }
 
-    // ---- typed accessors (safe on wrong types) ----
     @SuppressWarnings("unchecked")
     public static Map<String, Object> obj(Object o) {
         return o instanceof Map ? (Map<String, Object>) o : null;

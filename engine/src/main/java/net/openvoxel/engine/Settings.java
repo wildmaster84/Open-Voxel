@@ -8,20 +8,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
 
-/**
- * Client settings, persisted as a flat properties file (human-editable,
- * no parser dependency). The game layer calls attach() at boot with the
- * file location and the launch-profile render distance (used only to seed
- * the file the first time); everything after that is user-owned.
- *
- * Render distance is a REQUEST: the server's view distance caps it
- * (see VoxelEngine.setServerViewDistanceCap), so a client can never see
- * further than the server streams.
- */
 public final class Settings {
-    // GLFW key codes, matching the defaults InputHandler used to hardcode.
-    // NOTE: must be declared BEFORE INSTANCE — the constructor copies it,
-    // and static initializers run in declaration order.
     public static final Map<String, Integer> DEFAULT_BINDS = new HashMap<>();
     static {
         DEFAULT_BINDS.put("pause", 256);         // ESC
@@ -37,7 +24,7 @@ public final class Settings {
     private static final Settings INSTANCE = new Settings();
 
     public int renderDistance = 4;      // request; server-capped at runtime
-    public int volume = 100;             // 0..100 — live once audio exists
+    public int volume = 100;             // 0..100; live once audio exists
     public String renderer = "opengl";   // "opengl" | "vulkan"
     public boolean vsync = true;         // GL swap interval; Vulkan present mode
     public final Map<String, Integer> binds = new HashMap<>(DEFAULT_BINDS);
@@ -49,11 +36,8 @@ public final class Settings {
 
     public static Settings get() { return INSTANCE; }
 
-    /** True once the game layer attached a file (standalone engine runs
-     *  on defaults and must not override explicit constructor values). */
     public synchronized boolean isAttached() { return attached; }
 
-    /** Loads settings from dir; seeds from the launch profile on first run. */
     public synchronized void attach(File dir, int launchRenderDistance) {
         if (attached) return;
         attached = true;
@@ -77,13 +61,11 @@ public final class Settings {
                 binds.put(action, code);
             }
         } else {
-            // First run: the launcher profile's distance is the starting value.
             renderDistance = clampInt(launchRenderDistance, 2, 32);
             save();
         }
     }
 
-    /** Standalone engine (no game layer): in-memory defaults only. */
     public synchronized void attachDefaults() {
         attached = true;
     }
@@ -105,7 +87,6 @@ public final class Settings {
         }
     }
 
-    /** GLFW key code for an action (defaults if never customized). */
     public int bind(String action) {
         Integer c = binds.get(action);
         return c != null ? c : DEFAULT_BINDS.getOrDefault(action, -1);

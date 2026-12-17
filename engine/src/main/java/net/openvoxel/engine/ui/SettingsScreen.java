@@ -18,16 +18,6 @@ import net.openvoxel.engine.ui.widgets.Slider;
 import net.openvoxel.engine.ui.widgets.Spacer;
 import net.openvoxel.engine.ui.widgets.VBox;
 
-/**
- * In-game settings: render distance (server-capped), volume, renderer
- * backend, and keybinds. Everything persists through Settings immediately
- * on change — there is no separate "apply" step except the renderer
- * backend, which is read at boot.
- *
- * Layout is owned by the UI Builder project "Settings"
- * (builder/ui-projects/Settings) — rearrange there, re-export, and re-wire
- * the actions marked below.
- */
 public class SettingsScreen extends Screen {
 
     private static final Map<String, String> BIND_NAMES = new LinkedHashMap<>();
@@ -46,7 +36,6 @@ public class SettingsScreen extends Screen {
     private Label volLabel;
     private Button rendererButton;
     private final Map<String, Button> bindButtons = new LinkedHashMap<>();
-    /** Action currently waiting for the user to press its new key. */
     private String capturing = null;
 
     public SettingsScreen(Camera camera, int windowWidth, int windowHeight) {
@@ -62,12 +51,10 @@ public class SettingsScreen extends Screen {
                 .withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
         VBox box = panel.addChild(new VBox(20, 14, 460, 380));
 
-        // --- title ---
         Label label1 = box.addChild(new Label(0, 0, "Settings").textScale(1.4f).align(Label.ALIGN_CENTER), 0);
 		box.slot(label1).align(2, 2).padding(15);
         box.addChild(new Spacer(0, 0, 10, 8), 0);
 
-        // --- video ---
         box.addChild(new Label(0, 0, "Video")
                 .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3])
                 .textScale(1.1f), 0);
@@ -105,7 +92,6 @@ public class SettingsScreen extends Screen {
 
         box.addChild(new Spacer(0, 0, 10, 10), 0);
 
-        // --- audio ---
         box.addChild(new Label(0, 0, "Audio")
                 .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3])
                 .textScale(1.1f), 0);
@@ -121,7 +107,6 @@ public class SettingsScreen extends Screen {
 
         box.addChild(new Spacer(0, 0, 10, 10), 0);
 
-        // --- controls ---
         box.addChild(new Label(0, 0, "Controls")
                 .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3])
                 .textScale(1.1f), 0);
@@ -145,7 +130,6 @@ public class SettingsScreen extends Screen {
             box.addChild(new Spacer(0, 0, 10, 4), 0);
         }
 
-        // --- done (pinned to the bottom) ---
         box.addChild(new Spacer(0, 0, 10, 1), 1);
         HBox doneRow = box.addChild(new HBox(0, 0, 460, 28), 0);
         doneRow.addChild(new Spacer(0, 0, 155, 28), 1);
@@ -172,7 +156,6 @@ public class SettingsScreen extends Screen {
 
     private void startCapture(String action) {
         if (capturing != null) {
-            // already capturing another bind — cancel it first
             bindButtons.get(capturing).setText(bindText(capturing));
         }
         capturing = action;
@@ -201,7 +184,6 @@ public class SettingsScreen extends Screen {
         String name = (k == Key.UNKNOWN)
                 ? ("#" + code)
                 : k.name().replace('_', ' ').toLowerCase();
-        // capitalize words: "left shift" -> "Left Shift"
         String[] parts = name.split(" ");
         StringBuilder sb = new StringBuilder();
         for (String p : parts) {
@@ -214,7 +196,7 @@ public class SettingsScreen extends Screen {
     @Override
     public void onKeyPress(int key) {
         if (capturing == null) return;
-        if (key == 256) { // Esc cancels the capture, never binds itself here
+        if (key == 256) {
             bindButtons.get(capturing).setText(bindText(capturing));
             capturing = null;
             return;

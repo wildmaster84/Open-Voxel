@@ -5,15 +5,6 @@ import net.openvoxel.engine.nbt.NbtCompound;
 
 import java.util.Set;
 
-/**
- * A storage container block entity: an Inventory plus an optional custom
- * name (the label its UI shows). The inventory's accepted-tags/container-tag
- * filter is what makes "a bookshelf that only takes books" or "a bag that
- * only takes potions" — see Inventory and ItemStack.fitsContainer.
- *
- * Contents changes propagate: inventory dirty listener -> markDirty() ->
- * the chunk's dirty flag, so edits are always saved.
- */
 public class ContainerBlockEntity extends BlockEntity {
     private final Inventory inventory;
     private String customName;
@@ -27,7 +18,6 @@ public class ContainerBlockEntity extends BlockEntity {
 
     public Inventory inventory() { return inventory; }
 
-    /** Custom label, or null for the default block name. */
     public String customName()              { return customName; }
     public void setCustomName(String name)  { customName = name; markDirty(); }
 

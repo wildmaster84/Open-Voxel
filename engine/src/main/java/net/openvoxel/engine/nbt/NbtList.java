@@ -6,10 +6,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Homogeneous NBT list — all elements share one tag type, fixed by the
- * first add (MC NBT semantics). See NbtCompound for the value universe.
- */
 public final class NbtList {
     private final List<Object> values = new ArrayList<>();
     private int elementType = NbtCompound.T_END;
@@ -34,7 +30,6 @@ public final class NbtList {
     public int getInt(int i)             { Object v = values.get(i); return v instanceof Number ? ((Number) v).intValue() : 0; }
     public NbtCompound getCompound(int i){ Object v = values.get(i); return v instanceof NbtCompound ? (NbtCompound) v : null; }
 
-    /** All elements as strings (null for non-string elements). */
     public List<String> asStrings() {
         List<String> out = new ArrayList<>(values.size());
         for (Object v : values) out.add(v instanceof String ? (String) v : null);

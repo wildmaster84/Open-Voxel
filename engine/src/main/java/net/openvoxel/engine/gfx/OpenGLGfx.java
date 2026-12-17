@@ -17,18 +17,18 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryUtil;
 
-/** OpenGL implementation of {@link Gfx} — the existing behavior, moved
+/** OpenGL implementation of {@link Gfx}; the existing behavior, moved
  *  behind the interface. Runs on the engine's GL context; callers not yet
  *  ported (Renderer's direct GL) share the same context, so the seam is
  *  safe mid-migration. */
 public final class OpenGLGfx implements Gfx {
 
-    /** GLFW window handle — endFrame presents to it. */
+    /** GLFW window handle; endFrame presents to it. */
     private final long window;
 
     // ---- cached GL state ----
     // Drivers charge real CPU for redundant calls, and glGet*/glIsEnabled
-    // can stall the pipeline — setters dedup, queries answer from the cache.
+    // can stall the pipeline; setters dedup, queries answer from the cache.
     private boolean stBlend, stDepthTest, stCull, stScissor, stPolyOff;
     private boolean stDepthMask = true;                    // GL default
     private boolean stLequal;                              // GL default: LESS
@@ -56,14 +56,14 @@ public final class OpenGLGfx implements Gfx {
     private static final int PERSIST_MIN_CLASS = 15; // 2^15 = 32KB
     private static final int PERSIST_MAX_CLASS = 23; // 2^23 = 8MB
     /** Ready-to-reuse regions per size class: {offset} pairs. Fed only by
-     *  promotePendings() — every entry here is already GPU-retired, so
+     *  promotePendings(); every entry here is already GPU-retired, so
      *  allocation is a pure queue poll with zero GL calls. */
     @SuppressWarnings("unchecked")
     private final java.util.ArrayDeque<long[]>[] persistFree =
             new java.util.ArrayDeque[PERSIST_MAX_CLASS - PERSIST_MIN_CLASS + 1];
     { for (int i = 0; i < persistFree.length; i++) persistFree[i] = new java.util.ArrayDeque<>(); }
     /** Regions freed but not yet retired by the GPU, FIFO by frame. Fences
-     *  retire in order, so promotion stops at the first unretired head —
+     *  retire in order, so promotion stops at the first unretired head ; 
      *  never scan the whole list (the old per-entry fence check was the
      *  3-4ms per-upload cost during churn). Entries: {offset, frame, class}. */
     private final java.util.ArrayDeque<long[]> pendingFree = new java.util.ArrayDeque<>();
@@ -73,7 +73,7 @@ public final class OpenGLGfx implements Gfx {
     private final long[] fences = new long[512];
     private final long[] fenceFrames = new long[512];
     /** Set by uploadMeshData when the persistent store had no room for a
-     *  batch. The renderer requeues the whole mesh and retries next tick —
+     *  batch. The renderer requeues the whole mesh and retries next tick ; 
      *  backpressure instead of blocking. Render-thread only. */
     public static volatile boolean uploadDeferred;
     /** One-shot diagnostics: verify the SubData landed and the draw-side
@@ -89,7 +89,7 @@ public final class OpenGLGfx implements Gfx {
         // The cache must start from REAL GL state: the engine sets the
         // viewport only from the framebuffer-resize callback, so before any
         // resize the GL default (full window) is what everything renders
-        // with — getViewport must report it, not zeros (PlayerPreview's
+        // with; getViewport must report it, not zeros (PlayerPreview's
         // save/restore would otherwise zero the viewport -> grey screen).
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, stViewport);
         GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, stScissorBox);
@@ -107,7 +107,7 @@ public final class OpenGLGfx implements Gfx {
     @Override public void endFrame() {
         GLFW.glfwSwapBuffers(window);
         // Frame fence for the persistent store: regions are recycled only
-        // after their frame's fence signals. 512-frame ring — at uncapped
+        // after their frame's fence signals. 512-frame ring; at uncapped
         // fps the CPU runs far ahead of the GPU once uploads stop blocking,
         // and a 64-frame window (32ms at 2000fps) was exceeded during load
         // churn, recycling regions the GPU still read (aliased geometry).
@@ -315,7 +315,7 @@ public final class OpenGLGfx implements Gfx {
     // ---- 2D texture arrays (block batching) ----
 
     /** Currently-bound GL_TEXTURE_2D_ARRAY on the active unit (separate GL
-     *  bind target from GL_TEXTURE_2D — both can be bound at once). */
+     *  bind target from GL_TEXTURE_2D; both can be bound at once). */
     private long stBoundArrayTex = -1;
 
     @Override
@@ -324,7 +324,7 @@ public final class OpenGLGfx implements Gfx {
         GL11.glBindTexture(GL30.GL_TEXTURE_2D_ARRAY, id);
         // Immutable storage: fixed layer count, immutable like the block
         // tiles it holds. NEAREST + no mipmaps (matches block textures);
-        // wrap stays GL default REPEAT — liquid tops intentionally sample
+        // wrap stays GL default REPEAT; liquid tops intentionally sample
         // V slightly below 0 and rely on the wrap, same as standalone tiles.
         GL42.glTexStorage3D(GL30.GL_TEXTURE_2D_ARRAY, 1, GL11.GL_RGBA8, width, height, layers);
         GL11.glTexParameteri(GL30.GL_TEXTURE_2D_ARRAY, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
@@ -374,7 +374,7 @@ public final class OpenGLGfx implements Gfx {
     // Mesh recycling: chunk remeshes (block edits, lighting cascades,
     // generation) replace existing meshes constantly, and each replacement
     // used to pay a full glGenVertexArrays + attrib setup + glGenBuffers on
-    // the render thread, plus glDelete* for the old mesh — all inside the
+    // the render thread, plus glDelete* for the old mesh; all inside the
     // drain budget. All chunk batches share one vertex layout and
     // uploadMeshData reallocates the VBO storage anyway, so a recycled
     // VAO+VBO pair is indistinguishable from a fresh one. Pool is keyed by
@@ -432,19 +432,19 @@ public final class OpenGLGfx implements Gfx {
         }
         if (dynamic) {
             // Dynamic meshes upload via glBufferData into the same VBO every
-            // frame and are never re-pointed — they need creation arming.
+            // frame and are never re-pointed; they need creation arming.
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, vbo);
             pointAttribs(vao, vbo, layout, 0);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
         }
         // Static meshes are NOT armed here: every static upload path
         // (persistent-store and legacy) re-points attribs before the mesh
-        // can draw, so creation arming was pure per-create cost — and on
+        // can draw, so creation arming was pure per-create cost; and on
         // Intel GL the attrib-pointer validation is the expensive part of
         // glGenVertexArrays+arm (2-4ms per pool miss during exploration).
         if (!createVerified && !dynamic) {
             createVerified = true;
-            bindVao(vao); // still armed from the loop above — verify it took
+            bindVao(vao); // still armed from the loop above; verify it took
             int err = GL11.glGetError();
             int ab = GL11.glGetInteger(GL20.GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING);
             int en = GL11.glGetInteger(GL20.GL_VERTEX_ATTRIB_ARRAY_ENABLED);
@@ -479,7 +479,7 @@ public final class OpenGLGfx implements Gfx {
             return;
         }
         int c = regionClassFor(bytes);
-        if (bytes > (1L << c)) { // over 4MB — doesn't fit the store
+        if (bytes > (1L << c)) { // over 4MB; doesn't fit the store
             m.legacy = true;
             legacyUpload(m, data);
             return;
@@ -487,7 +487,7 @@ public final class OpenGLGfx implements Gfx {
         // Fresh region every upload; the old one is recycled only after the
         // GPU retires the frame that last used it (signalled-fence check).
         // Region reuse being fence-gated means the GPU is provably NOT
-        // reading the target — SubData can never hit a driver implicit-sync
+        // reading the target - SubData can never hit a driver implicit-sync
         // stall (the original 8-20ms bug), and the driver stages the copy
         // from our cached buffer and DMAs it asynchronously.
         long tA = System.nanoTime();
@@ -557,7 +557,7 @@ public final class OpenGLGfx implements Gfx {
         // ALWAYS re-point: a recycled mesh may arrive here with vbo != 0 but
         // its VAO still aimed at a freed persistent-store region (store →
         // spill → store → pool → spill). Skipping this made the mesh draw
-        // whatever chunk now owns that region — "wrong chunk" geometry and
+        // whatever chunk now owns that region - "wrong chunk" geometry and
         // giant screen-filling triangles when standing inside it.
         long tA = System.nanoTime();
         pointAttribs(m.vao, m.vbo, m.layout, 0);
@@ -665,7 +665,7 @@ public final class OpenGLGfx implements Gfx {
     }
 
     /** Element buffer for indexed chunk meshes. The EBO binding is VAO
-     *  state, so the bind happens with the mesh's VAO current — unbinding
+     *  state, so the bind happens with the mesh's VAO current; unbinding
      *  the EBO while a VAO is bound would clear the VAO's binding. */
     @Override
     public void uploadIndexData(GfxMesh mesh, java.nio.ByteBuffer indices, int indexCount) {
@@ -684,7 +684,7 @@ public final class OpenGLGfx implements Gfx {
         // Immutable storage, NO CPU mapping. Uploads go through
         // glBufferSubData, which the driver stages from cached memory and
         // DMAs asynchronously. GL_DYNAMIC_STORAGE_BIT is REQUIRED for
-        // SubData updates — with flags=0 the buffer is immutable AND
+        // SubData updates; with flags=0 the buffer is immutable AND
         // un-updatable, and every SubData raises GL_INVALID_OPERATION
         // (0x500) while the world renders as empty geometry.
         // Sizes tried largest-first with a GL error check after each: a
@@ -692,7 +692,7 @@ public final class OpenGLGfx implements Gfx {
         // every later SubData silently no-ops.
         // 256MB was chronically full during exploration (~289 chunks x
         // 0.5-1.3MB merged meshes, plus up to 2x power-of-2 region waste)
-        // — remeshes spilled to the legacy path, whose attrib re-point to
+        //; remeshes spilled to the legacy path, whose attrib re-point to
         // a DIFFERENT VBO costs 2-4ms on the Intel driver (the 2300->100
         // fps drops). 1GB fits the 8GB A750; falls back down the ladder
         // if the allocation fails.
@@ -708,10 +708,10 @@ public final class OpenGLGfx implements Gfx {
                 PERSIST_BYTES = size;
                 break;
             }
-            GL30.glDeleteBuffers(cand); // failed — try the next size down
+            GL30.glDeleteBuffers(cand); // failed; try the next size down
         }
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-        if (vbo == 0) return; // no size worked — legacy path everywhere
+        if (vbo == 0) return; // no size worked; legacy path everywhere
         net.openvoxel.engine.rendering.RenderStats.log("PERSIST-STORE created bytes=" + PERSIST_BYTES);
         persistVbo = vbo;
     }
@@ -732,7 +732,7 @@ public final class OpenGLGfx implements Gfx {
             long f = pendingFree.peek()[1];
             // Same-fence re-query throttle: fence status queries cost driver
             // time under GPU load, so don't hammer the same fence every drain
-            // tick — but NEVER skip permanently. The head of pendingFree can
+            // tick; but NEVER skip permanently. The head of pendingFree can
             // only change by promoting, and it can only promote by re-querying
             // its fence after it signals. A permanent skip deadlocks the
             // recycler: free lists never refill, the bump allocator eats the
@@ -744,20 +744,20 @@ public final class OpenGLGfx implements Gfx {
             if (!fenceSignaled(f)) { lastUnsignaledFrame = f; return; }
             lastUnsignaledFrame = -1;
             // Fences retire in order: fence(f) covers every entry stamped
-            // ≤ f — promote them all with no further queries.
+            // ≤ f; promote them all with no further queries.
             do {
                 long[] e = pendingFree.poll();
                 persistFree[(int) e[2] - PERSIST_MIN_CLASS].add(new long[]{e[0]});
             } while (!pendingFree.isEmpty() && pendingFree.peek()[1] <= f);
         }
     }
-    /** Fence frame found unsignaled on the last query — skip re-querying it
+    /** Fence frame found unsignaled on the last query; skip re-querying it
      *  until a different (newer) frame reaches the head of pendingFree. */
     private long lastUnsignaledFrame = -1;
     /** Last fence status query, for the promotePendings re-query throttle. */
     private long lastFenceQueryNanos;
 
-    /** Ready-region alloc — no GL calls on the fast path. Order: poll the
+    /** Ready-region alloc; no GL calls on the fast path. Order: poll the
      *  class's ready list, promote pendings on a miss, steal from a larger
      *  class, then bump. Blocks only when the store is completely full.
      *  Returns {offset, actualClass} or null. */
@@ -780,7 +780,7 @@ public final class OpenGLGfx implements Gfx {
         }
         // Store full: promote whatever retired (one fence query) and take
         // any large-enough region; still nothing → caller defers. NEVER
-        // block on a fence here — that was the 13-17ms alloc stall.
+        // block on a fence here; that was the 13-17ms alloc stall.
         promotePendings();
         for (int cc = c; cc <= PERSIST_MAX_CLASS; cc++) {
             long[] r = persistFree[cc - PERSIST_MIN_CLASS].poll();
@@ -816,7 +816,7 @@ public final class OpenGLGfx implements Gfx {
             GL30.glVertexAttribPointer(i, counts[i], glType, normalized, stride, off);
             // Enable must live HERE, not only at creation: static meshes skip
             // creation arming entirely (upload arms them), and a disabled
-            // attribute reads constant zero — degenerate triangles, blank world.
+            // attribute reads constant zero; degenerate triangles, blank world.
             GL30.glEnableVertexAttribArray(i);
             off += counts[i] * (long) compBytes;
         }
@@ -827,14 +827,14 @@ public final class OpenGLGfx implements Gfx {
     /** Has the GPU retired everything submitted up to `frame`? Non-blocking. */
     private boolean fenceSignaled(long frame) {
         // 512-frame ring: at uncapped fps the CPU can run far ahead of the
-        // GPU once uploads stop blocking — a 64-frame window (32ms at
+        // GPU once uploads stop blocking; a 64-frame window (32ms at
         // 2000fps) got exceeded during load churn and regions were recycled
         // while the GPU still read them (aliased geometry / blank chunks).
         if (frame < 0 || frameCounter - frame >= 512) return true;
         int slot = (int) (frame & 511L);
         // No fence for this frame yet: the entry was freed during the CURRENT
         // frame, and its fence is only created at endFrame. Returning true
-        // here recycled regions in the same drain tick they were freed —
+        // here recycled regions in the same drain tick they were freed ; 
         // SubData then overwrote bytes the GPU was still drawing (giant
         // corrupted triangles across the screen).
         if (fenceFrames[slot] != frame || fences[slot] == 0L) return false;
@@ -882,7 +882,7 @@ public final class OpenGLGfx implements Gfx {
     /**
      * Pre-stocks a mesh-pool bucket so first-time meshes during world load
      * recycle pooled VAOs instead of paying glGenVertexArrays mid-frame
-     * (~0.4ms each on Intel GL — thousands of hitches during initial load).
+     * (~0.4ms each on Intel GL; thousands of hitches during initial load).
      * Call once at renderer init (loading screen), where the cost is
      * invisible.
      */
@@ -906,7 +906,7 @@ public final class OpenGLGfx implements Gfx {
         if (stVao == m.vao) stVao = 0; // GL unbinds a deleted VAO implicitly
         if (!m.dynamic && !m.legacy && m.regionClass >= 0) {
             // Persistent region: return to the free list (no GL call, no
-            // storage free — the bytes stay committed to the shared buffer).
+            // storage free; the bytes stay committed to the shared buffer).
             freeRegion(m.regionOffset, m.regionClass);
             m.regionClass = -1;
             m.regionOffset = -1;
@@ -917,7 +917,7 @@ public final class OpenGLGfx implements Gfx {
                 meshPool.computeIfAbsent(key, k -> new java.util.ArrayDeque<>());
         if (pool.size() < MESH_POOL_MAX_PER_KEY) {
             // Keep the VAO+VBO objects, free private vertex storage (if any)
-            // — the next uploadMeshData refills it. count=0 means a recycled
+            //; the next uploadMeshData refills it. count=0 means a recycled
             // mesh that somehow gets drawn before upload is a no-op.
             m.count = 0;
             m.indexCount = 0; // EBO object kept; next uploadIndexData refills
@@ -938,7 +938,7 @@ public final class OpenGLGfx implements Gfx {
     private static final class OpenGLMesh implements GfxMesh {
         final int vao;
         int vbo; // created lazily for legacy (non-persistent) static meshes
-        long vboBytes; // driver-side capacity of vbo — SubData while it fits
+        long vboBytes; // driver-side capacity of vbo - SubData while it fits
         final int usage;
         final boolean dynamic;
         int count;

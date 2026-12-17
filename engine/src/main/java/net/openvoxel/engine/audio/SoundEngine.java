@@ -30,32 +30,6 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.function.DoubleSupplier;
 
-/**
- * OpenAL-based positional sound engine, driven entirely by
- * {@link SoundDefinition} JSON (the pattern ParticleEngine uses).
- *
- * <ul>
- *  <li>FLAC files under {@code resources/sounds/flac/} are decoded once
- *      (Java Sound SPI) into mono 16-bit OpenAL buffers, cached per file.</li>
- *  <li>A pool of {@value #MAX_SOURCES} voices; plays steal the oldest
- *      finished voice, then the oldest active non-loop.</li>
- *  <li>Categories (block / entity / ui / music / ambient) each have a gain;
- *      the master gain comes from Settings.volume (the settings slider).</li>
- *  <li>Thread-safe: play() from any thread (net thread block updates, UI
- *      thread clicks) queue requests; update() on the render thread drains
- *      them — same contract as ParticleEngine.</li>
- *  <li>No audio device → disabled mode: every call is a no-op, the game
- *      runs silent but never crashes.</li>
- * </ul>
- *
- * NBT attachment (mirrors ParticleEngine.ambientFromNbt): anything with an
- * NbtCompound can carry a {@code "sounds"} tag —
- * {@code "sounds": "portal_hum"} or
- * {@code "sounds": {"id": "portal_hum", "rate": 0.5, "volume": 0.8}}.
- * Rate &gt; 0 re-plays the def rate×/sec; rate 0 (or a loop def) attaches a
- * looping voice keyed by the caller's stable key, auto-stopped once the
- * source stops ticking it (see ambientFromNbt).
- */
 public final class SoundEngine {
     private static final int MAX_SOURCES = 32;
 
@@ -64,15 +38,11 @@ public final class SoundEngine {
     private static boolean enabled;
     private static boolean initialized;
     private static int[] sources;
-    /** Pool sources not currently owned by an Active. */
     private static final Deque<Integer> FREE = new ArrayDeque<>();
 
-    /** file name (no .flac) -> OpenAL buffer id. */
     private static final Map<String, Integer> BUFFERS = new HashMap<>();
-    /** files that failed to decode — don't retry every play. */
     private static final Map<String, String> BAD = new HashMap<>();
 
-    // ---- category gains (master comes from Settings.volume) ----
     private static final String[] CATEGORIES = {"block", "entity", "ui", "music", "ambient"};
     private static final Map<String, Float> CATEGORY_GAIN = new HashMap<>();
     static {
@@ -83,9 +53,9 @@ public final class SoundEngine {
         final SoundDefinition def;
         final double x, y, z;
         final boolean global;
-        final DoubleSupplier follow;   // null = static position
+        final DoubleSupplier follow;
         final float volumeMul;
-        final String ambientKey;       // non-null = looping NBT ambient voice
+        final String ambientKey;
         PlayReq(SoundDefinition def, double x, double y, double z, boolean global,
                 DoubleSupplier follow, float volumeMul, String ambientKey) {
             this.def = def; this.x = x; this.y = y; this.z = z;
@@ -98,24 +68,18 @@ public final class SoundEngine {
     private static final class Active {
         int source;
         SoundDefinition def;
-        float baseGain;          // def.volume * jitter * volumeMul
-        DoubleSupplier follow;  // null = static
-        String ambientKey;      // for NBT loop voices
-        long lastSeenNanos;     // for ambient loop auto-cleanup
+        float baseGain;
+        DoubleSupplier follow;
+        String ambientKey;
+        long lastSeenNanos;
     }
     private static final List<Active> ACTIVE = new ArrayList<>();
-    /** ambient key -> Active, for loop voices attached via NBT. */
     private static final Map<String, Active> AMBIENT_LOOPS = new HashMap<>();
 
     private static final java.util.Random RAND = new java.util.Random();
 
     private SoundEngine() {}
 
-    // ------------------------------------------------------------------
-    // Lifecycle
-    // ------------------------------------------------------------------
-
-    /** Idempotent; safe to call from anywhere (first use initializes). */
     private static void init() {
         if (initialized) return;
         initialized = true;
@@ -125,7 +89,6 @@ public final class SoundEngine {
             context = ALC10.alcCreateContext(device, (IntBuffer) null);
             ALC10.alcMakeContextCurrent(context);
             AL.createCapabilities(ALC.createCapabilities(device));
-            // No Doppler (block-world feel), inverse-clamped distance model.
             AL10.alDopplerVelocity(0f);
             AL10.alDopplerFactor(0f);
             AL10.alDistanceModel(AL10.AL_INVERSE_DISTANCE_CLAMPED);
@@ -143,7 +106,7 @@ public final class SoundEngine {
             System.out.println("[audio] OpenAL ready (" + sources.length + " voices)");
         } catch (Throwable t) {
             enabled = false;
-            System.out.println("[audio] disabled — no audio device: " + t);
+            System.out.println("[audio] disabled; no audio device: " + t);
         }
     }
 
@@ -163,22 +126,15 @@ public final class SoundEngine {
         device = 0L;
     }
 
-    /** True if audio is live (debug overlay). */
     public static boolean available() {
         init();
         return enabled;
     }
 
-    /** Per-category mixer (settings screen). 1 = full. */
     public static void setCategoryVolume(String category, float gain) {
         CATEGORY_GAIN.put(category, Math.max(0f, gain));
     }
 
-    // ------------------------------------------------------------------
-    // Playing (any thread)
-    // ------------------------------------------------------------------
-
-    /** Positional one-shot at a world position. */
     public static void play(String id, double x, double y, double z) {
         play(id, x, y, z, 1f);
     }
@@ -189,7 +145,6 @@ public final class SoundEngine {
         PENDING.add(new PlayReq(def, x, y, z, false, null, volumeMul, null));
     }
 
-    /** Non-positional (UI clicks, music): relative to the listener. */
     public static void playGlobal(String id) {
         playGlobal(id, 1f);
     }
@@ -200,12 +155,6 @@ public final class SoundEngine {
         PENDING.add(new PlayReq(def, 0, 0, 0, true, null, volumeMul, null));
     }
 
-    /**
-     * Sound that follows a moving thing (entity hums, held item loops).
-     * The supplier is read every frame until the sound ends or is stopped.
-     *
-     * @return a handle for {@link #stopAttached}, or -1 if unavailable.
-     */
     public static long playAttached(String id, DoubleSupplier position) {
         return playAttached(id, position, 1f);
     }
@@ -233,16 +182,6 @@ public final class SoundEngine {
     private static final java.util.concurrent.atomic.AtomicLong NEXT_HANDLE =
             new java.util.concurrent.atomic.AtomicLong(1);
 
-    /**
-     * NBT-attached sounds — the mirror of ParticleEngine.ambientFromNbt.
-     * Call every frame while the source (item drop, block entity, entity)
-     * exists. The {@code "sounds"} tag is either a def id string or a
-     * compound: {@code {id, rate, volume}}. rate &gt; 0: re-plays rate×/sec.
-     * rate 0 or a loop def: one looping voice per key, auto-stopped ~1s
-     * after the last tick that mentions it.
-     *
-     * @param key stable identity of the source (entity id, drop id...)
-     */
     public static void ambientFromNbt(NbtCompound data, String key,
                                       double x, double y, double z, float dt) {
         if (data == null || !data.has("sounds")) return;
@@ -260,11 +199,9 @@ public final class SoundEngine {
         if (def == null) return;
 
         if (rate > 0 && !def.loop) {
-            // Rate-based re-play: probabilistic per-frame like particles.
             if (RAND.nextFloat() < rate * dt) play(id, x, y, z, volume);
             return;
         }
-        // Looping voice keyed by this source: attach once, keep alive.
         String k = "nbt:" + key;
         Active a = AMBIENT_LOOPS.get(k);
         if (a != null) {
@@ -275,15 +212,6 @@ public final class SoundEngine {
         PENDING.add(req);
     }
 
-    // ------------------------------------------------------------------
-    // Per-frame update (render thread)
-    // ------------------------------------------------------------------
-
-    /**
-     * Drains queued plays, updates the listener from the camera, moves
-     * following voices, reaps finished ones, and stops ambient loops whose
-     * sources vanished. Call once per frame from the render loop.
-     */
     public static void update(Camera camera, float dt) {
         init();
         if (!enabled) {
@@ -295,8 +223,6 @@ public final class SoundEngine {
         while ((req = PENDING.poll()) != null) startPlay(req);
 
         if (camera != null) {
-            // Listener: position + orientation from the view matrix basis.
-            // (lookAt rows: 0=right, 1=up, 2=-forward — convention-proof.)
             Matrix4f v = camera.getViewMatrix();
             float fx = -v.m02(), fy = -v.m12(), fz = -v.m22();
             float ux = v.m01(), uy = v.m11(), uz = v.m21();
@@ -312,7 +238,6 @@ public final class SoundEngine {
             Active a = it.next();
             int state = AL10.alGetSourcei(a.source, AL10.AL_SOURCE_STATE);
             boolean done = state == AL10.AL_STOPPED;
-            // Ambient loop whose source stopped ticking it -> reap.
             if (!done && a.ambientKey != null && a.ambientKey.startsWith("nbt:")
                     && now - a.lastSeenNanos > 1_000_000_000L) {
                 AL10.alSourceStop(a.source);
@@ -340,7 +265,6 @@ public final class SoundEngine {
             ByteBuffer.allocateDirect(6 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
     private static float masterGain() {
-        // Perceptual curve: slider 50 should sound like half loudness.
         float v = Settings.get().volume / 100f;
         return v * v;
     }
@@ -389,7 +313,6 @@ public final class SoundEngine {
             AMBIENT_LOOPS.put(req.ambientKey, a);
     }
 
-    /** A free pool voice, else steal the oldest active non-loop, else -1. */
     private static int acquireSource() {
         Integer free = FREE.poll();
         if (free != null) return free;
@@ -403,11 +326,6 @@ public final class SoundEngine {
         return -1;
     }
 
-    // ------------------------------------------------------------------
-    // FLAC decoding (Java Sound SPI -> mono 16-bit OpenAL buffer)
-    // ------------------------------------------------------------------
-
-    /** OpenAL buffer id, or -1 (decode failure logged once per file). */
     private static int getBuffer(String file) {
         init();
         if (!enabled) return -1;
@@ -432,8 +350,6 @@ public final class SoundEngine {
         if (raw == null) throw new Exception("resource not found");
         AudioInputStream flac = AudioSystem.getAudioInputStream(new BufferedInputStream(raw));
         AudioFormat src = flac.getFormat();
-        // Decode to PCM at native channels/rate, then downmix to mono in Java
-        // (OpenAL only spatializes mono buffers).
         AudioFormat target = new AudioFormat(AudioFormat.Encoding.PCM_SIGNED,
                 src.getSampleRate(), 16, src.getChannels(), 2 * src.getChannels(),
                 src.getSampleRate(), false);

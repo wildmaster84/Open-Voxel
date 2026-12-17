@@ -1,0 +1,4 @@
+{
+  "parent": "models/blocks/cube.json",
+  "textures": { "all": "textures/blocks/emerald_ore.png" }
+}

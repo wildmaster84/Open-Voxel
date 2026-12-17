@@ -15,38 +15,7 @@ import org.lwjgl.glfw.GLFW;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Phase 6: binds the {@code slotId} design-time metadata on {@link ItemSlot}s
- * to the live inventories (local player + the open container window).
- *
- * Address grammar (a plain string set in the builder / exported code):
- *   "player:N"     storage slot N of the local player (wire slot N while no
- *                  window is open; containerSize+N inside a container window)
- *   "container:N"  slot N of the open container window (wire slot N; unbound
- *                  -- inert -- while no window is open)
- *   "main_hand" / "off_hand"  the player's hand stacks (reserved wire ids)
- * Slots with no slotId stay fully manual (the binder never touches them).
- *
- * A bound screen only needs two things: attach() in the constructor and
- * detach() from onClose(); everything else (content refresh, click routing,
- * cursor-stack rendering, container open/close) is driven from here:
- *  - ClientMain.install(this binder) on join, uninstall() on disconnect;
- *  - frame() from the engine frame hook every frame: re-pulls stacks into
- *    bound slots (cheap; also re-discovers widgets after a screen rebuild)
- *    and draws the cursor stack under the mouse.
- * No client-side prediction: clicks only send SLOT_CLICK; the server's
- * INVENTORY_SYNC echo is what changes the visuals (ClientInventory).
- */
 public final class InventoryBinder {
-
-    // ------------------------------------------------------------------
-    // Pure mapping (unit-testable, no GL / engine state)
-    // ------------------------------------------------------------------
-
-    /** slotId -> wire slot index for the CURRENT window state, or -1 when
-     *  the address cannot be served right now (bad grammar, no window open,
-     *  container index past the mirrored window). Hand ids pass through as
-     *  the reserved wire constants. */
     public static int wireSlot(String slotId, int openWindowId, int containerSize) {
         if (slotId == null) return -1;
         String s = slotId.trim();
@@ -139,7 +108,7 @@ public final class InventoryBinder {
     }
 
     /** Clicked the world beyond the window with a stack on the cursor:
-     *  throw it (MC convention — left = whole stack, right = one item).
+     *  throw it (MC convention; left = whole stack, right = one item).
      *  The server confirms with the cursor riding the click delta. */
     private static void onOutsideClick(int button) {
         ClientInventory inv = inv();

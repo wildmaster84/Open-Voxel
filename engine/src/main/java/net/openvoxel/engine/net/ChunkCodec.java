@@ -2,24 +2,6 @@ package net.openvoxel.engine.net;
 
 import net.openvoxel.engine.world.Chunk;
 
-/**
- * Chunk state serialization for the CHUNK packet (64-bit states, protocol v4).
- *
- * Iteration order is (x*16+z)*HEIGHT+y — x outer, y inner — matching both
- * the server's old raw writer and RemoteWorld.applyChunkData.
- *
- * Two formats, chosen per chunk by whichever is smaller:
- *
- *   RAW (0):     u8 0, then N u64 state longs (big-endian)
- *   PALETTE (1): u8 1, u16 paletteSize, paletteSize x u64 state,
- *                u8 bitsPerEntry, u32 packedByteLen, packed longs
- *                (big-endian longs, indices LSB-first, entries never
- *                straddle a long boundary)
- *
- * Natural terrain has ~5-15 unique states per chunk, so palette indices
- * pack at 3-4 bits/block vs the old 64 — a ~8x smaller deflate input.
- * The whole payload is zlib-deflated by the caller as before.
- */
 public final class ChunkCodec {
     public static final int N = Chunk.SIZE * Chunk.SIZE * Chunk.HEIGHT;
 
@@ -28,20 +10,6 @@ public final class ChunkCodec {
 
     private ChunkCodec() {}
 
-    /** Pools for the N-long (1 MB) states scratch arrays. Every chunk on the
-     *  wire costs one here on BOTH sides (encode scratch, decode output —
-     *  JFR: ~1.5 GB/min combined during exploration), and the arrays are
-     *  transient: encode discards after writing bytes, the client's
-     *  applyChunkData copies cell-by-cell and drops it. Fixed length N, so
-     *  exact-size pooling always matches.
-     *
-     *  SEPARATE pools per side: a single shared pool starved the encoder —
-     *  its released scratch was instantly snatched by the net thread's
-     *  decode, which then parked the array in the pendingWorldEdits backlog
-     *  (the render thread is busy meshing during join storms), so every
-     *  encode found the pool empty and allocated 1 MB per chunk. Encode is
-     *  effectively single-threaded per connection, so a tiny pool suffices;
-     *  the decode pool must cover the in-flight apply backlog. */
     private static final java.util.concurrent.ConcurrentLinkedQueue<long[]> ENC_POOL =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
     private static final java.util.concurrent.ConcurrentLinkedQueue<long[]> DEC_POOL =
@@ -59,22 +27,15 @@ public final class ChunkCodec {
             ENC_POOL.offer(a);
     }
 
-    /** Returns a decoded states array to the pool. Must not be referenced
-     *  afterwards. Called by RemoteWorld.applyChunkData (render thread). */
     public static void releaseStates(long[] a) {
         if (a != null && a.length == N && DEC_POOL.size() < DEC_POOL_MAX)
             DEC_POOL.offer(a);
     }
 
-    /** Serialize a chunk's states (uncompressed payload — caller deflates). */
     public static byte[] encode(Chunk chunk) {
         long[] states = takeStates();
-        long[] palette = new long[64];   // grows if needed
+        long[] palette = new long[64];
         int paletteSize = 0;
-        // state -> palette index. Linear scan while the palette is small
-        // (natural terrain: ~5-15 states — allocation-free and fastest);
-        // promote to a HashMap past 32 entries so pathological chunks
-        // (thousands of states) can't hang the encoder.
         java.util.HashMap<Long, Integer> index = null;
         int p = 0;
         for (int x = 0; x < Chunk.SIZE; x++)
@@ -137,8 +98,6 @@ public final class ChunkCodec {
                 out[o++] = (byte) (packedLen >>> 8);
                 out[o++] = (byte) packedLen;
 
-                // Second pass: resolve indices and pack. (Storing N indices
-                // from pass one would cost 512KB; a re-resolve is cheaper.)
                 int mask = (1 << bpe) - 1;
                 long cur = 0;
                 int slot = 0;
@@ -167,7 +126,6 @@ public final class ChunkCodec {
             }
         }
 
-        // Raw fallback (pathological palettes would be bigger than raw).
         byte[] out = new byte[rawSize];
         out[0] = FMT_RAW;
         int o = 1;
@@ -186,7 +144,6 @@ public final class ChunkCodec {
         return out;
     }
 
-    /** Decode an uncompressed payload back into N state longs. */
     public static long[] decode(byte[] payload) {
         if (payload == null || payload.length < 1)
             throw new IllegalArgumentException("empty chunk payload");

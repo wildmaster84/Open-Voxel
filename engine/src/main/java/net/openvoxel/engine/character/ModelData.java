@@ -3,19 +3,11 @@ package net.openvoxel.engine.character;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * A baked player/custom model: interleaved vertices (x,y,z,u,v,shade) plus a list
- * of named parts with pivots and draw ranges. Produced by PlayerModel
- * (default debug model) or CustomModel (.bbmodel import). The renderer
- * animates parts by normalized name (head/torso/arm_l/arm_r/leg_l/leg_r);
- * everything else renders static.
- */
 public final class ModelData {
     public static final class Part {
-        public final String name; // normalized: lowercase, spaces -> _
-        /** BlockBench group uuid (custom models) — binds animation tracks. Null for the default model. */
+        public final String name;
         public final String uuid;
-        public final float px, py, pz; // pivot, block units, relative to feet
+        public final float px, py, pz;
         public final int startVertex, vertexCount;
 
         Part(String name, String uuid, float px, float py, float pz, int startVertex, int vertexCount) {
@@ -31,7 +23,6 @@ public final class ModelData {
     public final List<Part> parts;
     public final int texWidth, texHeight;
 
-    /** Interleaved vertex stride in floats. */
     public static final int STRIDE = 6;
 
     ModelData(float[] vertices, List<Part> parts, int texWidth, int texHeight) {
@@ -41,7 +32,6 @@ public final class ModelData {
         this.texHeight = texHeight;
     }
 
-    /** Normalizes a group name for animation binding. */
     public static String normalizeName(String raw) {
         if (raw == null) return "";
         String n = raw.trim().toLowerCase().replace(' ', '_');

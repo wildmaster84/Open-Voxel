@@ -114,7 +114,7 @@ import org.lwjgl.vulkan.VkDebugUtilsMessengerCallbackDataEXT;
  *    therefore CW (facing is determined in framebuffer space).
  *  - VulkanShaders appends gl_Position.z = (z+w)*0.5 after every
  *    gl_Position assignment, remapping GL's [-w,w] clip z to
- *    Vulkan's [0,w] — including the z=w far-plane overlay trick.
+ *    Vulkan's [0,w]; including the z=w far-plane overlay trick.
  *
  * Frames: FRAMES in flight (see the constant below), each with its own
  * command buffer, fence, semaphores, UBO slice cursor and mesh/UBO
@@ -301,7 +301,7 @@ public final class VulkanGfx implements Gfx {
     private final long[] arenaCursor = new long[FRAMES];
     // Batched static-mesh upload staging. The old path did a full GPU
     // round-trip setup PER UPLOAD (staging alloc + fence create + one-off
-    // command buffer + vkQueueSubmit) — 5-15 chunk batches per chunk meant
+    // command buffer + vkQueueSubmit) - 5-15 chunk batches per chunk meant
     // thousands of submits at join, ~0.5-1ms each, which starved the mesh
     // drain (slow join, ghost-block lag on edits). Now all of a frame's
     // static uploads share ONE staging buffer + ONE submit + ONE fence,
@@ -328,7 +328,7 @@ public final class VulkanGfx implements Gfx {
     private long[] opSize = new long[64];
     private int opCount = 0;
     /** Recycled static-mesh device buffers, keyed by pow2 capacity bucket.
-     *  Every remesh frees same-sized buffers a frame later — reusing them
+     *  Every remesh frees same-sized buffers a frame later; reusing them
      *  skips vkAllocateMemory/vkFreeMemory (~0.5-2ms EACH on Intel), which
      *  was the dominant per-batch cost after submit batching. Entry:
      *  {buffer, memory, capacity}. Vertex and index caches are separate. */
@@ -637,7 +637,7 @@ public final class VulkanGfx implements Gfx {
             passFull = pPass.get(0);
             // passDepth: continue rendering into the color attachment
             // (LOAD; image is in PRESENT_SRC from the previous pass end),
-            // clear depth only — PlayerPreview's clear(false, true).
+            // clear depth only - PlayerPreview's clear(false, true).
             atts.get(0).loadOp(VK_ATTACHMENT_LOAD_OP_LOAD)
                     .initialLayout(KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
             check(vkCreateRenderPass(device, rpci, null, pPass), "vkCreateRenderPass (depth)");
@@ -898,7 +898,7 @@ public final class VulkanGfx implements Gfx {
             }
             if (mailbox) return KHRSurface.VK_PRESENT_MODE_MAILBOX_KHR;
             if (immediate) return KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR;
-            System.out.println("[gfx][vulkan] no unsynced present mode — staying on FIFO");
+            System.out.println("[gfx][vulkan] no unsynced present mode; staying on FIFO");
             return KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
         }
     }
@@ -914,7 +914,7 @@ public final class VulkanGfx implements Gfx {
 
     /** (Re)creates the swapchain and framebuffers. Callers must ensure the
      *  device is idle. Returns false when the surface is unavailable
-     *  (minimized) — retry next frame. */
+     *  (minimized); retry next frame. */
     private boolean recreateSwapchain() {
         vkDeviceWaitIdle(device);
         if (swapchain != 0) destroySwapchainObjects();
@@ -1015,7 +1015,7 @@ public final class VulkanGfx implements Gfx {
         pFence1.put(0, fences[slot]);
         check(vkWaitForFences(device, pFence1, true, -1L), "wait fence");
         // The slot's batched-upload flush was submitted BEFORE the frame
-        // cmd, but the frame fence only tracks the frame submit — wait the
+        // cmd, but the frame fence only tracks the frame submit; wait the
         // flush's own fence too before reusing its staging buffer.
         if (flushFence[slot] != 0) {
             pFence1.put(0, flushFence[slot]);
@@ -1144,7 +1144,7 @@ public final class VulkanGfx implements Gfx {
     /** Applies tracked viewport/scissor as dynamic state. GL viewport
      *  coords are bottom-left origin; Vulkan's are top-down, so the
      *  viewport uses a NEGATIVE height (Vulkan 1.1 / maintenance1) with
-     *  y measured from the bottom — reproducing GL's exact NDC mapping.
+     *  y measured from the bottom; reproducing GL's exact NDC mapping.
      *  Facing is determined in framebuffer space, hence CW front faces. */
     private void applyViewportScissor() {
         VkCommandBuffer cmd = cmds[frameSlot];
@@ -1443,7 +1443,7 @@ public final class VulkanGfx implements Gfx {
         VulkanShaders.Uniform u = p.uniforms.get(name);
         if (u == null) return;
         ByteBuffer bb = p.cacheView.position(u.offset);
-        // GL reads from the buffer's position without consuming it — callers
+        // GL reads from the buffer's position without consuming it; callers
         // reuse matrix buffers across uniforms (JOML absolute writes), so a
         // relative get() here would poison the next call's position.
         int base = m.position();
@@ -1469,7 +1469,7 @@ public final class VulkanGfx implements Gfx {
                 smem, smap, saddr);
         {
             // THE FIX: do not consume the caller's buffer. Callers free with
-            // memAddress(buffer) / stbi_image_free, which include position —
+            // memAddress(buffer) / stbi_image_free, which include position ; 
             // advancing the caller's position turns their free into a wild
             // free of a mid-buffer pointer (NT heap corruption, fast-fail).
             smap[0].put(rgbaPixels.duplicate());
@@ -1542,7 +1542,7 @@ public final class VulkanGfx implements Gfx {
     // ---- 2D texture arrays (block batching). Same handle space and VkTexture
     // bookkeeping as 2D textures: the image just has arrayLayers > 1 and the
     // view is VK_IMAGE_VIEW_TYPE_2D_ARRAY, so the existing sampler descriptor
-    // set plumbing binds arrays with zero changes — the shader's
+    // set plumbing binds arrays with zero changes; the shader's
     // sampler2DArray picks the layer per-vertex. All array binds arrive on
     // unit 0, exactly like 2D binds. ----
 
@@ -1585,7 +1585,7 @@ public final class VulkanGfx implements Gfx {
                 smem, smap, saddr);
         {
             // Do not consume the caller's buffer position (see
-            // createTextureRGBANow — callers free with memAddress(buffer),
+            // createTextureRGBANow; callers free with memAddress(buffer),
             // which includes position).
             smap[0].put(rgbaPixels.duplicate());
         }
@@ -1707,14 +1707,14 @@ public final class VulkanGfx implements Gfx {
             // weather). GL treats a 0-byte glBufferData as a no-op, but a
             // 0-size VkBuffer reports no valid memory types and allocation
             // fails ("no memory type with properties 6"). Mark the mesh
-            // empty — draws already skip count <= 0.
+            // empty; draws already skip count <= 0.
             for (int s = 0; s < FRAMES; s++) m.byteCounts[s] = 0;
             return;
         }
         if (m.dynamic) {
             // Bump-allocate into this slot's arena. Unlike GL (where a draw
             // executes against the data uploaded just before it), Vulkan
-            // draws run at queue time — every recorded draw would read the
+            // draws run at queue time; every recorded draw would read the
             // frame's FINAL upload if dynamic meshes reused one buffer at
             // offset 0. Each upload therefore gets its own region and the
             // draw binds it by offset.
@@ -1733,7 +1733,7 @@ public final class VulkanGfx implements Gfx {
         }
         // Static meshes: ONE device-local buffer shared by both frame slots,
         // filled through a staging copy. Host-visible memory on a dGPU can be
-        // a small PCIe window — the GPU would re-fetch vertex data over PCIe
+        // a small PCIe window; the GPU would re-fetch vertex data over PCIe
         // on EVERY draw, which was the Vulkan perf gap vs GL (whose driver
         // puts VBOs in VRAM). A fresh allocation per upload (old buffer dies
         // via queueDelete) keeps this safe against in-flight frames without
@@ -1755,7 +1755,7 @@ public final class VulkanGfx implements Gfx {
         }
     }
 
-    /** Packed-layout upload (ByteBuffer vertex data). Static meshes only —
+    /** Packed-layout upload (ByteBuffer vertex data). Static meshes only ; 
      *  the packed format exists for chunk meshes, which are write-once. */
     @Override
     public void uploadMeshData(GfxMesh meshHandle, ByteBuffer data, int byteCount) {
@@ -1806,7 +1806,7 @@ public final class VulkanGfx implements Gfx {
     }
 
     /** Copies `data` (bytes long) into this slot's upload staging buffer and
-     *  records a pending device-buffer copy — nothing is submitted here.
+     *  records a pending device-buffer copy; nothing is submitted here.
      *  All of the frame's uploads flush as ONE command buffer + ONE submit
      *  + ONE fence (see flushUploads), lazily before the first draw that
      *  could read them. Never consumes the caller's buffer position. */
@@ -1825,7 +1825,7 @@ public final class VulkanGfx implements Gfx {
         long cursor = upStageCursor[slot];
         if (upStageBuf[slot] == 0 || cursor + bytes > upStageSize[slot]) {
             // Pending ops reference the current staging at their recorded
-            // offsets — flush them against it BEFORE replacing it.
+            // offsets; flush them against it BEFORE replacing it.
             flushUploads();
             cursor = upStageCursor[slot];
             growUploadStaging(slot, upStageCursor[slot] + bytes);
@@ -1850,10 +1850,10 @@ public final class VulkanGfx implements Gfx {
      *  fence. Called lazily at the first draw of the frame (draws are the
      *  only readers of uploaded data) and at endFrame as a safety net.
      *  Queue submission order puts this ahead of the frame's command
-     *  buffer, so every draw recorded after the flush sees the data —
+     *  buffer, so every draw recorded after the flush sees the data ; 
      *  the same guarantee the old per-upload submits had, at a fraction
      *  of the driver overhead (the old path did one vkQueueSubmit +
-     *  fence + staging allocation PER CHUNK BATCH — thousands at join,
+     *  fence + staging allocation PER CHUNK BATCH; thousands at join,
      *  which starved the mesh drain into ghost-block lag). */
     private void flushUploads() {
         if (opCount == 0) return;
@@ -1895,11 +1895,11 @@ public final class VulkanGfx implements Gfx {
                     org.lwjgl.vulkan.VkBufferCopy.calloc(1, stack);
             for (int i = 0; i < opCount; i++) {
                 // Each op targets a different device buffer, so it needs
-                // its own copy command — all inside this ONE cmd buffer.
+                // its own copy command; all inside this ONE cmd buffer.
                 regions.get(0).srcOffset(opSrc[i]).dstOffset(0).size(opSize[i]);
                 vkCmdCopyBuffer(cmd, upStageBuf[slot], opDst[i], regions);
             }
-            // One pipeline barrier covering every destination — a draw must
+            // One pipeline barrier covering every destination; a draw must
             // never read a half-copied vertex or index buffer.
             VkBufferMemoryBarrier.Buffer barriers = VkBufferMemoryBarrier.calloc(opCount, stack);
             for (int i = 0; i < opCount; i++) {
@@ -1926,7 +1926,7 @@ public final class VulkanGfx implements Gfx {
     }
 
     /** Grows this slot's upload staging buffer. Only safe mid-frame after
-     *  flushUploads() — pending ops no longer reference the staging. The
+     *  flushUploads(); pending ops no longer reference the staging. The
      *  old staging dies via queueDelete (fence-gated like every other
      *  per-slot resource). */
     private void growUploadStaging(int slot, long need) {
@@ -1951,7 +1951,7 @@ public final class VulkanGfx implements Gfx {
     }
 
     /** Grows a slot's dynamic-mesh arena. The old buffer stays alive via
-     *  queueDelete — draws already recorded this frame may reference it. */
+     *  queueDelete; draws already recorded this frame may reference it. */
     private void growArena(int slot, long need) {
         long newSize = Math.max(Math.max(arenaSize[slot] * 2, 1L << 20), (need + 65535) & ~65535L);
         long[] mem = new long[1];
@@ -1980,7 +1980,7 @@ public final class VulkanGfx implements Gfx {
         pendingCopies.remove(m);
         queueDelete(() -> {
             for (int s = 0; s < FRAMES; s++) {
-                // Static meshes share one buffer across slots — recycle it once.
+                // Static meshes share one buffer across slots; recycle it once.
                 if (m.buffers[s] != 0 && (s == 0 || m.buffers[s] != m.buffers[0])) {
                     releaseStaticBuffer(m.buffers[s], m.memory[s], m.capacityBytes[s], false);
                 }
@@ -2009,7 +2009,7 @@ public final class VulkanGfx implements Gfx {
         if (p == null || meshHandle == null) return;
         // Lazy upload flush: draws are the only readers of staged upload
         // data, so the first draw of the frame submits all pending copies
-        // (one submit total — see flushUploads).
+        // (one submit total; see flushUploads).
         if (opCount > 0) flushUploads();
         VkMesh m = (VkMesh) meshHandle;
         int slot = frameSlot;

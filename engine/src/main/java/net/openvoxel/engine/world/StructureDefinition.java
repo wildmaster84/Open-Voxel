@@ -3,52 +3,17 @@ package net.openvoxel.engine.world;
 import net.openvoxel.engine.util.Json;
 import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.engine.world.block.BlockType;
-
 import java.util.List;
 import java.util.Map;
 
-/**
- * A JSON-defined structure: a list of blocks relative to an anchor
- * (the ground point, placed at the first air cell above the surface),
- * plus worldgen spawn rules. Loaded from structures/*.json by
- * {@link StructureRegistry}.
- *
- * <pre>
- * {
- *   "name": "oak_tree_4",           // unique id
- *   "group": "oak_tree",            // optional; members of a group share ONE
- *                                   // spawn roll and a random member is picked
- *   "rotate": true,                 // optional; random 90° steps around anchor
- *   "onlyReplaceAir": true,         // optional (default true); false = overwrite terrain
- *   "worldgen": {
- *     "chance": 0.012,              // per-column spawn probability
- *     "forestChance": 0.055,        // optional: chance inside forest noise (> 0.15)
- *     "ground": ["grass"],          // surface blocks it can root on
- *     "minY": 96, "maxY": 180,      // optional anchor-Y bounds
- *     "minTemp": -0.25, "maxTemp": 1.0   // optional climate bounds
- *   },
- *   "blocks": [
- *     {"pos": [0, 0, 0], "block": "oak_log", "replace": "always"},
- *     {"pos": [1, 3, 0], "block": "oak_leaves"},
- *     {"pos": [0, 0, 1], "block": "stair",
- *      "properties": {"facing": "north", "half": "bottom"}}
- *   ]
- * }
- * </pre>
- *
- * Supported properties: facing (north/south/east/west), half (top/bottom),
- * slab (bottom/top/double/vertical_north/...), axis (x/y/z),
- * open/upper (bool), hinge (left/right), level (0-7), falling (bool).
- * Blocks written in JSON order — put replace:"always" blocks (trunks,
- * foundations) first so later air-only blocks yield to them.
- */
+
 public final class StructureDefinition {
 
     public static final class Block {
         public final int dx, dy, dz;
         public final long state;
         public final boolean replaceAlways;
-        public final boolean hasFacing; // author declared facing -> rotates
+        public final boolean hasFacing;
 
         Block(int dx, int dy, int dz, long state, boolean replaceAlways, boolean hasFacing) {
             this.dx = dx; this.dy = dy; this.dz = dz;
@@ -63,16 +28,15 @@ public final class StructureDefinition {
     public final boolean rotate;
     public final boolean onlyReplaceAir;
 
-    // worldgen rules
     public final double chance;
-    public final double forestChance; // -1 = absent
-    public final java.util.Set<Integer> ground; // block type ids; empty = no check
+    public final double forestChance;
+    public final java.util.Set<Integer> ground;
     public final int minY, maxY;
     public final double minTemp, maxTemp;
     public final double minHumidity, maxHumidity;
 
     public final Block[] blocks;
-    public final int radius; // max |dx|,|dz| — bounds cross-chunk search
+    public final int radius;
 
     public static StructureDefinition load(String fileName, String jsonText) {
         Map<String, Object> root;
@@ -152,12 +116,8 @@ public final class StructureDefinition {
         this.blocks = blocks; this.radius = radius;
     }
 
-    // ---- rotation (90° steps, clockwise viewed from above) ----
-
-    /** Rotates an offset one step CW: (x,z) -> (-z, x). */
     static int[] rotOffset(int x, int z) { return new int[]{-z, x}; }
 
-    /** Facing one step CW: north->east->south->west->north. */
     private static int rotFacing(int f) {
         switch (f) {
             case BlockState.FACING_NORTH: return BlockState.FACING_EAST;
@@ -167,7 +127,6 @@ public final class StructureDefinition {
         }
     }
 
-    /** Vertical slab kinds rotate like facing (order N,E,S,W = 3,5,4,6). */
     private static int rotVerticalSlab(int kind) {
         switch (kind) {
             case BlockState.SLAB_KIND_VERTICAL_NORTH: return BlockState.SLAB_KIND_VERTICAL_EAST;
@@ -177,9 +136,6 @@ public final class StructureDefinition {
         }
     }
 
-    /** Applies k 90° CW steps to a block's directional state bits. Only
-     *  touches facing when the author declared it (non-directional blocks
-     *  have facing=0 and must stay that way). */
     long rotateState(Block b, int k) {
         long s = b.state;
         for (int i = 0; i < k; i++) {
@@ -193,14 +149,11 @@ public final class StructureDefinition {
         return s;
     }
 
-    /** Rotated (dx,dz) for k 90° CW steps. */
     static int[] rotOffset(int dx, int dz, int k) {
         int x = dx, z = dz;
         for (int i = 0; i < k; i++) { int t = x; x = -z; z = t; }
         return new int[]{x, z};
     }
-
-    // ---- state building ----
 
     private static long buildState(String fileName, String blockName, Map<String, Object> props) {
         BlockType type = byName(blockName);

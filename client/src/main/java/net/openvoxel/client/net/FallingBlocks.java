@@ -15,15 +15,6 @@ import net.openvoxel.engine.light.LightEngine;
 import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.world.World;
 
-/**
- * Client-side falling-block entity tracking + rendering. Spawned by
- * ENTITY_SPAWN (net thread), animated by integrating the same deterministic
- * trajectory the server sim runs (constant horizontal velocity, gravity on
- * Y with terminal cap), course-corrected by ENTITY_VELOCITY, removed by
- * ENTITY_REMOVE. All drawing is camera-relative: the view matrix carries
- * no translation (f64 world positions), so vertices are emitted as
- * (entityPos - cameraPos) in f32.
- */
 public final class FallingBlocks {
     private final Map<Integer, Tracked> entities = new ConcurrentHashMap<>();
 
@@ -32,7 +23,6 @@ public final class FallingBlocks {
         Tracked(FallingBlockEntity e) { this.entity = e; }
     }
 
-    /** Net-thread: server spawned a falling block (with initial velocity). */
     public void onSpawn(int entityId, double x, double y, double z,
                         double vx, double vy, double vz, long blockState) {
         FallingBlockEntity e = new FallingBlockEntity(blockState);
@@ -42,20 +32,15 @@ public final class FallingBlocks {
         entities.put(entityId, new Tracked(e));
     }
 
-    /** Net-thread: mid-flight velocity change (thrown entities). The local
-     *  integration continues from wherever it had already drifted to — the
-     *  landing correction (ENTITY_REMOVE + BLOCK_UPDATE) snaps any drift. */
     public void onVelocity(int entityId, double vx, double vy, double vz) {
         Tracked t = entities.get(entityId);
         if (t != null) t.entity.velocity.set(vx, vy, vz);
     }
 
-    /** Net-thread: entity landed (BLOCK_UPDATE follows). */
     public void onRemove(int entityId) {
         entities.remove(entityId);
     }
 
-    /** Live lookup (ride targets): null when the entity is gone/unknown. */
     public FallingBlockEntity getEntity(int entityId) {
         Tracked t = entities.get(entityId);
         return t != null ? t.entity : null;
@@ -63,11 +48,9 @@ public final class FallingBlocks {
 
     public void clear() { entities.clear(); }
 
-    /** Render-thread: animate + draw all falling blocks. Call once per frame. */
     public void render(float dt, Matrix4f projection, Matrix4f view) {
         if (entities.isEmpty()) return;
 
-        // Sample lighting once per frame (same formula the chunk shader uses).
         World world = VoxelEngine.getEngine().getWorld();
         LightEngine lightEngine = VoxelEngine.getLightEngine();
         float dayFactor = VoxelEngine.getEngine().getRenderer() != null
@@ -78,8 +61,6 @@ public final class FallingBlocks {
         WorldQuads.begin(projection, view);
 
         for (Tracked t : entities.values()) {
-            // Same integration as FallingBlockEntity.tick (per-frame dt
-            // instead of fixed 20Hz steps — landing snaps the difference).
             FallingBlockEntity e = t.entity;
             e.velocity.y -= FallingBlockEntity.getGravity() * dt;
             if (e.velocity.y < -FallingBlockEntity.getMaxFallSpeed())
@@ -88,7 +69,6 @@ public final class FallingBlocks {
             e.position.y += e.velocity.y * dt;
             e.position.z += e.velocity.z * dt;
 
-            // Light at the entity's current position.
             int bx = (int) Math.floor(e.position.x);
             int by = (int) Math.floor(e.position.y);
             int bz = (int) Math.floor(e.position.z);
@@ -98,7 +78,6 @@ public final class FallingBlocks {
                 block = lightEngine.sampleBlockLight01(world, bx, by, bz);
             }
             float brightness = Math.max(sky, block);
-            // Match the shader: never fully black.
             brightness = Math.max(brightness, 0.15f);
 
             drawCube(e.blockState,
@@ -109,7 +88,6 @@ public final class FallingBlocks {
         WorldQuads.end();
     }
 
-    /** Draw a 1x1x1 textured cube centered at (x, y, z), camera-relative. */
     private void drawCube(long state, float x, float y, float z, float brightness) {
         BlockType type = BlockType.fromId(BlockState.typeId(state));
         Texture tex = type.getTextureForFace(0, state);
@@ -117,8 +95,6 @@ public final class FallingBlocks {
 
         float h = 0.5f; // half-size
 
-        // MC directional face shading: top=1.0, bottom=0.5, N/S=0.6, E/W=0.8
-        // (same values ChunkMesher.FACE_SHADE bakes into chunk AO).
         face(tex, brightness, 1.0f, // Top (+Y)
                 x - h, y + h, z - h,  x + h, y + h, z - h,  x + h, y + h, z + h,  x - h, y + h, z + h);
         face(tex, brightness, 0.5f, // Bottom (-Y)
@@ -133,13 +109,9 @@ public final class FallingBlocks {
                 x + h, y - h, z + h,  x + h, y + h, z + h,  x + h, y + h, z - h,  x + h, y - h, z - h);
     }
 
-    /** Scratch corner/UV arrays — reused, so the port stays as
-     *  allocation-free as the old immediate path. */
     private static final float[] C = new float[12];
     private static final float[] UV_FULL = {0, 1, 0, 0, 1, 0, 1, 1};
 
-    /** One cube face with unit UV mapping (each face shows the full
-     *  texture), emitted into the WorldQuads batch. */
     private static void face(Texture tex, float brightness, float faceShade,
                              float x1, float y1, float z1,
                              float x2, float y2, float z2,

@@ -3,8 +3,8 @@ package net.openvoxel.engine.gfx;
 import java.nio.ByteBuffer;
 
 /**
- * Rendering backend interface. Game code talks to this — never to a
- * graphics API directly — so a second backend (Vulkan) is a new
+ * Rendering backend interface. Game code talks to this; never to a
+ * graphics API directly; so a second backend (Vulkan) is a new
  * implementation, not a rewrite of the game.
  *
  * The surface is sized to what the game actually uses (see the GL call
@@ -13,7 +13,7 @@ import java.nio.ByteBuffer;
  * (the UI layer) stay on GL until the batched UI rewrite ports them.
  *
  * Mesh/vertex-buffer operations are added when the mesh classes
- * (ChunkMesh, PlayerRenderer, OutlineRenderer) port — designing them
+ * (ChunkMesh, PlayerRenderer, OutlineRenderer) port; designing them
  * blind would guess layouts wrong.
  */
 public interface Gfx {
@@ -28,7 +28,7 @@ public interface Gfx {
 
     // ---- frame / lifecycle ----
     /** Begins a frame: acquires the backbuffer. Returns false when the
-     *  frame must be skipped entirely (surface unavailable — minimized
+     *  frame must be skipped entirely (surface unavailable; minimized
      *  window or out-of-date swapchain on Vulkan): the caller skips all
      *  rendering AND endFrame(), but keeps game ticks and input polling
      *  so the sim doesn't stall. Always true on OpenGL. */
@@ -66,12 +66,12 @@ public interface Gfx {
 
     // ---- shader programs ----
     /** Compiles a program from GLSL 330 core source strings. CONTRACT for
-     *  future backends: the interface stays source-based — a Vulkan backend
+     *  future backends: the interface stays source-based; a Vulkan backend
      *  compiles the GLSL to SPIR-V at init (glslang, disk-cached) and maps
      *  the uniform-by-name API onto SPIR-V reflection (push constants /
      *  descriptor sets), so neither this method nor the uniform setters
      *  change. Vulkan pipelines are immutable, so the backend caches
-     *  pipelines keyed by (program, topology, blend, depth, cull) — the
+     *  pipelines keyed by (program, topology, blend, depth, cull); the
      *  game uses only a handful of combos. */
     GfxProgram createProgram(String vertexSource, String fragmentSource);
     void useProgram(GfxProgram program);
@@ -98,7 +98,7 @@ public interface Gfx {
      *  Pixels must already be in GL row order (bottom-up). */
     void uploadTextureArrayLayer(long handle, int layer, ByteBuffer rgbaPixels, int width, int height);
     /** Binds a texture array to a sampler unit (0..). Independent of the
-     *  2D-texture binding on the same unit — GL keeps per-target state. */
+     *  2D-texture binding on the same unit - GL keeps per-target state. */
     void bindTextureArray(long handle, int unit);
 
     // ---- meshes ----

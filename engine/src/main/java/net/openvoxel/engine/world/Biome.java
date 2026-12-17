@@ -2,11 +2,6 @@ package net.openvoxel.engine.world;
 
 import net.openvoxel.engine.world.block.BlockType;
 
-/**
- * A biome: a window in climate space (temperature × humidity, optionally
- * height-bounded) that decides the surface and sub-surface blocks of a
- * column. Defined in code — see {@link BiomeRegistry}.
- */
 public final class Biome {
 
     public final String name;
@@ -27,7 +22,6 @@ public final class Biome {
         this.isDefault = isDefault;
     }
 
-    /** True when this biome's climate window contains the column. */
     public boolean matches(double temp, double humidity, int y) {
         return temp >= minTemp && temp <= maxTemp
                 && humidity >= minHumidity && humidity <= maxHumidity

@@ -18,41 +18,23 @@ import java.nio.FloatBuffer;
 import java.util.Random;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
-/**
- * Client-side square-particle system. Particles are camera-facing quads
- * (voxel feel), solid-colored, driven entirely by {@link ParticleDefinition}
- * JSON styles. One batched dynamic mesh per frame through the WorldQuads
- * shader — no per-particle draws.
- *
- * Usage:
- *   burst:   ParticleEngine.spawn("block_bits", x, y, z, tintColor);
- *   emitter: ParticleEngine.ambientFromNbt(stack.data(), x, y, z, dt);
- *            // reads the "particles" NBT tag every frame while the source
- *            // exists — attach particle styles to anything with NBT.
- *
- * Spawns are thread-safe (queued): block updates arrive on the net thread,
- * simulation and rendering run on the render thread.
- */
 public final class ParticleEngine {
     private static final int MAX = 4096;
 
-    // ---- SoA pool (ring: spawning overwrites the oldest) ----
     private static final double[] px = new double[MAX];
     private static final double[] py = new double[MAX];
     private static final double[] pz = new double[MAX];
     private static final float[] vx = new float[MAX];
     private static final float[] vy = new float[MAX];
     private static final float[] vz = new float[MAX];
-    private static final float[] age = new float[MAX];     // <=0 = dead
+    private static final float[] age = new float[MAX];
     private static final float[] life = new float[MAX];
     private static final float[] size = new float[MAX];
     private static final boolean[] shrink = new boolean[MAX];
     private static final float[] grav = new float[MAX];
     private static final float[] drag = new float[MAX];
     private static final float[] bounce = new float[MAX];
-    /** Kill on solid contact instead of passing through (weather drops). */
     private static final boolean[] dieG = new boolean[MAX];
-    /** Quad height/width ratio along world up (rain streaks); 1 = square. */
     private static final float[] str = new float[MAX];
     private static final float[] cr = new float[MAX];
     private static final float[] cg = new float[MAX];
@@ -62,19 +44,15 @@ public final class ParticleEngine {
     private static final float[] cb2 = new float[MAX];
     private static final float[] alphaS = new float[MAX];
     private static final float[] alphaE = new float[MAX];
-    /** Per-particle world-light multiplier, resampled each tick. */
     private static final float[] light = new float[MAX];
     private static int cursor;
     private static final Random rand = new Random();
 
-    /** One queued spawn request (any thread -> render thread). */
     private static final class SpawnReq {
         final ParticleDefinition def;
         final double x, y, z;
         final int count, colorOverride;
-        /** Direct mode: exact position/velocity/size, no def randomization. */
         final boolean direct;
-        /** At-position mode: exact position, def-randomized motion. */
         boolean atPos;
         final float vx, vy, vz, sizeScale;
         SpawnReq(ParticleDefinition def, double x, double y, double z, int count, int colorOverride) {
@@ -92,28 +70,17 @@ public final class ParticleEngine {
 
     // ---- render state ----
     private static ShaderProgram shader;
-    private static GfxMesh mesh;        // layout {pos3, uv2, color4}
+    private static GfxMesh mesh;
     private static FloatBuffer verts;
     private static FloatBuffer matBuffer;
     private static long whiteTex;
 
     private ParticleEngine() {}
 
-    // ------------------------------------------------------------------
-    // Spawning
-    // ------------------------------------------------------------------
-
-    /** Burst of the def's configured count, no color override. */
     public static void spawn(String id, double x, double y, double z) {
         spawn(id, x, y, z, -1);
     }
 
-    /**
-     * Burst with an optional tint (used by "#texture" color defs, e.g. a
-     * block's average texture color for break debris).
-     *
-     * @param colorOverride 0xRRGGBB tint, or -1 for the def's own color
-     */
     public static void spawn(String id, double x, double y, double z, int colorOverride) {
         ParticleDefinition def = ParticleDefinition.get(id);
         if (def == null) return;
@@ -121,17 +88,7 @@ public final class ParticleEngine {
                 ? rand.nextInt(def.countMax - def.countMin + 1) : 0);
         PENDING.add(new SpawnReq(def, x, y, z, Math.max(1, n), colorOverride));
     }
-
-    /**
-     * Fully-controlled spawn for scripted/plugin effects: exact position,
-     * exact velocity, size multiplier — the def's offset/velocity/size
-     * randomization is bypassed (lifetime, colors, drag, gravity, bounce
-     * still come from the style). This is what orbit rings, spirals, and
-     * other choreographed effects use.
-     *
-     * @param color 0xRRGGBB tint or -1 for the def's own color
-     * @param sizeScale 1 = def size; 0.5 = half; 2 = double
-     */
+	
     public static void spawnDirect(String id, double x, double y, double z, int count,
                                    int color, float vx, float vy, float vz, float sizeScale) {
         ParticleDefinition def = ParticleDefinition.get(id);
@@ -140,13 +97,6 @@ public final class ParticleEngine {
                 true, vx, vy, vz, sizeScale));
     }
 
-    /**
-     * Def-randomized velocity/lifetime/size at an exact caller-chosen
-     * position. Weather columns use this: the caller owns WHERE (a sky-lit
-     * disc around the camera), the style owns HOW it moves and dies.
-     *
-     * @param color 0xRRGGBB tint or -1 for the def's own color
-     */
     public static void spawnAt(String id, double x, double y, double z, int color) {
         ParticleDefinition def = ParticleDefinition.get(id);
         if (def == null) return;
@@ -155,14 +105,6 @@ public final class ParticleEngine {
         PENDING.add(req);
     }
 
-    /**
-     * NBT-attached ambient particles: call every frame while the source
-     * (entity, item stack, block entity) exists. Tag forms:
-     *   "particles": "dust"                              — style, default rate
-     *   "particles": {"id": "dust", "rate": 6,
-     *                 "color": "#ffd764", "count": 2}
-     * Anything carrying an NbtCompound can advertise particles this way.
-     */
     public static void ambientFromNbt(NbtCompound data, double x, double y, double z, float dt) {
         if (data == null || !data.has("particles")) return;
         String id = data.getString("particles");
@@ -183,14 +125,9 @@ public final class ParticleEngine {
         if (id == null) return;
         ParticleDefinition def = ParticleDefinition.get(id);
         if (def == null) return;
-        // Probabilistic emission: stateless, correct at any call rate.
         if (rand.nextFloat() >= rate * dt) return;
         PENDING.add(new SpawnReq(def, x, y, z, count, color));
     }
-
-    // ------------------------------------------------------------------
-    // Simulation (render thread, per frame)
-    // ------------------------------------------------------------------
 
     public static void tick(World world, float dayFactor, float dt) {
         drainQueue();
@@ -206,8 +143,6 @@ public final class ParticleEngine {
             double nx = px[i] + vx[i] * dt;
             double ny = py[i] + vy[i] * dt;
             double nz = pz[i] + vz[i] * dt;
-            // Floor collision only (cheap single-point sample): bounce,
-            // settle, or (dieOnGround styles like weather) die on contact.
             if (world != null && vy[i] < 0 && (bounce[i] > 0 || dieG[i])) {
                 AbstractBlock ab = world.getBlock(
                         (int) Math.floor(nx), (int) Math.floor(ny), (int) Math.floor(nz));
@@ -215,18 +150,17 @@ public final class ParticleEngine {
                         : BlockType.fromId(BlockState.typeId(ab.getState()));
                 if (t != null && t.isSolid()) {
                     if (dieG[i]) {
-                        age[i] = 0; // landed: dead at the surface
+                        age[i] = 0;
                         continue;
                     }
                     ny = py[i];
                     vy[i] = -vy[i] * bounce[i];
-                    if (Math.abs(vy[i]) < 0.6f) vy[i] = 0; // settle
-                    vx[i] *= 0.7f; vz[i] *= 0.7f;          // ground friction
+                    if (Math.abs(vy[i]) < 0.6f) vy[i] = 0;
+                    vx[i] *= 0.7f; vz[i] *= 0.7f;
                 }
             }
             px[i] = nx; py[i] = ny; pz[i] = nz;
-            // World lighting: same sample the item-drop pass uses, so debris
-            // in caves is dark and surface bursts track the day cycle.
+
             if (le != null && world != null) {
                 int bx = (int) Math.floor(px[i]), by = (int) Math.floor(py[i]), bz = (int) Math.floor(pz[i]);
                 float sky = le.sampleSkyLight01(world, bx, by, bz, dayFactor);
@@ -292,18 +226,12 @@ public final class ParticleEngine {
 
     private static float clamp01(float v) { return v < 0 ? 0 : Math.min(v, 1f); }
 
-    // ------------------------------------------------------------------
-    // Rendering (render thread, after the translucent world pass)
-    // ------------------------------------------------------------------
-
     public static void render(Camera camera, Matrix4f projection, Matrix4f view) {
         if (shader == null) init();
-        // Camera basis for billboards: the view matrix is rotation-only
-        // (world rendering is camera-relative), so its rows are the axes.
         float rx = view.m00(), ry = view.m10(), rz = view.m20();
         float ux = view.m01(), uy = view.m11(), uz = view.m21();
         double cx = camera.getPosition().x;
-        double cy = camera.getPosition().y + Camera.EYE_OFFSET; // view matrix is eye-relative
+        double cy = camera.getPosition().y + Camera.EYE_OFFSET;
         double cz = camera.getPosition().z;
 
         int fc = 0;
@@ -323,15 +251,10 @@ public final class ParticleEngine {
             float ox = (float) (px[i] - cx);
             float oy = (float) (py[i] - cy);
             float oz = (float) (pz[i] - cz);
-            // Vertical half-extent: camera-up for squares (stretch 1),
-            // WORLD-up for stretched streaks (rain stays vertical in the
-            // world regardless of view angle). Both terms are 0/hs so the
-            // stretch==1 path is bit-identical to the old square quad.
             float cu = str[i] > 1f ? 0f : hs;
             float wu = str[i] > 1f ? hs * str[i] : 0f;
             if (buf.remaining() < 6 * 9) buf = grow(buf);
             fc += 6 * 9;
-            // Two triangles, quad corners: (-r,-u) (+r,-u) (+r,+u) / (-r,-u) (+r,+u) (-r,+u)
             buf.put(ox - rx * hs - ux * cu).put(oy - ry * hs - uy * cu - wu).put(oz - rz * hs - uz * cu)
                .put(0f).put(0f).put(r).put(g).put(b).put(a);
             buf.put(ox + rx * hs - ux * cu).put(oy + ry * hs - uy * cu - wu).put(oz + rz * hs - uz * cu)
@@ -360,7 +283,7 @@ public final class ParticleEngine {
         boolean wasCull = gfx.isCullFaceEnabled();
         boolean wasDepth = gfx.isDepthTestEnabled();
         gfx.setDepthTest(true);
-        gfx.setDepthMask(false); // blend over the world, don't occlude later translucents
+        gfx.setDepthMask(false);
         gfx.setBlend(true);
         gfx.setCullFace(false);
         gfx.uploadMeshData(mesh, buf, fc);
@@ -389,7 +312,6 @@ public final class ParticleEngine {
         whiteTex = Gfx.get().createTextureRGBA(1, 1, px1, true);
     }
 
-    /** Debug-overlay stat. */
     public static int aliveCount() {
         int n = 0;
         for (int i = 0; i < MAX; i++) if (age[i] > 0) n++;

@@ -36,7 +36,7 @@ public final class ProjectStore {
      * src the widget should use ({@code assets/<filename>}) so the project
      * is self-contained and the export references a stable relative path.
      * Returns null when {@code path} is not an existing file (nothing to
-     * import — the caller treats the value as a normal classpath src).
+     * import; the caller treats the value as a normal classpath src).
      */
     public static String importImage(String path, String projectName) throws IOException {
         if (path == null || path.trim().isEmpty()) return null;

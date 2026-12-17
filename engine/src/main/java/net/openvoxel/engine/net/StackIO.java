@@ -8,12 +8,6 @@ import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
 
-/**
- * Wire encoding for ItemStack: i32 materialId (0 = empty slot), i32 count,
- * then the stack's NBT data compound. Unknown material ids are consumed and
- * decoded as empty — a client missing a modded item must not desync the
- * whole stream.
- */
 public final class StackIO {
     private StackIO() {}
 
@@ -33,7 +27,7 @@ public final class StackIO {
         int count = in.readInt();
         Material m = Material.byId(id);
         NbtCompound data = NbtCompound.read(in);
-        if (m == null) return null; // unknown item: bytes consumed, slot shown empty
+        if (m == null) return null;
         return new ItemStack(m, count, data);
     }
 }

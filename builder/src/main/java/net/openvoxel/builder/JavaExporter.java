@@ -77,7 +77,7 @@ public final class JavaExporter {
         collectAssetSrcs(model.widgets, srcs);
         if (srcs.isEmpty()) return null;
         StringBuilder sb = new StringBuilder();
-        sb.append("/** Imported image assets — copy these files from the project's\n");
+        sb.append("/** Imported image assets; copy these files from the project's\n");
         sb.append(" *  assets/ folder onto this screen's runtime classpath\n");
         sb.append(" *  (e.g. client src/main/resources, or the plugin jar root):\n");
         for (String s : srcs) sb.append(" *    ").append(s).append('\n');

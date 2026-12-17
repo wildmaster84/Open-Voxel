@@ -7,28 +7,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * A BlockBench bone animation: keyframed rotation/position/scale tracks per
- * bone (group), linearly interpolated, played against a wall clock. Parsed
- * from the "animations" array of a .bbmodel; the renderer binds tracks to
- * model parts by group uuid (fallback: normalized bone name).
- *
- * Caps (same contract as the auth server): 64 keyframes per channel,
- * 30s max length. Values are clamped rather than rejected so one weird
- * keyframe can't break a whole animation.
- */
 public final class ModelAnimation {
     private static final int MAX_KEYFRAMES = 64;
     private static final float MAX_LENGTH = 30f;
-    private static final float MAX_POS_UNITS = 8f;   // position offset, model units
+    private static final float MAX_POS_UNITS = 8f;
     private static final float MAX_ROT_DEG = 360f;
     private static final float MIN_SCALE = 0.25f, MAX_SCALE = 4f;
 
     public final String name;
-    public final float length; // seconds
+    public final float length;
     public final boolean loop;
 
-    /** group uuid OR normalized bone name -> [rotation, position, scale]. */
     private final Map<String, Channel[]> tracks = new HashMap<>();
 
     private ModelAnimation(String name, float length, boolean loop) {
@@ -37,13 +26,12 @@ public final class ModelAnimation {
 
     public static final class Channel {
         final float[] times;
-        final float[][] values; // [keyframe][3]
+        final float[][] values;
 
         Channel(float[] times, float[][] values) {
             this.times = times; this.values = values;
         }
 
-        /** Linear sample into out[3]; clamped outside the keyframe range. */
         void eval(float t, float[] out) {
             int n = times.length;
             if (n == 0) { out[0] = out[1] = out[2] = 0f; return; }
@@ -62,11 +50,6 @@ public final class ModelAnimation {
         }
     }
 
-    /**
-     * Parses one BlockBench animation object. Returns null on structural
-     * problems (bad length, no usable tracks) — soft failure, model still
-     * loads without animation.
-     */
     public static ModelAnimation parse(Map<String, Object> anim) {
         if (anim == null) return null;
         float length = (float) Json.num(anim.get("length"), 0);
@@ -81,9 +64,7 @@ public final class ModelAnimation {
             Map<String, Object> bone = Json.obj(e.getValue());
             if (bone == null) continue;
             Channel[] ch = new Channel[3];
-            // BlockBench 4: keyframes is an object {rotation: [...], position: [...], ...}.
-            // BlockBench 5: keyframes is a FLAT ARRAY of {channel, data_points, time}
-            // entries. Support both.
+			
             Map<String, Object> kfsObj = Json.obj(bone.get("keyframes"));
             if (kfsObj != null) {
                 ch[0] = parseChannel(Json.arr(kfsObj.get("rotation")), 0);
@@ -110,7 +91,6 @@ public final class ModelAnimation {
             }
             if (ch[0] == null && ch[1] == null && ch[2] == null) continue;
             a.tracks.put(e.getKey(), ch);
-            // Name-based fallback binding (groups are matched by uuid first).
             String boneName = Json.str(bone.get("name"));
             if (boneName != null)
                 a.tracks.putIfAbsent(ModelData.normalizeName(boneName), ch);
@@ -118,12 +98,6 @@ public final class ModelAnimation {
         return a.tracks.isEmpty() ? null : a;
     }
 
-    /**
-     * Reads a keyframe's x/y/z. BlockBench 4 emits "values": [x,y,z] (numbers);
-     * BlockBench 5 emits "data_points": [{x,y,z}] with STRING values ("0", "-180").
-     * Molang expressions (non-numeric strings) fail the parse and the keyframe
-     * is skipped.
-     */
     private static boolean readValues(Map<String, Object> kf, float[] out) {
         List<Object> v = Json.arr(kf.get("values"));
         if (v != null && v.size() == 3) {
@@ -151,7 +125,7 @@ public final class ModelAnimation {
         }
         return false;
     }
-    /** kind 0=rotation(deg) 1=position(units) 2=scale. */
+	
     private static Channel parseChannel(List<Object> kfs, int kind) {
         if (kfs == null || kfs.isEmpty()) return null;
         List<Float> times = new ArrayList<>();
@@ -162,7 +136,7 @@ public final class ModelAnimation {
             float t = (float) Json.num(kf.get("time"), -1);
             if (t < 0) continue;
             float[] xyz = new float[3];
-            if (!readValues(kf, xyz)) continue; // Molang/unsupported — skip keyframe
+            if (!readValues(kf, xyz)) continue;
             switch (kind) {
                 case 0:
                     for (int i = 0; i < 3; i++)
@@ -181,7 +155,6 @@ public final class ModelAnimation {
             if (times.size() >= MAX_KEYFRAMES) break;
         }
         if (times.isEmpty()) return null;
-        // Sort by time (BlockBench usually emits sorted, but don't trust it).
         Integer[] idx = new Integer[times.size()];
         for (int i = 0; i < idx.length; i++) idx[i] = i;
         java.util.Arrays.sort(idx, (x, y) -> Float.compare(times.get(x), times.get(y)));
@@ -194,11 +167,6 @@ public final class ModelAnimation {
         return new Channel(tArr, vArr);
     }
 
-    /**
-     * Samples the track for a bone into rot/pos/scale (each float[3],
-     * pre-filled with identity: 0/0/(1,1,1)). Returns false if the bone has
-     * no track (caller keeps identity).
-     */
     public boolean sample(String groupUuid, String boneName, float time,
                           float[] rot, float[] pos, float[] scale) {
         Channel[] ch = groupUuid != null ? tracks.get(groupUuid) : null;
@@ -211,7 +179,6 @@ public final class ModelAnimation {
         return true;
     }
 
-    /** Loop time or clamp to [0, length]. */
     public float wrapTime(float t) {
         if (t < 0) t = 0;
         if (loop && length > 0) return t % length;

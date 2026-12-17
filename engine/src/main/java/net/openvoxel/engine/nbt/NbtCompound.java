@@ -7,21 +7,12 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Minimal NBT compound — the universal typed payload for item-stack data,
- * block entities and anything else needing self-describing persistence.
- * Tag ids follow MC's classic numbering (1=byte, 3=int, 4=long, 5=float,
- * 6=double, 7=byte[], 8=string, 9=list, 10=compound); short/int[]/long[]
- * are deliberately omitted. Values are one of: Byte, Integer, Long, Float,
- * Double, byte[], String, NbtList, NbtCompound.
- */
 public final class NbtCompound {
     static final int T_END = 0, T_BYTE = 1, T_INT = 3, T_LONG = 4, T_FLOAT = 5,
             T_DOUBLE = 6, T_BYTE_ARRAY = 7, T_STRING = 8, T_LIST = 9, T_COMPOUND = 10;
 
     private final LinkedHashMap<String, Object> map = new LinkedHashMap<>();
 
-    // ---- put (chainable) ----
     public NbtCompound putByte(String k, int v)     { map.put(k, (byte) v); return this; }
     public NbtCompound putInt(String k, int v)      { map.put(k, v); return this; }
     public NbtCompound putLong(String k, long v)    { map.put(k, v); return this; }
@@ -32,14 +23,12 @@ public final class NbtCompound {
     public NbtCompound putList(String k, NbtList v) { map.put(k, v); return this; }
     public NbtCompound putCompound(String k, NbtCompound v) { map.put(k, v); return this; }
 
-    /** Deep-copies every entry from other into this compound. */
     public NbtCompound putAll(NbtCompound other) {
         if (other != null) for (Map.Entry<String, Object> e : other.map.entrySet())
             map.put(e.getKey(), deepCopy(e.getValue()));
         return this;
     }
 
-    // ---- get (null-safe, defaulting) ----
     public boolean has(String k)            { return map.containsKey(k); }
     public Object remove(String k)          { return map.remove(k); }
     public boolean isEmpty()                { return map.isEmpty(); }
@@ -53,7 +42,6 @@ public final class NbtCompound {
     public NbtList getList(String k)        { Object v = map.get(k); return v instanceof NbtList ? (NbtList) v : null; }
     public NbtCompound getCompound(String k){ Object v = map.get(k); return v instanceof NbtCompound ? (NbtCompound) v : null; }
 
-    /** Deep copy (lists, compounds and byte arrays cloned). */
     public NbtCompound copy() {
         NbtCompound c = new NbtCompound();
         for (Map.Entry<String, Object> e : map.entrySet()) c.map.put(e.getKey(), deepCopy(e.getValue()));
@@ -67,7 +55,6 @@ public final class NbtCompound {
         return v;
     }
 
-    /** Structural equality (byte arrays compared by content). */
     public boolean contentEquals(NbtCompound o) {
         if (o == null || !map.keySet().equals(o.map.keySet())) return false;
         for (Map.Entry<String, Object> e : map.entrySet())
@@ -87,8 +74,6 @@ public final class NbtCompound {
         return a.equals(b);
     }
 
-    // ---- binary IO ----
-
     public void write(DataOutput out) throws IOException {
         for (Map.Entry<String, Object> e : map.entrySet()) {
             out.writeByte(typeOf(e.getValue()));
@@ -101,7 +86,7 @@ public final class NbtCompound {
     public static NbtCompound read(DataInput in) throws IOException {
         NbtCompound c = new NbtCompound();
         while (true) {
-            int t = in.readByte() & 0xFF; // EOFException on truncation propagates
+            int t = in.readByte() & 0xFF;
             if (t == T_END) return c;
             c.map.put(in.readUTF(), readValue(in, t));
         }

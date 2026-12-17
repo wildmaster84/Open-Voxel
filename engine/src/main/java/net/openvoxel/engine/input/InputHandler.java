@@ -24,8 +24,6 @@ public class InputHandler {
     private PhysicsEngine physics;
     private double lastMouseX, lastMouseY;
     private boolean firstMouse = true;
-    /** Cursor mode seen by the last cursor event; any transition
-     *  (menu open/close, focus loss/regain) invalidates the baseline. */
     private int lastCursorMode = -1;
 
     private static final double CLICK_COOLDOWN_SEC = 0.05;
@@ -34,15 +32,12 @@ public class InputHandler {
     private double lastLeftClickTime = 0.0;
     private double lastMiddleClickTime = 0.0;
     private double lastRightClickTime = 0.0;
-    private double escPressTime = 0.0;   // per-key cooldowns: ESC and E must
-    private double ePressTime = 0.0;     // not share one rate limiter
+    private double escPressTime = 0.0;
+    private double ePressTime = 0.0;
     private double iPressTime = 0.0;
     private boolean iWasDown = false;
-    /** Client-set factory for the I-key menu (builder-designed screens live
-     *  in the client module; the engine can't reference them directly). */
     private java.util.function.Supplier<net.openvoxel.engine.gui.GUI> customInventory;
 
-    /** Rebindable action key (Settings-owned; movement stays fixed). */
     private static int key(String action) {
         return net.openvoxel.engine.Settings.get().bind(action);
     }
@@ -56,9 +51,6 @@ public class InputHandler {
     private static final float PLAYER_HEIGHT = net.openvoxel.engine.physics.PlayerDimensions.HEIGHT;
     private static final float EYE_HEIGHT = net.openvoxel.engine.physics.PlayerDimensions.EYE_HEIGHT;
     private static final float RAY_EPS = 1e-4f;
-    /** Doors pick as their full cell (both halves) so a click anywhere on
-     *  the door block toggles/breaks it — physics collision stays the thin
-     *  panel via BlockShape.collisionBoxes. */
     private static final java.util.List<AABB> FULL_CELL_PICK =
         java.util.List.of(new AABB(0f, 0f, 0f, 1f, 1f, 1f));
 
@@ -86,9 +78,6 @@ public class InputHandler {
     PauseMenu pauseMenu;
     PlayerInventory inventoryMenu;
 
-    /** Fired on each in-world mouse wheel notch (+1 = next slot,
-     *  -1 = previous). The client wires this to the hotbar wheel
-     *  selection (SLOT_CLICK / CLICK_HOTBAR). */
     public static volatile java.util.function.IntConsumer hotbarScrollHook;
 
     public InputHandler(long window, Camera camera, PhysicsEngine physics, VoxelEngine voxelEngine) {
@@ -99,30 +88,16 @@ public class InputHandler {
         camera.setInput(this);
 
         GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_DISABLED);
-        // Raw mouse motion: while captured, GLFW reports raw device deltas
-        // instead of clamped screen positions — immune to cursor teleports
-        // (mode switches, focus, clip-snaps) and to window-edge clamping.
-        // Only takes effect while the cursor is disabled; harmless in menus.
         if (GLFW.glfwRawMouseMotionSupported()) {
             GLFW.glfwSetInputMode(window, GLFW.GLFW_RAW_MOUSE_MOTION, GLFW.GLFW_TRUE);
         }
-        // Key callback: in-world PRESS edges go to active GUIs only. Key
-        // binds are the game's own business — there is no plugin keybind
-        // relay (the old v13 KEY_PRESS path was removed).
         GLFW.glfwSetKeyCallback(window, (win, key, scancode, action, mods) -> {
-            // Preserve the engine's GUI key routing (chat, text fields) --
-            // GLFW allows ONE key callback per window; this replaces the
-            // one VoxelEngine installed, so it must forward the same events.
             if (action == GLFW.GLFW_PRESS && UIManager.get().hasActiveGUIs()) {
                 UIManager.get().onKeyPress(key);
             }
             if (action != GLFW.GLFW_PRESS) return;
             if (UIManager.get().hasActiveGUIs()) return;
         });
-        // Wheel: GUIs get scroll events (preserving VoxelEngine's menu-mode
-        // routing -- GLFW allows ONE scroll callback per window, so this
-        // replaces the one VoxelEngine installed and must forward to it);
-        // in-world notches drive the hotbar selection.
         GLFW.glfwSetScrollCallback(window, (win, dx, dy) -> {
             if (UIManager.get().hasActiveGUIs()) {
                 double[] cx = new double[1], cy = new double[1];
@@ -133,19 +108,10 @@ public class InputHandler {
             java.util.function.IntConsumer hook = hotbarScrollHook;
             if (hook != null && dy != 0) hook.accept(dy > 0 ? -1 : 1);
         });
-        // Tab out / tab back in: the cursor position jumps while we're not
-        // looking (OS shows it, user moves it, refocus recaptures it). The
-        // first cursor event after any focus change must re-baseline instead
-        // of computing a delta from the pre-tab position — that delta was
-        // the "viewport snaps after alt-tab" bug.
         GLFW.glfwSetWindowFocusCallback(window, (win, focused) -> {
             firstMouse = true;
         });
         GLFW.glfwSetCursorPosCallback(window, (win, xpos, ypos) -> {
-            // Any cursor-mode transition (menu open/close, tab out/back)
-            // invalidates the position baseline: the first event after a
-            // transition re-baselines instead of feeding a teleport-sized
-            // delta into the camera.
             int cursorMode = GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR);
             if (firstMouse || cursorMode != lastCursorMode) {
                 lastMouseX = xpos;
@@ -155,11 +121,10 @@ public class InputHandler {
                 return;
             }
 
-            // Visible cursor (menu/GUI): no look input at all.
             if (cursorMode != GLFW.GLFW_CURSOR_DISABLED) return;
             if (paused) return;
             if (GLFW.glfwGetWindowAttrib(window, GLFW.GLFW_FOCUSED) == GLFW.GLFW_FALSE) {
-                firstMouse = true; // re-baseline on refocus
+                firstMouse = true;
                 return;
             }
 
@@ -186,8 +151,6 @@ public class InputHandler {
             && (minAz < maxBz && maxAz > minBz);
     }
 
-    /** Placement guard: would this cell overlap the player's AABB? Public —
-     *  the engine's right-click handler enforces it at placement time. */
     public boolean intersectsPlayer(int bx, int by, int bz) {
         double bMinX = bx, bMinY = by, bMinZ = bz;
         double bMaxX = bx + 1, bMaxY = by + 1, bMaxZ = bz + 1;
@@ -196,8 +159,6 @@ public class InputHandler {
         double halfD = PLAYER_DEPTH * 0.5f;
         double pMinX = p.x - halfW, pMaxX = p.x + halfW;
         double pMinZ = p.z - halfD, pMaxZ = p.z + halfD;
-        // Crouch-aware: use the height physics actually gives the player,
-        // so crouching under a gap allows placement.
         float height = crouchPressed
                 ? net.openvoxel.engine.physics.PlayerDimensions.CROUCH_HEIGHT : PLAYER_HEIGHT;
         double pMinY = p.y, pMaxY = p.y + height;
@@ -206,8 +167,6 @@ public class InputHandler {
 
     private static long getStateAt(World world, int x, int y, int z) {
         if (y < 0 || y >= Chunk.HEIGHT) return BlockState.make(BlockType.AIR.getId());
-        // getChunk would synchronously load/generate on the render thread
-        // (per-frame hover raycast); getState returns AIR for missing chunks.
         return world.getState(x, y, z);
     }
 
@@ -218,7 +177,6 @@ public class InputHandler {
     
     private boolean isSlab(int x, int y, int z) {
         long state = getStateAt(camera.getWorld(), x, y, z);
-        // Read the two bits directly — no allocation per hover check.
         return BlockType.fromId(BlockState.typeId(state)) == BlockType.SLAB
                 && BlockState.slabKind(state) != BlockState.SLAB_KIND_DOUBLE;
     }
@@ -226,7 +184,6 @@ public class InputHandler {
     public static final class Hit {
         public final int x, y, z;
         public final int nx, ny, nz;
-        /** Hit position within the block, [0..1]. Needed for half-click placement. */
         public final float fx, fy, fz;
 
         Hit(int x, int y, int z, int nx, int ny, int nz, float fx, float fy, float fz) {
@@ -238,7 +195,6 @@ public class InputHandler {
 
     public Hit getHoverHit() { return hoverHit; }
 
-    /** Local arm swing + network relay hook for left/right clicks. */
     private void swingInteract() {
         net.openvoxel.engine.rendering.Renderer r = voxelEngine.getRenderer();
         if (r != null) r.getPlayerRenderer().triggerSwing();
@@ -300,7 +256,6 @@ public class InputHandler {
         while (t <= PICK_MAX_DIST) {
             int nx = 0, ny = 0, nz = 0;
 
-            // Standard DDA step
             if (tMaxX < tMaxY) {
                 if (tMaxX < tMaxZ) {
                     vx += stepX;
@@ -332,8 +287,6 @@ public class InputHandler {
             if (BlockState.typeId(state) == BlockType.AIR.getId()) continue;
 
             BlockType type = BlockType.fromId(BlockState.typeId(state));
-            // Liquids aren't pickable, but non-solid blocks (torch/flower/grass)
-            // still need a hitbox so they can be targeted and broken.
             if (type.isLiquid()) continue;
 
             java.util.List<AABB> localBoxes =
@@ -343,7 +296,6 @@ public class InputHandler {
                     ? FULL_CELL_PICK
                     : type.getShape().collisionBoxes(state);
             for (AABB localBox : localBoxes) {
-                // convert local [0..1] box to world coordinates
                 double minX = vx + localBox.minX;
                 double minY = vy + localBox.minY;
                 double minZ = vz + localBox.minZ;
@@ -373,8 +325,6 @@ public class InputHandler {
         return bestHit;
     }
 
-    
- // returns entry t or +INF if no hit; outNormal[0..2] = face normal
     private double rayIntersectAABB(org.joml.Vector3d origin, org.joml.Vector3d dir,
                                     double minX, double minY, double minZ,
                                     double maxX, double maxY, double maxZ,
@@ -451,12 +401,7 @@ public class InputHandler {
 
 
     public void sampleInput() {
-        // A GUI open means the GLFW callbacks own ALL input routing (keys,
-        // chars, clicks). handleClicks must not run at all â€” otherwise the
-        // same held ESC that closed a GUI via the callback gets re-detected
-        // here next frame (edge state reset by the close) and re-opens it.
         if (net.openvoxel.engine.ui.UIManager.get().hasActiveGUIs()) {
-            // Still track edges so the release isn't misread as a press later.
         escWasDown = GLFW.glfwGetKey(window, key("pause")) == GLFW.GLFW_PRESS;
         eWasDown = GLFW.glfwGetKey(window, key("inventory")) == GLFW.GLFW_PRESS;
             leftWasDown = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
@@ -482,7 +427,6 @@ public class InputHandler {
         float moveSpeed = 5.0f;
         if (sprintPressed) moveSpeed = 7.0f;
         if (crouchPressed) moveSpeed = 1.4f;
-        // In a liquid: per-liquid move factor (water 0.5x, lava 0.3x, ...).
         net.openvoxel.engine.world.block.BlockType liquid = physics.getSubmergedLiquid();
         if (liquid != null) {
             moveSpeed *= net.openvoxel.engine.world.block.LiquidProperties.of(liquid.getId()).moveFactor;
@@ -494,8 +438,6 @@ public class InputHandler {
 
         float dX = 0f, dZ = 0f;
         if (fwd != 0f || strafe != 0f) {
-            // Normalize the input vector: raw W+A added two full-speed
-            // vectors and walked diagonals ~1.41x faster than straight.
             float invLen = 1f / (float) Math.sqrt(fwd * fwd + strafe * strafe);
             fwd *= invLen;
             strafe *= invLen;
@@ -522,8 +464,6 @@ public class InputHandler {
         boolean tDown      = GLFW.glfwGetKey(window, key("chat"))        == GLFW.GLFW_PRESS;
         boolean iDown      = GLFW.glfwGetKey(window, key("inventoryMenu")) == GLFW.GLFW_PRESS;
 
-        // T: open chat input (MC-style). While a GUI is open the key goes to
-        // the GUI's own handler instead — no double-open.
         if (tDown && !tWasDown && !UIManager.get().hasActiveGUIs()) {
             net.openvoxel.engine.ui.ChatHud.setInputOpen(true);
             UIManager.get().openGUI(new net.openvoxel.engine.ui.widgets.ChatScreen(camera,
@@ -535,14 +475,12 @@ public class InputHandler {
             net.openvoxel.engine.ui.DebugOverlay.toggle();
         }
 
-        // F6: profiler screen (spark-style sampling call tree).
         boolean f6Down = GLFW.glfwGetKey(window, key("profiler")) == GLFW.GLFW_PRESS;
         if (f6Down && !f6WasDown && !UIManager.get().hasActiveGUIs()) {
             UIManager.get().openGUI(new net.openvoxel.engine.ui.ProfilerScreen(camera));
         }
         f6WasDown = f6Down;
 
-        // R: respawn when dead.
         boolean rDown = GLFW.glfwGetKey(window, key("respawn")) == GLFW.GLFW_PRESS;
         if (rDown && !rWasDown && voxelEngine.getLocalPlayer() != null
                 && voxelEngine.getLocalPlayer().dead) {
@@ -550,14 +488,12 @@ public class InputHandler {
         }
         rWasDown = rDown;
 
-        // F5: third-person view (debug player model).
         boolean f5Down = GLFW.glfwGetKey(window, key("perspective")) == GLFW.GLFW_PRESS;
         if (f5Down && !f5WasDown) {
             camera.toggleThirdPerson();
         }
         f5WasDown = f5Down;
 
-        // F3 combos (overlay open or closed — always armed in-game).
         boolean bDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_B) == GLFW.GLFW_PRESS;
         boolean lDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_L) == GLFW.GLFW_PRESS;
         if (f3Down && bDown && !bWasDown) {
@@ -586,13 +522,9 @@ public class InputHandler {
         if (leftDown && !leftWasDown && (now - lastLeftClickTime) >= CLICK_COOLDOWN_SEC) {
             lastLeftClickTime = now;
             if (UIManager.get().hasActiveGUIs()) {
-                // GUI clicks are routed by the GLFW mouse-button callback
-                // (VoxelEngine.installMenuInput) so they fire even while
-                // sampleInput is paused; nothing to do here except swallow.
                 leftWasDown = leftDown;
                 return;
             }
-            // Interact arm swing: every in-world click, hit or miss (MC feel).
             swingInteract();
             Hit hit = pickBlockFromCamera();
             if (hit != null) {
@@ -621,37 +553,20 @@ public class InputHandler {
             swingInteract();
             Hit hit = pickBlockFromCamera();
             if (hit != null) {
-                // Fire for ANY hit — the handler decides: doors toggle on the
-                // CLICKED cell, slab merges replace the clicked cell, only
-                // fresh placement needs the adjacent cell to be free. Gating
-                // on the adjacent cell here broke door toggles when the cell
-                // past the face was solid (open door against a wall) and slab
-                // merging with a block above.
                 voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, hit.x, hit.y, hit.z, true));
             } else {
-                // Miss: fire anyway. Item behaviors (a fishing rod cast at
-                // the sky, a throwable) have no block to hit and must still
-                // be usable; onBlock=false marks the coords meaningless so
-                // the handler skips block interaction and placement.
                 voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, 0, 0, 0, false));
             }
         }
 
         if (escDown && !escWasDown && (now - escPressTime) >= CLICK_COOLDOWN_SEC) {
             escPressTime = now;
-            // GUI open: the GLFW key callback routes ESC to it (Screen.onKeyPress
-            // closes). GUI closed: open the pause menu. Never both â€” the callback
-            // only fires onKeyPress when a GUI is active, so no double-toggle.
             if (!UIManager.get().hasActiveGUIs()) {
-                // Suppress: the ESC that just closed a GUI via the callback is
-                // still held this frame (press began between sampleInput and
-                // pollEvents, so escWasDown stayed false). A real re-press
-                // takes longer than this window.
                 long sinceClose = System.nanoTime() - UIManager.get().getLastCloseNanos();
-                if (sinceClose > 200_000_000L) { // 200 ms
+                if (sinceClose > 200_000_000L) {
                     UIManager.get().openGUI(pauseMenu);
                 } else {
-                    escWasDown = escDown; // consume the edge
+                    escWasDown = escDown;
                 }
             }
             escWasDown = escDown;
@@ -661,9 +576,6 @@ public class InputHandler {
         if (eDown && !eWasDown && (now - ePressTime) >= CLICK_COOLDOWN_SEC) {
             ePressTime = now;
             if (!UIManager.get().hasActiveGUIs()) {
-                // E is the creative palette — server says who's creative
-                // (GAME_MODE packet). Survival players get their item
-                // inventory instead (same key, like MC).
                 net.openvoxel.engine.entity.PlayerEntity lp = voxelEngine.getLocalPlayer();
                 if (lp != null && lp.gameMode != net.openvoxel.engine.net.Protocol.MODE_CREATIVE) {
                     if (customInventory != null)

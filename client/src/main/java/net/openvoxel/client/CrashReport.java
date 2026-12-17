@@ -29,26 +29,6 @@ import java.awt.Font;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 
-/**
- * Crash reporting. Install as early as possible in main(); from then on:
- *
- * - stdout/stderr are tee'd into a small ring buffer so a report carries the
- *   log lines leading up to the crash;
- * - every log line is ALSO streamed to logs/latest.log by a background
- *   writer, so even a native crash (segfault, heap corruption) that kills
- *   the JVM instantly leaves the full log on disk;
- * - a heartbeat marker file is rewritten every second with the game state;
- *   a clean JVM exit deletes it. If it's present at boot, the previous run
- *   died uncleanly (native crash / kill) and a dialog shows its last state
- *   and log tail;
- * - any uncaught exception on ANY thread (render, net reader, AWT) builds a
- *   report, writes it to crash-reports/, prints it, and shows a dialog with
- *   copy-to-clipboard + open-folder actions, then exits.
- *
- * Everything is defensive: report generation must never itself throw, and a
- * second crash while reporting just prints and exits. Native (segfault)
- * crashes bypass the JVM entirely — those still land in hs_err_pid*.log.
- */
 public final class CrashReport {
     private static final int LOG_RING_LINES = 200;
     private static final int LOG_TAIL_IN_REPORT = 80;
@@ -76,9 +56,6 @@ public final class CrashReport {
         startHeartbeat();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> crash(thread, error));
         if (previousDied) {
-            // Native crash (or kill) last run: the in-process handler never
-            // fired, so the log file + heartbeat are all we have. Surface
-            // them now instead of pretending nothing happened.
             System.err.println("[crash] previous session ended uncleanly (native crash or kill)");
             String marker = readFile(HEARTBEAT, 4096);
             String tail = previousLog == null ? "(no previous log found)"
@@ -90,14 +67,10 @@ public final class CrashReport {
         }
     }
 
-    /** Game-state context included in reports. Set once from ClientMain. */
     public static void setStateSupplier(Supplier<String> s) {
         stateSupplier = s;
     }
 
-    /** Call on the render thread at first frame. GL strings only when a GL
-     *  context exists — a raw glGetString on the Vulkan (NO_API) window is
-     *  a native crash, not a catchable exception. */
     public static void captureGlInfo() {
         try {
             if (net.openvoxel.engine.gfx.GfxFactory.needsGlContext()) {
@@ -113,11 +86,8 @@ public final class CrashReport {
         }
     }
 
-    // ---------- crash path ----------
-
     private static void crash(Thread thread, Throwable error) {
         if (!reporting.compareAndSet(false, true)) {
-            // Crash while reporting: bare minimum, then die.
             error.printStackTrace();
             System.exit(2);
             return;
@@ -207,7 +177,6 @@ public final class CrashReport {
         if (GraphicsEnvironment.isHeadless()) return;
         try {
             final CountDownLatch closed = new CountDownLatch(1);
-            // Show on a helper thread: the crashed thread may BE the EDT.
             Thread t = new Thread(() -> {
                 try {
                     String path = file != null ? file.getAbsolutePath() : "(could not write report file)";
@@ -241,7 +210,7 @@ public final class CrashReport {
                     d.addWindowListener(new java.awt.event.WindowAdapter() {
                         @Override public void windowClosed(java.awt.event.WindowEvent e) { closed.countDown(); }
                     });
-                    d.setVisible(true); // modal: returns on dispose
+                    d.setVisible(true);
                 } catch (Throwable t2) {
                     closed.countDown();
                 }
@@ -250,11 +219,9 @@ public final class CrashReport {
             t.start();
             closed.await();
         } catch (Throwable ignored) {
-            // Dialog failed; report is already on stderr + disk.
         }
     }
 
-    /** Tiny label without pulling in more imports at call sites. */
     private static final class JLabel2 extends javax.swing.JLabel {
         JLabel2(String text) {
             super(" Report saved to: " + text + " ");
@@ -262,7 +229,6 @@ public final class CrashReport {
         }
     }
 
-    // ---------- log tee ----------
 
     private static void teeSystemStreams() {
         PrintStream out = System.out, err = System.err;
@@ -270,22 +236,18 @@ public final class CrashReport {
         System.setErr(new PrintStream(new TeeStream(err), true, StandardCharsets.UTF_8));
     }
 
-    /** Renames the previous session's latest.log aside; returns its new path, or null. */
     private static String rotatePreviousLog() {
         try {
             if (!LATEST_LOG.isFile()) return null;
             if (!LOG_DIR.isDirectory() && !LOG_DIR.mkdirs()) return null;
             File aside = new File(LOG_DIR, "session-"
                     + new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss").format(new Date(LATEST_LOG.lastModified())) + ".log");
-            // May fail if a zombie process still holds the file — non-fatal.
             return LATEST_LOG.renameTo(aside) ? aside.getPath() : null;
         } catch (Throwable t) {
             return null;
         }
     }
 
-    /** Batches queued lines into latest.log; flushes often enough that a
-     *  native crash loses at most a fraction of a second of output. */
     private static void startLogWriter() {
         Thread t = new Thread(() -> {
             try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(
@@ -293,22 +255,19 @@ public final class CrashReport {
                 while (true) {
                     String line = fileQueue.take();
                     w.println(line);
-                    // Drain whatever piled up, then flush the batch.
                     java.util.List<String> batch = new java.util.ArrayList<>();
                     fileQueue.drainTo(batch);
                     for (String s : batch) w.println(s);
                     w.flush();
                 }
             } catch (Throwable t2) {
-                return; // disk trouble must never take the game down
+                return;
             }
         }, "crash-log-writer");
         t.setDaemon(true);
         t.start();
     }
 
-    /** Rewrites the heartbeat marker once a second; a JVM shutdown hook
-     *  deletes it, so surviving to next boot means "previous run died". */
     private static void startHeartbeat() {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             HEARTBEAT.delete();
@@ -355,7 +314,6 @@ public final class CrashReport {
         }
     }
 
-    /** Pass-through stream that also pushes completed lines into the ring. */
     private static final class TeeStream extends OutputStream {
         private final OutputStream delegate;
         private final StringBuilder line = new StringBuilder(256);
@@ -375,7 +333,7 @@ public final class CrashReport {
         }
 
         private void append(char c) {
-            if (line.length() < 512) line.append(c); // cap pathological lines
+            if (line.length() < 512) line.append(c);
         }
 
         private void flushLine() {
@@ -384,7 +342,7 @@ public final class CrashReport {
                 logRing.addLast(s);
                 while (logRing.size() > LOG_RING_LINES) logRing.removeFirst();
             }
-            fileQueue.offer(s); // unbounded queue; writer thread drains to latest.log
+            fileQueue.offer(s);
             line.setLength(0);
         }
 

@@ -11,7 +11,7 @@ import net.openvoxel.engine.ui.widgets.TextField;
 import org.lwjgl.glfw.GLFW;
 
 /**
- * World options for an existing save: rename (display name only — the
+ * World options for an existing save: rename (display name only; the
  * folder never moves, MC-style) and switch the game mode, which the
  * integrated server reads on the next join. Seed and creation date are
  * fixed properties of the save, so they're shown read-only.

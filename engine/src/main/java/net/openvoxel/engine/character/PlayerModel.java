@@ -1,15 +1,5 @@
 package net.openvoxel.engine.character;
 
-/**
- * The built-in debug player model ("Steve-shaped" scaffolding — every part
- * is labeled on the debug skin). Same geometry the renderer has shipped
- * with, now expressed through the shared ModelBuilder so custom .bbmodel
- * imports take the identical path.
- *
- * Units: 16 = 1 block. Model is 32u (2 blocks) tall, feet at y=0, front -z.
- * UV layout: classic 64x64 box-UV template at 2x on a 128x128 texture
- * (px offsets below are already x2: torso (32,32) = template (16,16), ...).
- */
 public final class PlayerModel {
 
     public static ModelData createDefault() {

@@ -13,14 +13,14 @@ Minecraft's textures are copyrighted Mojang assets, and its *style* is
 instantly recognizable. Open-Voxel ships only original art. These rules
 exist so that:
 
-1. Everything is legally clean — no Mojang assets, no edits of them, no
+1. Everything is legally clean; no Mojang assets, no edits of them, no
    "faithful" or community-pack derivatives.
 2. The game reads as itself in a screenshot, not as a Minecraft clone.
 
 **Banned sources:** Minecraft's own textures (any version), Minecraft
 resource packs (Faithful, etc.), AI generations trained to mimic Minecraft,
 and "heavily referenced" copies of any of these. Starting from a Minecraft
-texture and editing it does not make it original — start from a blank
+texture and editing it does not make it original; start from a blank
 canvas.
 
 ---
@@ -34,13 +34,13 @@ canvas.
 | Location | `engine/src/main/resources/textures/blocks/` |
 | Naming | `snake_case.png`, matching the path in `BlockType` |
 | Faces | Separate files per face, suffix convention: `_top`, `_side`, `_bottom` |
-| Alpha | Solid blocks: hard cutout only — 0 or 255. **Liquids are the exception:** water carries its translucency in the PNG (~185–240 alpha per texel) |
+| Alpha | Solid blocks: hard cutout only - 0 or 255. **Liquids are the exception:** water carries its translucency in the PNG (~185–240 alpha per texel) |
 
 **Animations** (water, lava, fire-style blocks): stack frames vertically in
 one tall PNG (16 wide, 16×N tall) and register the texture with the
-animation flag in `BlockType` — see §6. The engine plays the strip at a
+animation flag in `BlockType`; see §6. The engine plays the strip at a
 fixed frame time; there is **no metadata file** (`.mcmeta` is not read by
-the engine — the ones currently in the folder are Minecraft leftovers and
+the engine; the ones currently in the folder are Minecraft leftovers and
 get deleted with the rest of the placeholder set). **Liquids use 16-frame
 strips** (16×256) with 1 texel/frame drift so frame 16 wraps seamlessly
 into frame 0; still and flowing variants are separate files
@@ -73,8 +73,8 @@ goes for **calm base + deliberate detail**:
 - Base = **fine LOW-contrast grain** (adjacent tones ≤ ~5 lightness apart).
   Flat single-color regions read as plastic; grain is what makes pixel art
   read as material. What is banned is *high-contrast* 1-texel noise.
-- Details are **shaped stamps with an identity** — a blade, a pebble, a
-  chisel facet — never raw noise cells. Each detail gets 2–4 texels and a
+- Details are **shaped stamps with an identity**; a blade, a pebble, a
+  chisel facet; never raw noise cells. Each detail gets 2–4 texels and a
   deliberate silhouette.
 - Details are **evenly distributed** (jittered grid, not pure random
   scatter): no clumps, no empty dead zones.
@@ -99,7 +99,7 @@ or packs. Base tones deliberately sit *away* from Minecraft's:
 
 - Per texture: **4–8 colors** is the norm, ~12 maximum
 - Hue-shift your ramps (shadows shift cooler/purple, highlights shift
-  warmer/lighter) — never ramp by just adding black or white
+  warmer/lighter); never ramp by just adding black or white
 - Saturation discipline: natural terrain blocks stay mid-saturation.
   High saturation is reserved for things that must pop (ores, flowers,
   special blocks)
@@ -112,7 +112,7 @@ Minecraft motifs are banned even in original colors. Do not reproduce:
   direction, or join pattern.
 - **Logs:** MC's bark-ring cross-section. Design our own end-grain.
 - **Ores:** MC's scattered rounded blobs. Ours use angular crystal/shard
-  clusters — ore should be identifiable by *shape family*, not just color.
+  clusters; ore should be identifiable by *shape family*, not just color.
 - **Grass side:** MC's specific dirt-with-green-lip edge shape.
 - **Cobble:** MC's rounded-stone cell pattern.
 - Any face, mob, item icon, or UI motif from Minecraft (creeper face, etc.)
@@ -124,7 +124,7 @@ Minecraft motifs are banned even in original colors. Do not reproduce:
 1. **No banding.** Long unbroken ramps of evenly-spaced colors read as
    cheap. Break gradients with texture.
 2. **No pillow shading.** Shading that radiates evenly from the center is
-   banned — remember, the engine lights the block; the texture only
+   banned; remember, the engine lights the block; the texture only
    carries *material* detail.
 3. **Contrast between neighbors.** An ore must be distinguishable from
    bare stone at 15 blocks away. Test pairs that appear together, not
@@ -132,7 +132,7 @@ Minecraft motifs are banned even in original colors. Do not reproduce:
 4. **Value check.** Convert to grayscale: the texture should still show
    clear shapes. If it turns to flat gray, the value range is too narrow.
 5. **Border discipline.** On full cubes, nothing important should sit in
-   the outer 1-texel ring — adjacent faces meet there and features get
+   the outer 1-texel ring; adjacent faces meet there and features get
    visually clipped.
 6. **Consistent texel scale.** All blocks share the 16px grid. Don't draw
    sub-texel detail that only renders as noise.
@@ -170,7 +170,7 @@ Highest-visibility first (these dominate every screenshot):
 
 - PNG files, exact engine filenames, in a folder per batch
 - Include a screenshot of the texture on a test wall in-game when possible
-- Note any palette colors you had to invent outside the anchor table —
+- Note any palette colors you had to invent outside the anchor table ; 
   they'll be folded back into the palette
 
 ---
@@ -191,5 +191,5 @@ MY_BLOCK(nextId, texture(".../my_top.png"), texture(".../my_bottom.png"),
 MY_BLOCK(nextId, texture(".../my_animated.png", true), BlockShape.CUBE)
 ```
 
-The file must exist at build time — missing textures fail fast, so a
+The file must exist at build time; missing textures fail fast, so a
 renamed or dropped file will not silently ship.

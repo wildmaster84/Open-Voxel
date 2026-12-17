@@ -14,60 +14,37 @@ import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 
-/**
- * Batched 2D UI renderer. Public API is unchanged from the old immediate-
- * mode GL version; internals accumulate vertices into a single dynamic
- * mesh and flush per texture change, so the whole UI maps to Vulkan.
- *
- * Transform stack: the old fixed-function MODELVIEW matrix stack is now
- * a CPU-side Matrix4f applied to vertices as they are added. Callers that
- * used glPushMatrix/glTranslate/glScale (ScaleBox, ScrollBox, MainMenu)
- * use pushMatrix()/translate()/scale()/popMatrix() instead.
- *
- * Mid-pass state changes (scissor, viewport, 3D sub-renders like
- * PlayerPreview) must call flush() first: the batch draws with whatever
- * state is active at flush time.
- */
 public class GLUIRenderer {
 
     private static boolean initialized = false;
     private static int currentWindowW, currentWindowH;
-    /** UI space -> physical framebuffer scale (DPI-scaled displays make the
-     *  framebuffer bigger than the window). Scissor/viewport take physical
-     *  pixels; everything else in UI code is window coordinates. */
     private static float fbScaleX = 1f, fbScaleY = 1f;
     private static final int BITMAP_W = 1536;
     private static final int BITMAP_H = 1536;
     private static final float FONT_SIZE = 18.0f;
-    /** Atlas is baked at 3x the draw size so scaled text stays sharp.
-     *  All glyph metrics are multiplied by FONT_SCALE at draw time. */
     private static final float BAKE_SIZE = FONT_SIZE * 3f;
     private static final float FONT_SCALE = FONT_SIZE / BAKE_SIZE;
     private static STBTTBakedChar.Buffer cdata;
     private static final int CHAR_START = 32;
     private static final int CHAR_COUNT = 96;
-    /** One-shot log guard for the font-missing drawText skip. */
     private static boolean warnedFont;
 
-    // ---- batch state ----
-    private static final int FLOATS_PER_VERT = 8; // pos2, uv2, color4
+    private static final int FLOATS_PER_VERT = 8;
     private static float[] verts = new float[8 * 4096];
     private static int vertCount;
-    private static FloatBuffer staging;   // grown on demand
-    private static GfxMesh uiMesh;        // dynamic {2,2,4}
+    private static FloatBuffer staging;
+    private static GfxMesh uiMesh;
     private static GfxProgram uiShader;
-    private static long whiteTex;          // 1x1 white: solid fills
-    private static long fontTex;            // RGBA glyph atlas
-    private static long batchTex = -1;     // texture of the accumulating batch
+    private static long whiteTex;
+    private static long fontTex;
+    private static long batchTex = -1;
 
-    // ---- CPU transform stack (was the GL MODELVIEW matrix stack) ----
     private static final Matrix4f modelView = new Matrix4f();
     private static final java.util.ArrayDeque<Matrix4f> mvStack = new java.util.ArrayDeque<>();
     private static final Matrix4f uiProjection = new Matrix4f();
     private static final float[] proj16 = new float[16];
 
 
-    /** Frees the native font data + textures. Called from engine cleanup. */
     public static void disposeFont() {
         if (cdata != null) {
             cdata.free();
@@ -80,7 +57,6 @@ public class GLUIRenderer {
         initialized = false;
     }
 
-    /** Renderer teardown calls it cleanup(); same thing as disposeFont(). */
     public static void cleanup() {
         disposeFont();
         if (uiMesh != null) { Gfx.get().deleteMesh(uiMesh); uiMesh = null; }
@@ -108,14 +84,6 @@ public class GLUIRenderer {
                 throw new RuntimeException("Failed to bake font bitmap");
             }
 
-            // The old fixed-function path uploaded the atlas as GL_ALPHA,
-            // whose texels are (0,0,0,A) — modulate rendered BLACK glyphs
-            // regardless of vertex color. The batched shader multiplies by
-            // vertex color, so the coverage byte is replicated into RGB:
-            // glyphs come out WHITE, tinted by the per-vertex color. That
-            // is a deliberate look change (black-on-dark was near-invisible
-            // for chat/HUD); a Vulkan backend must reproduce THIS behavior,
-            // not the old GL_ALPHA one.
             ByteBuffer rgba = MemoryUtil.memAlloc(BITMAP_W * BITMAP_H * 4);
             for (int i = 0; i < BITMAP_W * BITMAP_H; i++) {
                 byte b = bitmap.get(i);
@@ -151,7 +119,6 @@ public class GLUIRenderer {
     }
 
     private static ByteBuffer createDefaultFontData() {
-        // Bundled font ships in the jar - works on every OS, no system font needed.
         try (java.io.InputStream is = GLUIRenderer.class.getResourceAsStream("/fonts/DejaVuSans.ttf")) {
             if (is != null) {
                 byte[] fontData = is.readAllBytes();
@@ -164,7 +131,6 @@ public class GLUIRenderer {
             }
         } catch (Exception e) {}
 
-        // Fallbacks for older jars / unusual environments.
         String[] systemFontPaths = {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/System/Library/Fonts/Helvetica.ttc",
@@ -193,8 +159,6 @@ public class GLUIRenderer {
         throw new RuntimeException("Could not load any TrueType font.");
     }
 
-    // ================= 2D pass lifecycle =================
-
     public static void setup2DRendering(int windowWidth, int windowHeight) {
         if (!initialized) initializeFont();
         ensureBatchResources();
@@ -210,11 +174,9 @@ public class GLUIRenderer {
             fbScaleX = fbScaleY = 1f;
         }
 
-        // glOrtho(0, w, h, 0, -1, 1) equivalent.
         uiProjection.setOrtho(0, windowWidth, windowHeight, 0, -1, 1);
         uiProjection.get(proj16);
 
-        // Fresh transform stack for the pass (was glPushMatrix + identity).
         mvStack.clear();
         modelView.identity();
 
@@ -230,10 +192,6 @@ public class GLUIRenderer {
         gfx.setDepthTest(true);
     }
 
-    // ================= transform stack (was the GL matrix stack) =================
-
-    // Pooled: pushMatrix runs every frame (ScaleBox, scaled text) — the old
-    // GL matrix stack was allocation-free, so popped matrices are recycled.
     private static final java.util.ArrayDeque<Matrix4f> mvFree = new java.util.ArrayDeque<>();
 
     public static void pushMatrix() {
@@ -250,14 +208,8 @@ public class GLUIRenderer {
     public static void translate(float x, float y) { modelView.translate(x, y, 0f); }
     public static void scale(float sx, float sy) { modelView.scale(sx, sy, 1f); }
 
-    /** The active UI transform, for callers mapping widget coords to
-     *  window coords (ScrollBox scissor, PlayerPreview viewport). */
     public static Matrix4f getModelView() { return modelView; }
 
-    // ================= batching core =================
-
-    /** Draws everything accumulated so far. Must be called before any
-     *  mid-pass state change (scissor, viewport, 3D sub-render). */
     public static void flush() {
         if (vertCount == 0) return;
         Gfx gfx = Gfx.get();
@@ -294,8 +246,6 @@ public class GLUIRenderer {
 
     private static void vert(float x, float y, float u, float v,
                             float r, float g, float b, float a) {
-        // CPU modelview transform (2D affine part of the matrix).
-        // JOML is m<column><row>: translation lives in m30/m31 (NOT m03/m13).
         float tx = modelView.m00() * x + modelView.m10() * y + modelView.m30();
         float ty = modelView.m01() * x + modelView.m11() * y + modelView.m31();
         int i = vertCount * FLOATS_PER_VERT;
@@ -310,8 +260,6 @@ public class GLUIRenderer {
         vertCount++;
     }
 
-    /** Emits a quad (two triangles) in the GL_QUADS corner order
-     *  TL, TR, BR, BL with per-corner UVs and one flat color. */
     private static void quad(float x1, float y1, float u1, float v1,
                             float x2, float y2, float u2, float v2,
                             float x3, float y3, float u3, float v3,
@@ -326,18 +274,12 @@ public class GLUIRenderer {
         vert(x4, y4, u4, v4, r, g, b, a);
     }
 
-    // ================= draw ops (public API unchanged) =================
-
     public static void drawPanel(float x, float y, float width, float height,
                                    float r, float g, float b, float a) {
         setBatchTexture(whiteTex);
         quad(x, y, 0, 0,  x + width, y, 1, 0,  x + width, y + height, 1, 1,  x, y + height, 0, 1, r, g, b, a);
     }
 
-    /** Draws the currently-bound texture as a full quad (unit texcoords,
-     *  v flipped: engine Textures decode with vertical flip for GL).
-     *  Contract: the caller must have Texture.bind()-ed what it wants
-     *  drawn — this reads Texture.lastBound, it does not bind itself. */
     public static void drawTextured(float x, float y, float width, float height) {
         setBatchTexture(Texture.lastBound != 0 ? Texture.lastBound : whiteTex);
         quad(x, y, 0, 1,  x + width, y, 1, 1,  x + width, y + height, 1, 0,  x, y + height, 0, 0, 1, 1, 1, 1);
@@ -348,7 +290,6 @@ public class GLUIRenderer {
         drawPanel(x, y, width, height, r, g, b, a);
     }
 
-    /** Arbitrary quad (used for isometric cube faces). Vertices in order. */
     public static void drawQuad(float x1, float y1, float x2, float y2,
                                 float x3, float y3, float x4, float y4,
                                 float r, float g, float b, float a) {
@@ -356,7 +297,6 @@ public class GLUIRenderer {
         quad(x1, y1, 0, 0,  x2, y2, 1, 0,  x3, y3, 1, 1,  x4, y4, 0, 1, r, g, b, a);
     }
 
-    /** Vertical gradient fill (top color -> bottom color). */
     public static void drawGradientV(float x, float y, float width, float height,
                                      float tr, float tg, float tb, float ta,
                                      float br, float bg, float bb, float ba) {
@@ -370,7 +310,6 @@ public class GLUIRenderer {
         vert(x, y + height, 0, 1, br, bg, bb, ba);
     }
 
-    /** Horizontal gradient fill (left color -> right color). */
     public static void drawGradientH(float x, float y, float width, float height,
                                      float lr, float lg, float lb, float la,
                                      float rr, float rg, float rb, float ra) {
@@ -384,23 +323,18 @@ public class GLUIRenderer {
         vert(x + width, y, 1, 0, rr, rg, rb, ra);
     }
 
-    /** Single line segment with thickness, as a quad (Vulkan has no wide
-     *  lines; the quad renders the same pixels the old path did). */
     public static void drawLine(float x1, float y1, float x2, float y2,
                                 float width, float r, float g, float b, float a) {
         setBatchTexture(whiteTex);
         float dx = x2 - x1, dy = y2 - y1;
         float len = (float) Math.sqrt(dx * dx + dy * dy);
         if (len < 1e-6f) return;
-        // Perpendicular, half-thickness.
         float px = -dy / len * width * 0.5f;
         float py = dx / len * width * 0.5f;
         quad(x1 - px, y1 - py, 0, 0,  x2 - px, y2 - py, 1, 0,
              x2 + px, y2 + py, 1, 1,  x1 + px, y1 + py, 0, 1, r, g, b, a);
     }
 
-    /** Border as four thin quads centered on the rect edges (matches the
-     *  old GL_LINE_LOOP rasterization, and works on Vulkan). */
     public static void drawBorder(float x, float y, float width, float height,
                                     float lineWidth, float r, float g, float b, float a) {
         float hw = lineWidth * 0.5f;
@@ -414,9 +348,6 @@ public class GLUIRenderer {
         drawText(text, x, y, 1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    /** Scaled text: drawn at (x, y) with glyph quads scaled by `scale` via
-     *  the CPU transform stack. The 3x-oversampled atlas keeps upscaled
-     *  text crisp. */
     public static void drawText(String text, float x, float y, float scale,
                                 float r, float g, float b, float a) {
         if (scale == 1.0f) {
@@ -436,7 +367,6 @@ public class GLUIRenderer {
         }
 
         if (!initialized || fontTex == 0 || cdata == null) {
-            // Log once and skip: throwing here aborts the frame mid-pass.
             if (!warnedFont) {
                 warnedFont = true;
                 System.err.println("GLUIRenderer: font unavailable, text rendering disabled");
@@ -494,7 +424,7 @@ public class GLUIRenderer {
         }
 
         if (!initialized || fontTex == 0 || cdata == null) {
-            return text.length() * 8; // Fallback estimate
+            return text.length() * 8;
         }
 
         float width = 0;
@@ -516,11 +446,8 @@ public class GLUIRenderer {
         return FONT_SIZE;
     }
 
-    /** Window size of the active 2D pass (ScrollBox scissor mapping). */
     public static int getWindowWidth() { return currentWindowW; }
     public static int getWindowHeight() { return currentWindowH; }
-    /** Window->framebuffer scale for physical-pixel GL state (scissor,
-     *  viewport). 1.0 on standard displays, e.g. 1.25 at 125% DPI. */
     public static float getFbScaleX() { return fbScaleX; }
     public static float getFbScaleY() { return fbScaleY; }
 
@@ -544,18 +471,13 @@ public class GLUIRenderer {
                pointY >= rectY && pointY <= rectY + rectHeight;
     }
 
-    /**
-     * Draw a textured quad using the provided Texture object.
-     */
     public static void drawTexture(Texture tex, float x, float y, float width, float height) {
         if (tex == null) return;
-        tex.bind(); // uploads pending pixels if needed
+        tex.bind();
         setBatchTexture(tex.handle());
         quad(x, y, 0, 1,  x + width, y, 1, 1,  x + width, y + height, 1, 0,  x, y + height, 0, 0, 1, 1, 1, 1);
     }
 
-    /** Tinted variant of drawTexture — the texture is multiplied by the
-     *  given color (item color-tints, dyed icons). */
     public static void drawTexture(Texture tex, float x, float y, float width, float height,
                                    float r, float g, float b, float a) {
         if (tex == null) return;
@@ -564,8 +486,6 @@ public class GLUIRenderer {
         quad(x, y, 0, 1,  x + width, y, 1, 1,  x + width, y + height, 1, 0,  x, y + height, 0, 0, r, g, b, a);
     }
 
-    /** Textured arbitrary quad (4 corners, per-corner UV, flat shade).
-     *  Used by the isometric block-icon renderer. Corners c0..c3. */
     public static void drawTexturedQuad(Texture tex,
             float x1, float y1, float x2, float y2,
             float x3, float y3, float x4, float y4,

@@ -40,7 +40,7 @@ public class SingleplayerScreen extends Screen {
                 .color(Theme.GREEN[0], Theme.GREEN[1], Theme.GREEN[2], Theme.GREEN[3]));
 
         if (worlds.isEmpty()) {
-            String msg = "No worlds yet — create one!";
+            String msg = "No worlds yet; create one!";
             add(new Label(cx - GLUIRenderer.getTextWidth(msg) / 2f, h * 0.45f, msg)
                     .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]));
         }

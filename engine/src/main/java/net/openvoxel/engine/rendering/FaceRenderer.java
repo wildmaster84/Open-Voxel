@@ -161,15 +161,6 @@ public class FaceRenderer {
         return stairQuadsFromBoxes(upsideDown, List.of(halfBox(dir)));
     }
 
-    /**
-     * Corner-aware stair quads in STATE-facing space
-     * (0=N/-Z, 1=S/+Z, 2=E/+X, 3=W/-X). The stair's low side faces `facing`;
-     * its step sits on the opposite (back) half.
-     * kind: STAIR_STRAIGHT / STAIR_INNER / STAIR_OUTER.
-     * side: facing value (0-3) the quarter step extends toward (inner: the
-     * front-quarter extension; outer: which back quarter survives). Ignored
-     * for straight. Variants are cached — 4 facings x 2 up/down x 3 kinds x 4 sides.
-     */
     public static List<float[]> stairQuadsState(int facing, boolean upsideDown, int kind, int side) {
         int key = (facing & 3) | (upsideDown ? 4 : 0) | (kind << 3) | ((side & 3) << 5);
         return STAIR_VARIANT_CACHE.computeIfAbsent(key,
@@ -180,11 +171,6 @@ public class FaceRenderer {
         return stairQuadsFromBoxes(upsideDown, stairStepBoxes(facing, kind, side));
     }
 
-    /**
-     * Step-box footprints {x0, z0, x1, z1} for a stair variant — the single
-     * source of truth shared by the mesher (quads) and physics (collision
-     * boxes). kind: STAIR_STRAIGHT / STAIR_INNER / STAIR_OUTER.
-     */
     public static List<float[]> stairStepBoxes(int facing, int kind, int side) {
         int back = facing ^ 1;
         List<float[]> steps = new ArrayList<>(2);
@@ -202,7 +188,6 @@ public class FaceRenderer {
         return steps;
     }
 
-    /** Half-block footprint {x0, z0, x1, z1} toward the given state-facing dir. */
     private static float[] halfBox(int dir) {
         switch (dir & 3) {
             case 0:  return new float[]{0f,   0f,   1f,   0.5f}; // N: z 0..0.5
@@ -217,13 +202,6 @@ public class FaceRenderer {
                            Math.min(a[2], b[2]), Math.min(a[3], b[3])};
     }
 
-    /**
-     * Generic stair builder: full-footprint base slab + step boxes (each
-     * {x0, z0, x1, z1}, y from the up/down half). Straight stair = one half
-     * box; inner corner = half + quarter; outer corner = quarter. Base slab
-     * always emits its bottom; step boxes only when upside-down (otherwise
-     * the step bottom is buried in the base slab).
-     */
     public static List<float[]> stairQuadsFromBoxes(boolean upsideDown, List<float[]> stepBoxes) {
         final float y0a = upsideDown ? 0.5f : 0.0f;
         final float y1a = upsideDown ? 1.0f : 0.5f;
@@ -237,8 +215,6 @@ public class FaceRenderer {
         return quads;
     }
 
-    /** Six box quads (top, bottom?, -X, +X, -Z, +Z) with the stair family's
-     *  winding + UV conventions (side U along the horizontal axis, V = Y). */
     private static void appendBoxQuads(List<float[]> quads,
                                        float x0, float y0, float z0,
                                        float x1, float y1, float z1,
@@ -294,18 +270,8 @@ public class FaceRenderer {
         return t.isSolid() && !t.isFoliage(); // leaves don't cast AO
     }
 
-    // ---- doors ----
-
-    /** Door panel thickness (MC uses 3/16). */
     public static final float DOOR_T = 3f / 16f;
 
-    /**
-     * Panel edge (state-facing space: 0=N/-Z, 1=S/+Z, 2=E/+X, 3=W/-X) the
-     * door's thin panel hugs. Closed: the facing edge itself (panel toward
-     * the player who placed it). Open: rotated 90° around the hinge.
-     * Left hinge (viewed from outside): N→E, E→S, S→W, W→N.
-     * Right hinge (mirror):                      N→W, W→S, S→E, E→N.
-     */
     public static int doorPanelEdge(int facing, boolean open) {
         return doorPanelEdge(facing, open, false);
     }
@@ -329,7 +295,6 @@ public class FaceRenderer {
         }
     }
 
-    /** Panel footprint {x0, z0, x1, z1} for an edge (shared by quads + collision). */
     private static float[] doorBox2D(int edge) {
         final float T = DOOR_T;
         switch (edge & 3) {
@@ -340,14 +305,6 @@ public class FaceRenderer {
         }
     }
 
-    /**
-     * Door quads in strict face order 0-5 (top, bottom, -X, +X, -Z, +Z) so the
-     * mesher's quad-index == face-index assumption holds. UVs are box-relative:
-     * the two big panel faces get the full 0..1 texture, thin edges get a
-     * 0..DOOR_T slice (MC door-edge style). The seam between lower and upper
-     * halves is a degenerate (zero-area) quad: lower half drops its top strip,
-     * upper half drops its bottom strip, so the shared plane never z-fights.
-     */
     public static List<float[]> doorQuads(int facing, boolean open, boolean upper) {
         return doorQuads(facing, open, upper, false);
     }
@@ -359,7 +316,7 @@ public class FaceRenderer {
 
         List<float[]> quads = new ArrayList<>(6);
 
-        // Top (face 0) — degenerate on the lower half (interior seam).
+        // Top (face 0); degenerate on the lower half (interior seam).
         quads.add(upper
             ? writeQuad(
                 x0,y1,z1, x0-x0,z1-z0,
@@ -367,7 +324,7 @@ public class FaceRenderer {
                 x1,y1,z0, x1-x0,z0-z0,
                 x0,y1,z0, x0-x0,z0-z0)
             : degenQuad());
-        // Bottom (face 1) — degenerate on the upper half (interior seam).
+        // Bottom (face 1); degenerate on the upper half (interior seam).
         quads.add(!upper
             ? writeQuad(
                 x0,y0,z0, x0-x0,z0-z0,
@@ -404,8 +361,6 @@ public class FaceRenderer {
             x0,y1,z1, x0-x0,y1
         ));
 
-        // Right hinge mirrors the texture horizontally (MC door rule), so the
-        // handle sits opposite the hinge instead of on top of it.
         if (hingeRight) {
             for (float[] q : quads)
                 for (int i = 3; i < q.length; i += 5) q[i] = 1f - q[i];
@@ -413,12 +368,10 @@ public class FaceRenderer {
         return quads;
     }
 
-    /** Zero-area quad: rasterizes to nothing but keeps face indices aligned. */
     private static float[] degenQuad() {
         return writeQuad(0,0,0, 0,0, 0,0,0, 0,0, 0,0,0, 0,0, 0,0,0, 0,0);
     }
 
-    /** Door collision box (single thin AABB at the panel edge). */
     public static net.openvoxel.engine.physics.PhysicsEngine.AABB doorCollisionBox(int facing, boolean open) {
         return doorCollisionBox(facing, open, false);
     }
@@ -428,15 +381,6 @@ public class FaceRenderer {
         return new net.openvoxel.engine.physics.PhysicsEngine.AABB(b[0], 0f, b[1], b[2], 1f, b[3]);
     }
 
-    /**
-     * AO for one vertex of a boundary model quad, derived from the vertex's
-     * block-local position on the face plane instead of a corner index.
-     * Immune to quad winding and rotated/flipped
-     * model geometry. gx,gy,gz = the neighbor cell outside the face.
-     */
-    /** State probe for AO: the mesher passes its per-mesh neighborhood
-     *  context so the 3 probes per vertex index a resolved chunk grid
-     * instead of paying the world chunk-map hash each time. */
     public interface StateProbe {
         long at(int x, int y, int z);
     }
@@ -446,7 +390,6 @@ public class FaceRenderer {
         int ux = UAX[face][0],  uy = UAX[face][1],  uz = UAX[face][2];
         int vx = VAX[face][0],  vy = VAX[face][1],  vz = VAX[face][2];
 
-        // Project the local position onto the two tangent axes: 0 -> -1, 1 -> +1.
         int uSign = (lx * ux + ly * uy + lz * uz) < 0.5f ? -1 : 1;
         int vSign = (lx * vx + ly * vy + lz * vz) < 0.5f ? -1 : 1;
 
@@ -465,14 +408,6 @@ public class FaceRenderer {
         return 1.00f;
     }
 
-    /**
-     * Outward face of a baked 6-vert quad, or -1 for interior quads (stair
-     * steps' vertical faces). Derived from position, not winding: a quad is
-     * only cullable when all its verts lie on one block boundary plane
-     * (x=0, x=1, y=0, y=1, z=0, z=1). Static quad tables precompute this
-     * once at class init (see BlockShape.faceIndices); the mesher calls it
-     * only as the fallback for dynamic/custom shapes.
-     */
     public static int faceOfQuad(float[] v) {
         final float e = 1e-4f;
         boolean x0 = true, x1 = true, y0 = true, y1 = true, z0 = true, z1 = true;
@@ -494,11 +429,7 @@ public class FaceRenderer {
         return -1;
     }
 
-    /** Vertical slab quads: half-block panel facing one cardinal.
-     *  facing: 0=NORTH (-Z), 1=SOUTH (+Z), 2=EAST (+X), 3=WEST (-X).
-     *  The slab occupies the half closer to the facing direction. */
     public static List<float[]> verticalSlabQuads(int facing) {
-        // Facing direction determines which half of the block the slab occupies
         float x0, x1, z0, z1;
         switch (facing) {
             case 0: // NORTH: front half (z=0..0.5)

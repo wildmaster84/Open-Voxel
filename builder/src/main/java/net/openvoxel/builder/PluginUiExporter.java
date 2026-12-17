@@ -8,7 +8,7 @@ import java.util.Locale;
  * Generates paste-ready plugin code from a ScreenModel: a static class
  * that builds the screen through the server-driven Ui API (protocol v9,
  * ServerUiScreen on the client). Plugins ship the generated class; the
- * client needs nothing — the UI rides the normal SERVER_UI channel.
+ * client needs nothing; the UI rides the normal SERVER_UI channel.
  *
  * <p>The server UI model is flat (elements + percent positions), the
  * builder model is a tree, so the export flattens:
@@ -16,7 +16,7 @@ import java.util.Locale;
  *   <li>root widgets and panel children become absolutely-positioned
  *       elements (design px → panel percent)</li>
  *   <li>box containers (VBox/HBox/ScrollBox) become automatic vertical
- *       flow — the server UI's native layout</li>
+ *       flow; the server UI's native layout</li>
  *   <li>panels become solid rects; checkbox→toggle, slider→progress
  *       (read-only), images go through Ui assets</li>
  *   <li>widget types with no server-UI equivalent (itemslot, pingbars,
@@ -62,7 +62,7 @@ public final class PluginUiExporter {
           .append(" * element ids matching the builder widget ids. Elements with an id\n")
           .append(" * can be live-updated via player.updateUi(id, newText, newValue).\n")
           .append(" *\n")
-          .append(" * <p>Image sources are read from the plugin jar — ship the PNGs as\n")
+          .append(" * <p>Image sources are read from the plugin jar; ship the PNGs as\n")
           .append(" * plugin resources at the paths the builder referenced. */\n");
         sb.append("public final class ").append(cls).append(" {\n");
         sb.append("\tprivate ").append(cls).append("() {}\n\n");
@@ -195,7 +195,7 @@ public final class PluginUiExporter {
                 break;
             default:
                 sb.append("\t\t// '").append(m.type).append("' ").append(id)
-                  .append(" has no server-UI equivalent — skipped");
+                  .append(" has no server-UI equivalent; skipped");
                 positioned = false;
                 break;
         }

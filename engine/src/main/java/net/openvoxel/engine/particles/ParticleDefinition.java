@@ -8,34 +8,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Data-driven particle style, loaded from {@code resources/particles/<id>.json}
- * (the index file {@code particles/index.json} lists which files load).
- * Everything about a particle's look and motion lives here so new effects
- * are pure data — no engine changes.
- *
- * <pre>{
- *   "count": [14, 22],                        // burst size (burst mode)
- *   "rate": 0,                                // >0: emitter mode, particles/sec
- *   "lifetime": [0.5, 1.0],                   // seconds
- *   "size": [0.05, 0.10],                     // quad edge, blocks
- *   "shrink": true,                           // size -> 0 over life
- *   "gravity": 16,                            // blocks/s^2 (negative = rise)
- *   "drag": 0.98,                             // velocity kept per 1/60s
- *   "bounce": 0.35,                           // ground restitution (0 = none)
- *   "dieOnGround": true,                      // kill on solid contact instead
- *                                             // of passing through (weather)
- *   "stretch": 8,                             // quad height/width ratio along
- *                                             // WORLD up (rain streaks); 1 = square
- *   "velocity": { "base": [0, 3.5, 0],
- *                 "spread": [2.4, 2.0, 2.4] },
- *   "offset": [0.4, 0.4, 0.4],                // spawn jitter, blocks
- *   "color": { "from": "#texture",            // "#texture" = caller's tint
- *              "to": "#6b6b6b",               // optional lerp over life
- *              "variation": 0.18 },           // brightness jitter
- *   "alpha": [1.0, 0.6]                       // start -> end over life
- * }</pre>
- */
 public final class ParticleDefinition {
     public String id;
     public int countMin = 8, countMax = 14;
@@ -52,15 +24,14 @@ public final class ParticleDefinition {
     public float spreadX = 2.2f, spreadY = 1.8f, spreadZ = 2.2f;
     public float offX = 0.4f, offY = 0.4f, offZ = 0.4f;
     public int colorFrom = 0xFFFFFF;
-    public int colorTo = -1;            // -1 = hold colorFrom
-    public boolean colorFromTexture;    // from == "#texture"
+    public int colorTo = -1;
+    public boolean colorFromTexture;
     public float colorVariation = 0.12f;
     public float alphaStart = 1f, alphaEnd = 0f;
 
     private static final Map<String, ParticleDefinition> REGISTRY = new HashMap<>();
     private static boolean loaded;
 
-    /** The def for an id, or null (unknown ids are silent no-ops at spawn). */
     public static ParticleDefinition get(String id) {
         ensureLoaded();
         return REGISTRY.get(id);
@@ -81,7 +52,7 @@ public final class ParticleDefinition {
                 }
             }
         } catch (Exception e) {
-            System.err.println("[particles] index.json missing/unreadable — no particle styles loaded");
+            System.err.println("[particles] index.json missing/unreadable; no particle styles loaded");
         }
     }
 

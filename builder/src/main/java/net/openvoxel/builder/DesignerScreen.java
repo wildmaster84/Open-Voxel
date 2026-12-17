@@ -245,7 +245,7 @@ public class DesignerScreen extends Screen {
         refreshDesignSizeFields();
         try {
             ProjectStore.save(model);
-            setStatus("imported " + model.name + " — project saved"
+            setStatus("imported " + model.name + "; project saved"
                     + (r.warnings.isEmpty() ? "" : " (" + r.warnings.size() + " skipped, see log)"));
         } catch (IOException e) {
             setStatus("imported " + model.name + " but save failed: " + e.getMessage());

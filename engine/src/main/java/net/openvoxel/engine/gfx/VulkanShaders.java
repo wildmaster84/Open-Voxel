@@ -11,24 +11,9 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * GLSL→SPIR-V compilation for the Vulkan backend, honoring the Gfx
- * createProgram contract: the SAME GLSL 330 sources the GL backend
- * compiles. Loose uniform declarations are rewritten into one anonymous
- * std140 uniform block (binding 1) — anonymous block members are visible
- * under their own names, so shader bodies are untouched — and samplers
- * get an explicit binding. Uniform byte offsets are computed from the
- * parsed declarations with std140 rules: we generated the block, so we
- * know its layout without SPIR-V reflection.
- *
- * The block is the UNION of both stages' uniforms (vertex declarations
- * first, then fragment-only ones) and is injected identically into both
- * stages, so both SPIR-V modules agree on the interface.
- */
 final class VulkanShaders {
     private VulkanShaders() {}
 
-    /** One uniform: GLSL type + std140 offset/size in the merged block. */
     static final class Uniform {
         final String type;
         final int offset;
@@ -41,26 +26,23 @@ final class VulkanShaders {
     static final class Compiled {
         final ByteBuffer vertexSpv;
         final ByteBuffer fragmentSpv;
-        final Map<String, Uniform> uniforms; // name -> uniform (std140)
-        final int blockSize;                 // std140 block size, 0 = no uniforms
+        final Map<String, Uniform> uniforms;
+        final int blockSize;
         final boolean hasSampler;
         Compiled(ByteBuffer v, ByteBuffer f, Map<String, Uniform> u, int bs, boolean s) {
             vertexSpv = v; fragmentSpv = f; uniforms = u; blockSize = bs; hasSampler = s;
         }
     }
 
-    /** `uniform TYPE a, b, c;` — declarator lists included (our sources use them). */
     private static final Pattern UNIFORM = Pattern.compile("^\\s*uniform\\s+(\\w+)\\s+([^;]+);");
 
     static Compiled compile(String vertexSrc, String fragmentSrc) {
-        LinkedHashMap<String, String> types = new LinkedHashMap<>(); // name -> glsl type
+        LinkedHashMap<String, String> types = new LinkedHashMap<>();
         boolean hasSampler = collect(vertexSrc, types) | collect(fragmentSrc, types);
 
         String[] rw = rewrite(vertexSrc, fragmentSrc);
         String v = rw[0], f = rw[1];
 
-        // Prefer build-time-baked SPIR-V (ShaderBake during mvn package) —
-        // the shaded client jar excludes lwjgl-shaderc's ~11 MB of natives.
         String hash = pairHash(v, f);
         ByteBuffer vSpv = loadPrecompiled(hash, true);
         ByteBuffer fSpv = loadPrecompiled(hash, false);
@@ -75,9 +57,6 @@ final class VulkanShaders {
         return new Compiled(vSpv, fSpv, uniforms, std140Size(types), hasSampler);
     }
 
-    /** Applies the full GLSL→Vulkan rewrite pipeline (uniform merge, z
-     *  remap, version bump, location assignment) without compiling. Shared
-     *  with ShaderBake so baked keys match runtime lookups exactly. */
     static String[] rewrite(String vertexSrc, String fragmentSrc) {
         LinkedHashMap<String, String> types = new LinkedHashMap<>();
         collect(vertexSrc, types);
@@ -85,10 +64,8 @@ final class VulkanShaders {
         String block = null;
         if (!types.isEmpty()) block = buildBlock(types);
         String v = inject(vertexSrc, block);
-        v = remapZ(v); // GL clip z [-w,w] → Vulkan [0,w]
+        v = remapZ(v);
         String f = inject(fragmentSrc, block);
-        // GLSL 330 links varyings by name and has no binding on UBOs;
-        // SPIR-V needs explicit locations and 450 for block bindings.
         v = fixVersion(v);
         f = fixVersion(f);
         Map<String, Integer> iface = new LinkedHashMap<>();
@@ -97,7 +74,6 @@ final class VulkanShaders {
         return new String[]{v, f};
     }
 
-    /** Stable key for a rewritten pair: first 8 bytes of SHA-256, hex. */
     static String pairHash(String v, String f) {
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
@@ -111,7 +87,6 @@ final class VulkanShaders {
         }
     }
 
-    /** Loads baked SPIR-V from shaders/spv/<hash>.[v|f].spv, or null. */
     private static ByteBuffer loadPrecompiled(String hash, boolean vert) {
         String name = "shaders/spv/" + hash + (vert ? ".v.spv" : ".f.spv");
         java.io.InputStream in = VulkanShaders.class.getClassLoader().getResourceAsStream(name);
@@ -129,15 +104,10 @@ final class VulkanShaders {
         }
     }
 
-    /** Bake entry point: compiles one rewritten stage via shaderc (build
-     *  classpath only). */
     static ByteBuffer compileForBake(String src, int kind, String what) {
         return compileStage(src, kind, what);
     }
 
-    /** Collects non-sampler uniform declarations into {@code types}
-     *  (first-seen order; a name in both stages is one uniform).
-     *  Returns whether any sampler was seen. */
     private static boolean collect(String src, LinkedHashMap<String, String> types) {
         boolean sampler = false;
         for (String line : src.split("\n")) {
@@ -162,10 +132,6 @@ final class VulkanShaders {
         return sb.toString();
     }
 
-    /** Rewrites the source: sampler declarations gain binding 0, loose
-     *  uniform declarations are removed, and the merged block is
-     *  inserted where the first one was (all our sources declare
-     *  uniforms before use). */
     private static String inject(String src, String block) {
         List<String> out = new ArrayList<>();
         int insertAt = -1;
@@ -180,16 +146,12 @@ final class VulkanShaders {
             if (insertAt < 0) insertAt = out.size();
         }
         if (block != null) {
-            if (insertAt < 0) insertAt = out.size(); // stage without its own uniforms
+            if (insertAt < 0) insertAt = out.size();
             for (String l : block.split("\n", -1)) out.add(insertAt++, l);
         }
         return String.join("\n", out);
     }
 
-    /** Appends the GL→Vulkan depth-range remap after every gl_Position
-     *  assignment (all our vertex shaders assign on one line). Handles
-     *  the far-plane overlay trick too: original z=w maps to z'=w, the
-     *  same NDC z=1.0 it had in GL. */
     private static String remapZ(String src) {
         StringBuilder out = new StringBuilder(src.length() + 96);
         for (String line : src.split("\n", -1)) {
@@ -200,7 +162,7 @@ final class VulkanShaders {
                     int semi = line.indexOf(';', eq);
                     if (semi < 0) {
                         throw new IllegalStateException(
-                                "gl_Position assignment spans lines — unsupported for Vulkan preprocessing:\n" + line);
+                                "gl_Position assignment spans lines; unsupported for Vulkan preprocessing:\n" + line);
                     }
                     out.append(line, 0, semi + 1);
                     out.append(" gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;");
@@ -214,21 +176,16 @@ final class VulkanShaders {
         return out.toString();
     }
 
-    /** `#version 330 core` → `#version 450 core`. 450 is required for
-     *  `binding` on uniform blocks; the 330 syntax we use is valid 450. */
     private static String fixVersion(String src) {
         return src.replaceFirst("(?m)^#version.*$", "#version 450 core");
     }
 
-    /** Top-level varying declaration, optional layout/interpolation
-     *  qualifiers: `[layout(location=N)] [flat|smooth|noperspective] (in|out) TYPE NAME;` */
     private static final Pattern VARYING = Pattern.compile(
             "^\\s*(?:layout\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*)?"
                     + "(?:(flat|smooth|noperspective|centroid)\\s+)?"
                     + "(in|out)\\s+(\\w+)\\s+(\\w+)\\s*;");
 
-    /** Assigns locations to unqualified vertex `out` declarations and
-     *  records the stage interface (name → location). */
+
     private static String assignVertexOutLocations(String src, Map<String, Integer> iface) {
         StringBuilder sb = new StringBuilder(src.length() + 64);
         int next = 0;
@@ -249,8 +206,6 @@ final class VulkanShaders {
         return sb.toString();
     }
 
-    /** Fragment `in` declarations get the location of the same-named vertex
-     *  `out`; fragment `out` declarations get sequential locations. */
     private static String assignFragmentLocations(String src, Map<String, Integer> iface) {
         StringBuilder sb = new StringBuilder(src.length() + 64);
         int nextOut = 0;
@@ -268,7 +223,7 @@ final class VulkanShaders {
                         sb.append("layout(location=").append(loc).append(") ").append(line.trim()).append('\n');
                         continue;
                     }
-                } else { // out (fragment color attachments)
+                } else {
                     int loc = m.group(1) != null ? Integer.parseInt(m.group(1)) : nextOut;
                     nextOut = loc + 1;
                     if (m.group(1) == null) {
@@ -281,8 +236,6 @@ final class VulkanShaders {
         }
         return sb.toString();
     }
-
-    // ---- std140 layout ----
 
     private static int alignOf(String type) {
         switch (type) {
@@ -327,14 +280,12 @@ final class VulkanShaders {
         return (offset + 15) & ~15;
     }
 
-    // ---- shaderc ----
-
     private static ByteBuffer compileStage(String src, int kind, String what) {
         try {
             return compileStageShaderc(src, kind, what);
         } catch (NoClassDefFoundError e) {
             throw new IllegalStateException("[vulkan] no baked SPIR-V for this shader and "
-                    + "lwjgl-shaderc is not on the classpath — rebuild the client jar "
+                    + "lwjgl-shaderc is not on the classpath; rebuild the client jar "
                     + "(ShaderBake runs during mvn package)", e);
         }
     }

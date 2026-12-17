@@ -11,16 +11,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Item registry — the item counterpart of BlockType. Int ids on the wire,
- * string names on top. Definitions are data-driven (items/items.json, see
- * ItemLoader); every BlockType also gets an implicit place-block item so
- * the existing block gameplay flows through the same system.
- *
- * Id space: regular items take ids from 1 up (explicit or auto); block
- * items live at BLOCK_ITEM_BASE + blockType.getId() so the two never
- * collide.
- */
 public final class Material {
     public enum Behavior { NONE, PLACE_BLOCK, PLACE_ENTITY, OPEN_INVENTORY }
 
@@ -33,15 +23,14 @@ public final class Material {
 
     private final int id;
     private final String name;
-    private final String modelPath;    // .bbmodel; null -> flat texture icon
-    private final String texturePath;  // null -> block items fall back to the block's own texture
+    private final String modelPath;
+    private final String texturePath;
     private final int maxStack;
-    private final Set<String> tags;    // e.g. "book", "potion" — containers filter on these
+    private final Set<String> tags;
     private final Behavior behavior;
-    private final String behaviorTarget; // block name / entity type / inventory id
-    private final boolean animated;      // model carries the single "animation" key
-    private final BlockType block;       // non-null only for implicit block items
-    /** True when learned from a server ITEM_REGISTRY push (cleared on leave). */
+    private final String behaviorTarget;
+    private final boolean animated;
+    private final BlockType block;
     private boolean syncedFromServer;
 
     private Material(int id, String name, String modelPath, String texturePath, int maxStack,
@@ -59,9 +48,6 @@ public final class Material {
         this.block = block;
     }
 
-    // ---- registry ----
-
-    /** Registers an item definition. explicitId <= 0 auto-assigns. */
     public static synchronized Material register(String name, int explicitId, String modelPath,
                                                  String texturePath, int maxStack, Set<String> tags,
                                                  Behavior behavior, String behaviorTarget,
@@ -81,7 +67,6 @@ public final class Material {
         return m;
     }
 
-    /** The implicit place-block item for a BlockType; idempotent. */
     public static synchronized Material registerBlockItem(BlockType b) {
         String name = "block:" + b.name().toLowerCase(Locale.ROOT);
         Material existing = BY_NAME.get(name);
@@ -94,18 +79,15 @@ public final class Material {
         return m;
     }
 
-    // ---- server-synced registry (v12) ----
-
-    /** One custom-material definition from the server's ITEM_REGISTRY push. */
     public static final class SyncedDef {
         public final String name;
         public final int id;
-        public final String modelPath;      // null = none
-        public final String texturePath;    // null = none
+        public final String modelPath;
+        public final String texturePath;
         public final int maxStack;
         public final Set<String> tags;
         public final Behavior behavior;
-        public final String behaviorTarget; // null = none
+        public final String behaviorTarget;
         public final boolean animated;
 
         public SyncedDef(String name, int id, String modelPath, String texturePath,
@@ -123,22 +105,13 @@ public final class Material {
         }
     }
 
-    /** Customs learned from the current server (removed on leave). */
     private static final java.util.List<Material> syncedAdded = new java.util.ArrayList<>();
-    /** Locally-registered customs displaced by a server push (restored on
-     *  leave so the integrated server's registry comes back intact). */
     private static final java.util.List<Material> syncedDisplaced = new java.util.ArrayList<>();
 
-    /** v12: applies the server's custom-material set for THIS connection.
-     *  The push is authoritative — joining a different server replaces the
-     *  synced set instead of colliding with leftovers from the previous
-     *  session (singleplayer -> multiplayer used to crash on id conflicts).
-     *  An identical re-send (the integrated server shares this JVM registry)
-     *  is a no-op. Call at join, before any stack-bearing packet. */
     public static synchronized void applySyncedRegistry(java.util.List<SyncedDef> defs) {
         java.util.List<Material> customs = new java.util.ArrayList<>();
         for (Material m : BY_NAME.values()) if (m.block() == null) customs.add(m);
-        if (sameSet(defs)) return; // same server (or integrated resend)
+        if (sameSet(defs)) return; 
         for (Material m : customs) {
             BY_ID.remove(m.id);
             BY_NAME.remove(m.name);
@@ -153,10 +126,7 @@ public final class Material {
             syncedAdded.add(m);
         }
     }
-
-    /** Drops the current server's synced materials and restores the local
-     *  baseline. Call when leaving a multiplayer session; no-op in
-     *  singleplayer (the integrated registry IS the local baseline). */
+	
     public static synchronized void clearSyncedRegistry() {
         for (Material m : syncedAdded) {
             BY_ID.remove(m.id);
@@ -170,7 +140,6 @@ public final class Material {
         syncedDisplaced.clear();
     }
 
-    /** True when the registry's custom set already matches the push exactly. */
     private static boolean sameSet(java.util.List<SyncedDef> defs) {
         int customs = 0;
         for (Material m : BY_NAME.values()) if (m.block() == null) customs++;
@@ -202,7 +171,6 @@ public final class Material {
     public Behavior behavior()      { return behavior; }
     public String behaviorTarget()  { return behaviorTarget; }
     public boolean animated()       { return animated; }
-    /** The block this item places, or null for non-block items. */
     public BlockType block()        { return block; }
     public boolean isBlockItem()    { return block != null; }
 }

@@ -9,18 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Imports BlockBench .bbmodel files as custom player models. Validates with
- * the same caps the auth server enforces at upload (defense in depth: the
- * network is never trusted), then bakes through the shared ModelBuilder.
- *
- * Supported subset: box-UV cubes (from/to/uv_offset) under named groups in
- * the outliner (group origin = pivot, nested groups compose pivots). Root-
- * level cubes render static. Group names bind animation (head, arm_l, ...).
- */
 public final class CustomModel {
-
-    // Same contract as the auth server's MODEL_LIMITS.
     private static final int MAX_CUBES = 128;
     private static final float MAX_CUBE_SIZE = 32f;
     private static final float HALF_FOOTPRINT = 24f;
@@ -31,8 +20,7 @@ public final class CustomModel {
 
     public static final class Loaded {
         public final ModelData data;
-        public final String texturePath; // extracted embedded skin, or null for default
-        /** Bone animations from the .bbmodel; empty when the file has none. */
+        public final String texturePath;
         public final java.util.List<ModelAnimation> animations;
         Loaded(ModelData data, String texturePath, java.util.List<ModelAnimation> animations) {
             this.data = data; this.texturePath = texturePath;
@@ -40,7 +28,6 @@ public final class CustomModel {
         }
     }
 
-    /** Parses + validates + bakes. Returns null (logging the reason) on any problem. */
     public static Loaded parse(String text) {
         Map<String, Object> root;
         try {
@@ -61,8 +48,6 @@ public final class CustomModel {
             return null;
         }
 
-        // Texture: physical size from the first texture entry (fallback: 2x
-        // the UV resolution, which is how 128px skins pair with a 64 grid).
         Map<String, Object> res = Json.obj(root.get("resolution"));
         double resW = res != null ? Json.num(res.get("width"), 64) : 64;
         if (resW <= 0) resW = 64;
@@ -85,16 +70,9 @@ public final class CustomModel {
             System.out.println("[CustomModel] texture size out of range: " + texW + "x" + texH);
             return null;
         }
-        // Pixels per model unit, in the Minecraft skin grid. MC box-UV layouts are
-        // always authored on the classic 64x64 grid (head at 0,0; body 16,16; arms
-        // 40,16; legs 0,16); the texture itself may be 64x64 or an HD multiple.
-        // BlockBench's `resolution` field does NOT reliably reflect that grid — it
-        // bumps to 128 when a 128px texture is loaded even though the uv_offset
-        // values stay in the 64 grid — so scale directly from the texture width:
-        // 1 unit = 1px on a 64-wide skin, 2px on a 128-wide skin.
+
         float pxPerUnit = (float) (texW / 64.0);
 
-        // Index cubes by uuid. Value: {x0,y0,z0,x1,y1,z1, uvU, uvV, inflate} (uv in 64-grid units).
         Map<String, float[]> cubes = new HashMap<>();
         float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         int index = 0;
@@ -106,7 +84,7 @@ public final class CustomModel {
             if (!Json.bool(el.get("box_uv"), false)) {
                 System.out.println("[CustomModel] rejected: element '" + elName
                         + "' (" + index + ") is " + (elType != null ? elType : "not box UV")
-                        + " — only box UV cubes are supported (convert meshes/sprites to cubes in BlockBench)");
+                        + "; only box UV cubes are supported (convert meshes/sprites to cubes in BlockBench)");
                 return null;
             }
             List<Object> from = Json.arr(el.get("from")), to = Json.arr(el.get("to"));
@@ -114,7 +92,7 @@ public final class CustomModel {
                 System.out.println("[CustomModel] rejected: element '" + elName
                         + "' (" + index + ") has no from/to box bounds"
                         + (elType != null ? " (type '" + elType + "')" : "")
-                        + " — meshes and sprites are not supported, only cubes");
+                        + "; meshes and sprites are not supported, only cubes");
                 return null;
             }
             float[] c = new float[9];
@@ -152,9 +130,6 @@ public final class CustomModel {
             return null;
         }
 
-        // BlockBench 5.0 moved group names/origins out of the outliner into
-        // a top-level "groups" array (the outliner keeps only uuid+children).
-        // Index that first; 4.x files keep the fields inline in the outliner.
         Map<String, Map<String, Object>> groupMeta = new HashMap<>();
         List<Object> groups = Json.arr(root.get("groups"));
         if (groups != null) {
@@ -165,17 +140,14 @@ public final class CustomModel {
             }
         }
 
-        // Walk the outliner: groups become parts (pivot = composed origins),
-        // root-level cubes become one static part.
         ModelBuilder builder = new ModelBuilder(texW, texH, pxPerUnit);
-        builder.beginPart("", 0, 0, 0); // static bucket for root cubes
+        builder.beginPart("", 0, 0, 0);
         List<Object> outliner = Json.arr(root.get("outliner"));
         if (outliner != null) {
             for (Object entry : outliner)
                 walk(entry, cubes, groupMeta, builder, 0, 0, 0, pxPerUnit);
         }
 
-        // Animations: parse each entry; bad ones are skipped individually.
         java.util.List<ModelAnimation> animations = new java.util.ArrayList<>();
         List<Object> anims = Json.arr(root.get("animations"));
         if (anims != null) {
@@ -199,7 +171,6 @@ public final class CustomModel {
         }
         Map<String, Object> group = Json.obj(entry);
         if (group == null) return;
-        // 5.0: name/origin live in the top-level groups array; 4.x: inline.
         Map<String, Object> meta = groupMeta.getOrDefault(Json.str(group.get("uuid")), group);
         String groupUuid = Json.str(group.get("uuid"));
         List<Object> origin = Json.arr(meta.get("origin"));

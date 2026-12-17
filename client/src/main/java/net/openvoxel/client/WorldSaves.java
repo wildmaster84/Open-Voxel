@@ -15,14 +15,6 @@ import java.util.Properties;
 import java.util.Random;
 import java.util.stream.Stream;
 
-/**
- * Singleplayer world registry. Each world lives at ./saves/&lt;folder&gt;/
- * with a world.dat (chunk data, written by the integrated server) and a
- * world.properties (name/seed/created/lastPlayed, written here).
- *
- * One-time migration: a legacy ./world directory (pre-multiple-worlds
- * singleplayer) is moved to ./saves/My World on first scan.
- */
 public final class WorldSaves {
     private static final File SAVES_DIR = new File("./saves");
     private static final File LEGACY_DIR = new File("./world");
@@ -36,13 +28,11 @@ public final class WorldSaves {
         public long seed;
         public long created;
         public long lastPlayed;
-        /** Protocol.MODE_SURVIVAL (0) or MODE_CREATIVE (1); default creative. */
         public int gameMode = net.openvoxel.engine.net.Protocol.MODE_CREATIVE;
 
         Entry(File dir) { this.dir = dir; }
     }
 
-    /** All known worlds, most-recently-played first. */
     public static List<Entry> list() {
         migrateLegacy();
         List<Entry> out = new ArrayList<>();
@@ -61,12 +51,10 @@ public final class WorldSaves {
         return out;
     }
 
-    /** Create a new world folder + metadata. Returns the entry to play. */
     public static Entry create(String name, long seed) {
         return create(name, seed, net.openvoxel.engine.net.Protocol.MODE_CREATIVE);
     }
 
-    /** Create a new world folder + metadata with a game mode. */
     public static Entry create(String name, long seed, int gameMode) {
         if (name == null || name.trim().isEmpty()) name = "New World";
         name = name.trim();
@@ -82,14 +70,10 @@ public final class WorldSaves {
         return e;
     }
 
-    /** Persist metadata edits from the world-options screen (rename,
-     *  game mode). The save folder name never changes — display name is
-     *  metadata only, MC-style. */
     public static void save(Entry e) {
         saveMeta(e);
     }
 
-    /** Update the last-played timestamp (called on join). */
     public static void touch(Entry e) {
         e.lastPlayed = System.currentTimeMillis();
         saveMeta(e);
@@ -98,9 +82,6 @@ public final class WorldSaves {
     public static void delete(Entry e) {
         try {
             if (e.dir.exists()) {
-                // try-with-resources: Files.walk holds a directory handle,
-                // and an unclosed stream can keep the tree undeletable
-                // (Windows). Log per-file failures instead of ignoring them.
                 try (Stream<Path> stream = Files.walk(e.dir.toPath())) {
                     stream.sorted(Comparator.reverseOrder())
                             .forEach(p -> {
@@ -115,7 +96,6 @@ public final class WorldSaves {
         }
     }
 
-    /** Blank/non-numeric seed text -> random or hashed, MC-style. */
     public static long parseSeed(String text) {
         if (text == null) return new Random().nextLong();
         String t = text.trim();
@@ -131,15 +111,15 @@ public final class WorldSaves {
 
     private static void migrateLegacy() {
         try {
-            if (SAVES_DIR.exists()) return;                 // migration already ran (or user has saves)
+            if (SAVES_DIR.exists()) return;
             File legacyDat = new File(LEGACY_DIR, "world.dat");
-            if (!legacyDat.exists()) return;                // nothing to migrate
+            if (!legacyDat.exists()) return;
             File dest = uniqueDir("My World");
             if (!SAVES_DIR.mkdirs()) return;
             Files.move(LEGACY_DIR.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE);
             Entry e = new Entry(dest);
             e.name = "My World";
-            e.seed = 2025L;                                 // the old hardcoded singleplayer seed
+            e.seed = 2025L;
             e.created = legacyDat.lastModified();
             e.lastPlayed = e.created;
             saveMeta(e);

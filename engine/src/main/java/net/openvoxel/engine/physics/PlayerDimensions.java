@@ -1,8 +1,5 @@
 package net.openvoxel.engine.physics;
 
-/** Single source of truth for the player collision box. InputHandler
- *  (placement checks) and PhysicsEngine (movement) must agree — duplicating
- *  these constants made them drift before. */
 public final class PlayerDimensions {
     private PlayerDimensions() {}
 

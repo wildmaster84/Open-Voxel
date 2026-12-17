@@ -8,23 +8,13 @@ import java.io.IOException;
 import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.nbt.NbtCompound;
 
-/**
- * Entity serialization. One length-prefixed record per entity so unknown
- * future types can be skipped without breaking the stream. Save ids come
- * from EntityType (append-only).
- */
 public final class EntityIO {
 
     public static final int MAGIC = 0x4F564554; // 'OVET'
-    // v2: positions are f64 (infinite world). v1 files are rejected on load.
-    // Player records now TRAIL inventory + hand stacks (NBT). Records are
-    // length-framed by the caller, so older readers skip the new bytes and
-    // newer readers treat EOF as "empty inventory" — no version bump.
     public static final int VERSION = 2;
 
     private EntityIO() {}
 
-    /** Serializes one entity (no length prefix — the caller frames records). */
     public static void write(DataOutputStream out, Entity e) throws IOException {
         out.writeInt(e.type.id);
         out.writeInt(e.entityId);
@@ -63,8 +53,6 @@ public final class EntityIO {
         return in.readBoolean() ? ItemStack.fromNbt(NbtCompound.read(in)) : null;
     }
 
-    /** Reads one entity record (payload AFTER the length prefix). Returns
-     *  null for unknown type ids (forward-compat: records are skippable). */
     public static Entity read(DataInputStream in) throws IOException {
         int typeId = in.readInt();
         int entityId = in.readInt();
@@ -82,17 +70,17 @@ public final class EntityIO {
                 p.setMainHand(readHand(in));
                 p.setOffHand(readHand(in));
             } catch (EOFException preInventoryRecord) {
-                // Record written before inventories existed: empty hands.
+
             }
             try {
                 p.gameMode = in.readUnsignedByte();
             } catch (EOFException preGameModeRecord) {
-                // Record written before gamemode existed: keep default.
+
             }
             e = p;
         } else if (typeId == EntityType.ITEM.id) {
             ItemStack stack = ItemStack.fromNbt(NbtCompound.read(in));
-            if (stack == null) return null; // unknown material — drop the record
+            if (stack == null) return null;
             ItemEntity it = new ItemEntity(stack);
             it.age = in.readInt();
             it.pickupDelay = in.readInt();

@@ -3,21 +3,11 @@ package net.openvoxel.client;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * Launcher-passed identity + engine args. The launcher starts the jar with:
- *   --username X --uuid Y --token T --authserver https://open-voxel.net
- * plus engine args: --vsync N --render-distance N
- *
- * The device id is deliberately NOT an arg (command lines are readable by
- * any process on the machine): the game derives it locally from the OS
- * machine UUID, the exact value the launcher derives and pins at login.
- */
 public class SessionInfo {
-    public final String username;   // null = offline mode (no launcher login)
+    public final String username; 
     public final String uuid;
     public final String token;
     public final String authServer;
-    /** Device fingerprint for the session lock, always derived locally. */
     public final String deviceId;
     public final int vsync;
     public final int renderDistance;
@@ -34,11 +24,6 @@ public class SessionInfo {
 
     public boolean isLoggedIn() { return username != null && token != null; }
 
-    /** sha256 of the OS machine UUID (Windows MachineGuid, Linux
-     *  /etc/machine-id), trimmed + lowercased — MUST stay byte-identical
-     *  to the launcher's derivation (src/DeviceId.h). If neither source
-     *  is readable, a random id persisted in the user home so it stays
-     *  stable per machine. */
     private static String localDeviceId() {
         try {
             String raw = null;
@@ -57,7 +42,7 @@ public class SessionInfo {
             if (raw != null && !raw.isEmpty())
                 return "sha256:" + sha256(raw.trim().toLowerCase(java.util.Locale.ROOT));
         } catch (Exception ignored) {}
-        try { // persisted random fallback
+        try {
             java.io.File f = new java.io.File(System.getProperty("user.home"), ".openvoxel-device");
             if (f.isFile()) return new String(java.nio.file.Files.readAllBytes(f.toPath())).trim();
             String id = "rand:" + java.util.UUID.randomUUID().toString().replace("-", "")
@@ -65,7 +50,7 @@ public class SessionInfo {
             java.nio.file.Files.writeString(f.toPath(), id);
             return id;
         } catch (Exception e) {
-            return "rand:" + java.util.UUID.randomUUID(); // unstable last resort
+            return "rand:" + java.util.UUID.randomUUID();
         }
     }
 

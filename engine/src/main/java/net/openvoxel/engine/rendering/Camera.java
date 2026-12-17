@@ -14,17 +14,9 @@ import net.openvoxel.engine.world.block.BlockType;
 import net.openvoxel.engine.world.block.BlockState;
 
 public class Camera {
-    /** World position, f64 — f32 quantized past ~16.7M blocks (the far-world
-     *  shake). The view matrix carries NO translation; the renderer places
-     *  geometry relative to this position with f64 subtraction. */
     private final Vector3d position;
     private float pitch, yaw;
     private Matrix4f projection;
-    /** Cached view matrix — getViewMatrix() used to allocate a Matrix4f +
-     *  2 Vector3f per call, and it is called several times per frame. The
-     *  view depends ONLY on pitch/yaw/thirdPersonMode (it carries no
-     *  translation, so position never invalidates it); recomputed on a
-     *  dirty flag. Callers must treat the returned matrix as read-only. */
     private final Matrix4f viewMatrix = new Matrix4f();
     private boolean viewDirty = true;
     private static final Vector3f AXIS_X = new Vector3f(1, 0, 0);
@@ -33,8 +25,6 @@ public class Camera {
     private final float NEAR = 0.1f;
     private final float FAR = 1000f;
     private int width, height, renderDistance;
-    /** Bumped by setAspect (the framebuffer-size callback) so callers can
-     *  cache window-size queries and refresh only on resize. */
     private int viewportRevision;
     private World world;
     private InputHandler input;
@@ -56,20 +46,11 @@ public class Camera {
         this.input = input;
     }
 
-    /** Cached — recompute only when pitch/yaw/third-person changed. The
-     *  returned instance is SHARED: callers must not mutate it (all current
-     *  callers only read / copy out of it). */
     public Matrix4f getViewMatrix() {
         if (viewDirty) {
             Matrix4f view = viewMatrix;
             boolean front = thirdPersonMode == 2;
             view.identity()
-                // F5 boom (must be FIRST — before rotations, the whole scene
-                // shifts 4 blocks along view z so the player sits in front of the
-                // camera; appending it after R swings the player in an arc and
-                // jams the model into the near plane). Back view booms -z; front
-                // view booms +z and mirrors yaw/pitch so the camera faces the
-                // player.
                 .translate(0f, 0f, thirdPersonMode == 0 ? 0f : -4f)
                 .rotate((float)Math.toRadians(front ? -pitch : pitch), AXIS_X)
                 .rotate((float)Math.toRadians(front ? yaw + 180f : yaw), AXIS_Y);
@@ -78,14 +59,10 @@ public class Camera {
         return viewMatrix;
     }
 
-    /** Cached projection — recomputed by setAspect. The returned instance is
-     *  SHARED: callers must not mutate it (all current callers only read /
-     *  copy out of it). */
     public Matrix4f getProjectionMatrix() {
         return projection;
     }
 
-    /** Eye height above the feet position, for camera-relative rendering. */
     public static final double EYE_OFFSET = 1.6;
 
     public Vector3d getPosition() {
@@ -122,7 +99,6 @@ public class Camera {
         viewportRevision++;
     }
 
-    /** Monotonic counter of viewport changes (see setAspect). */
     public int getViewportRevision() { return viewportRevision; }
     
     public int[] getAspect() {
@@ -133,19 +109,10 @@ public class Camera {
         return renderDistance;
     }
 
-    /** Live update — World/Renderer read this every frame, so chunk
-     *  load/unload and fog follow immediately, no rebuild needed. */
     public void setRenderDistance(int renderDistance) {
         this.renderDistance = renderDistance;
     }
 
-    /**
-     * F5 view mode: 0 = first person, 1 = third person (behind), 2 = third
-     * person (front, facing the player — MC-style). In front mode the camera
-     * boom moves to +z, yaw is mirrored 180° and pitch is inverted so the
-     * camera keeps tracking the player's face while mouse movement feels
-     * natural (MC behaviour).
-     */
     private int thirdPersonMode = 0;
     public boolean isThirdPerson() { return thirdPersonMode != 0; }
     public boolean isThirdPersonFront() { return thirdPersonMode == 2; }
@@ -174,7 +141,6 @@ public class Camera {
         final int lz = Math.floorMod(h.z, Chunk.SIZE);
         
         AbstractBlock picked = c.getBlock(lx, h.y, lz);
-        // Structural halves (door top) pick as their item form.
         if (picked != null && picked.getType() != null
                 && picked.getType().pickResult() != picked.getType()) {
             this.block = new AbstractBlock(picked.getType().pickResult());

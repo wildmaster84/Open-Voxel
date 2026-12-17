@@ -13,26 +13,15 @@ import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * F3 debug overlay (Minecraft-style): fps, frame-time spikes, memory,
- * CPU/thread counts, chunk + mesh stats, position/facing, and any lines
- * registered via {@link DebugInfo}. Drawn directly by the engine loop —
- * deliberately NOT a UIManager GUI, so it never captures the cursor, pauses
- * input, or interferes with the pause/inventory menus.
- */
 public final class DebugOverlay {
 
-    // ---- frame timing (updated from the engine loop every frame) ----
     private static volatile float frameMs1, frameMs5, frameMs15;
-    /** Milliseconds of the worst frame in the last refresh window. */
     private static volatile float worstFrameMs;
     private static float worstAccum;
     private static int frameCount;
 
-    // ---- per-phase timing (engine loop feeds these every frame) ----
     private static volatile float phaseRenderMs, phaseUiMs, phaseTickMs, phaseSwapMs;
 
-    /** EMA-updated phase breakdown; call once per frame from the engine loop. */
     public static void setPhases(float renderMs, float uiMs, float tickMs, float swapMs) {
         phaseRenderMs = lerp(phaseRenderMs, renderMs, 0.10f);
         phaseUiMs = lerp(phaseUiMs, uiMs, 0.10f);
@@ -49,13 +38,11 @@ public final class DebugOverlay {
 
     public static boolean isVisible() { return visible; }
 
-    /** F3 toggle. */
     public static void toggle() {
         visible = !visible;
-        if (visible) lastRefresh = 0; // refresh immediately on open
+        if (visible) lastRefresh = 0;
     }
 
-    /** Called by the engine loop once per frame with the frame's render time. */
     public static void onFrame(float frameTimeSec) {
         float ms = frameTimeSec * 1000f;
         frameMs1 = lerp(frameMs1, ms, 0.10f);
@@ -67,7 +54,6 @@ public final class DebugOverlay {
 
     private static float lerp(float a, float b, float t) { return a + (b - a) * t; }
 
-    /** Renders the overlay if visible. Call after UIManager.render(). */
     public static void render(VoxelEngine engine) {
         if (!visible) return;
 
@@ -79,7 +65,6 @@ public final class DebugOverlay {
             refresh(engine);
         }
 
-        // UI space is window coordinates, not the camera's framebuffer size.
         int[] aspect = new int[]{1280, 720};
         long win = net.openvoxel.engine.ui.UIManager.get().getWindow();
         if (win != 0) {
@@ -91,8 +76,6 @@ public final class DebugOverlay {
 
         float x = 6f, y = 6f;
         float lineH = GLUIRenderer.getFontHeight() + 2f;
-        // drawText's y is the BASELINE — the first line needs a full font
-        // height above it so the text sits inside the panel (matches ChatHud).
         float panelW = 0, panelH = lineH * lines.size() + GLUIRenderer.getFontHeight() + 8f;
         for (String s : lines) panelW = Math.max(panelW, GLUIRenderer.getTextWidth(s) + 12f);
 
@@ -201,7 +184,6 @@ public final class DebugOverlay {
             }
             lines.add(String.format("Block height: %d", Chunk.HEIGHT));
 
-            // Crosshair target: exactly what physics sees for that block.
             if (cam.getInputHandler() != null) {
                 var hit = cam.getInputHandler().pickBlockFromCamera();
                 if (hit != null) {
@@ -214,8 +196,6 @@ public final class DebugOverlay {
                     lines.add("Target: none");
                 }
 
-                // Penetration detector: any solid block the player box
-                // currently overlaps. Should always be empty.
                 if (engine.getPhysics() != null) {
                     var inside = engine.getPhysics().debugOverlaps(1.8f);
                     lines.add("Inside: " + (inside.isEmpty() ? "-" : String.join(" | ", inside)));

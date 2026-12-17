@@ -4,17 +4,8 @@ import net.openvoxel.engine.ui.GLUIRenderer;
 import net.openvoxel.engine.ui.Theme;
 import org.lwjgl.glfw.GLFW;
 
-
-/**
- * Single-line text input. Click inside focuses (onClick), click outside
- * unfocuses (Screen clears focus before dispatching). Receives unicode
- * chars via charTyped() and editing keys via keyPress(). ESC is never
- * consumed -- it closes the screen.
- */
 public class TextField extends Widget {
     private String text = "";
-    /** Caret position (0..text.length()). Sits at the end unless moved
-     *  with the arrow keys, so append-only callers are unaffected. */
     private int cursor;
     private final String placeholder;
     private int maxLength = 64;
@@ -31,7 +22,6 @@ public class TextField extends Widget {
     public TextField maxLength(int n) { maxLength = n; return this; }
     public int getCursor() { return cursor; }
 
-    /** Unicode char from GLFW char callback (routed by Screen). */
     public void charTyped(int codepoint) {
         if (!focused) return;
         if (codepoint < 32 || codepoint == 127) return;
@@ -46,7 +36,6 @@ public class TextField extends Widget {
                 || GLFW.glfwGetKey(win, GLFW.GLFW_KEY_RIGHT_CONTROL) == GLFW.GLFW_PRESS);
     }
 
-    /** Appends clipboard text (printables only, up to maxLength). */
     private void paste() {
         long win = net.openvoxel.engine.ui.UIManager.get().getWindow();
         if (win == 0) return;
@@ -59,7 +48,6 @@ public class TextField extends Widget {
         }
     }
 
-    /** @return true if the key was consumed (Screen should stop handling it). */
     public boolean keyPress(int key) {
         if (!focused) return false;
         if (key == GLFW.GLFW_KEY_V && ctrlDown()) {
@@ -97,21 +85,13 @@ public class TextField extends Widget {
             return true;
         }
         if (key == GLFW.GLFW_KEY_ESCAPE) {
-            // NOT consumed: ESC always closes the screen (Screen.onKeyPress).
-            // Focus is dropped by clicking outside, not by ESC -- otherwise
-            // the first ESC only unfocused and a second one closed.
             return false;
         }
-        return true; // focused field swallows other keys (no hotkeys while typing)
+        return true;
     }
 
     @Override
     public boolean onClick(float mouseX, float mouseY, int button) {
-        // Focus is assigned HERE, not in a Screen pre-pass: containers
-        // inverse-map the click while dispatching (ScaleBox -> design
-        // space), so contains() runs in this field's local coordinate
-        // space. Screen unfocuses all fields before dispatching, so a
-        // click anywhere else drops focus.
         if (contains(mouseX, mouseY)) { setFocused(true); return true; }
         return false;
     }
@@ -128,20 +108,16 @@ public class TextField extends Widget {
         float fontH = GLUIRenderer.getFontHeight();
         float textY = y + (height - fontH) / 2 + fontH * 0.75f;
         float pad = 8f;
-        float innerW = width - pad * 2f - 4f; // room for the caret
+        float innerW = width - pad * 2f - 4f;
 
         if (text.isEmpty() && !focused) {
             GLUIRenderer.drawText(placeholder, x + pad, textY, Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
             return;
         }
 
-        // Tail-scroll: once the text is wider than the field, show the END of
-        // it (the caret) — drop leading characters until the rest fits.
         String shown = text;
         int from = 0, to = shown.length();
         if (GLUIRenderer.getTextWidth(shown) > innerW) {
-            // Window around the CARET (mid-text edits stay visible), grown
-            // outward until the field is full.
             from = Math.min(cursor, shown.length());
             to = from;
             while (from > 0
@@ -155,7 +131,6 @@ public class TextField extends Widget {
         }
         GLUIRenderer.drawText(shown.substring(from, to), x + pad, textY, Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
 
-        // Blinking caret at end of text while focused.
         if (focused && (System.currentTimeMillis() / 500) % 2 == 0) {
             float caretX = x + pad + GLUIRenderer.getTextWidth(shown.substring(from, Math.min(cursor, to))) + 2f;
             GLUIRenderer.drawRect(caretX, y + 6f, 2f, height - 12f, 1f, 1f, 1f, 1f);

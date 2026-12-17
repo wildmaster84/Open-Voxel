@@ -14,19 +14,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-/**
- * Pulls the local player's skin + custom model from the auth server and
- * applies them to the third-person renderer. Runs on a background thread;
- * GL work (Texture creation, VBO swap) is deferred to the main thread via
- * the engine's first-frame/world-tick hook — GL calls off-thread crash.
- *
- * Failure is always soft: any miss (offline, no skin uploaded, bad model)
- * leaves the default debug model in place.
- */
-public final class AppearanceLoader {
 
-    /** Last appearance applied to the LOCAL player, kept so UI (the
-     *  inventory preview doll) can reuse it. Version bumps on each apply. */
+public final class AppearanceLoader {
     private static volatile CustomModel.Loaded localModel;
     private static volatile Texture localSkin;
     private static volatile long localVersion;
@@ -41,7 +30,6 @@ public final class AppearanceLoader {
         loadForAsync(s.authServer, s.uuid);
     }
 
-    /** Loads another player's appearance (remote players). */
     public static void loadForAsync(String authServer, String uuid) {
         Thread t = new Thread(() -> {
             try {
@@ -57,9 +45,7 @@ public final class AppearanceLoader {
         t.start();
     }
 
-    /** Runs on the loader thread; schedules GL work on the main thread. */
     private static void apply(String base, byte[] skin, String modelJson, String uuid) {
-        // Parse + validate the model off-thread (CPU work, no GL).
         CustomModel.Loaded loaded = null;
         if (modelJson != null) loaded = CustomModel.parse(modelJson);
 
@@ -68,17 +54,12 @@ public final class AppearanceLoader {
         final String texturePath = loaded != null ? loaded.texturePath : null;
         ClientMain.runOnMainThread(() -> {
             try {
-                // Own uuid -> local third-person model; other uuids ->
-                // the remote player entry (may have left meanwhile).
                 var localRenderer = ClientMain.getEngine().getRenderer();
                 RemotePlayers.Player remote = ClientMain.getNet() != null
                         ? ClientMain.getNet().getRemotePlayers().get(uuid) : null;
-                // The remote table can also carry OUR uuid (server echoed
-                // our join); identity decides, not table membership.
                 SessionInfo sess = ClientMain.getSession();
                 boolean isLocal = sess != null && uuid.equals(sess.uuid);
                 if (isLocal) remote = null;
-                // Texture creation is GL work — must happen on this thread.
                 Texture skinTex = null;
                 if (fSkin != null) {
                     try { skinTex = new Texture(fSkin); }
@@ -90,7 +71,7 @@ public final class AppearanceLoader {
                             : PlayerModel.createDefault();
                     remote.renderer.setModel(data, tex,
                             fLoaded != null ? fLoaded.animations : null);
-                    remote.noteModel(data); // held items ride the new arms
+                    remote.noteModel(data);
                     remote.appearanceLoaded = true;
                 } else if (fLoaded != null) {
                     Texture tex = pickTexture(skinTex, texturePath);
@@ -101,7 +82,6 @@ public final class AppearanceLoader {
                     localVersion++;
                     System.out.println("[appearance] custom model applied");
                 } else if (fSkin != null) {
-                    // Skin only: default model with the uploaded skin.
                     localRenderer.getPlayerRenderer().setSkin(skinTex);
                     localModel = null;
                     localSkin = skinTex;
@@ -114,9 +94,6 @@ public final class AppearanceLoader {
         });
     }
 
-    /** Uploaded skin wins: the model's embedded texture is whatever was
-     *  open in BlockBench at export time, not the player's chosen skin.
-     *  Falls back to the embedded texture, else null (model default). */
     private static Texture pickTexture(Texture skinTex, String texturePath) {
         if (skinTex != null) return skinTex;
         return texturePath != null ? new Texture(texturePath) : null;
@@ -127,7 +104,7 @@ public final class AppearanceLoader {
         c.setConnectTimeout(5000);
         c.setReadTimeout(10000);
         int code = c.getResponseCode();
-        if (code == 404) return null; // nothing uploaded — fine
+        if (code == 404) return null;
         if (code != 200) throw new IOException("HTTP " + code + " for " + url);
         try (InputStream in = c.getInputStream()) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();

@@ -10,7 +10,7 @@ import net.openvoxel.server.api.Ui;
  * element ids matching the builder widget ids. Elements with an id
  * can be live-updated via player.updateUi(id, newText, newValue).
  *
- * <p>Image sources are read from the plugin jar — ship the PNGs as
+ * <p>Image sources are read from the plugin jar; ship the PNGs as
  * plugin resources at the paths the builder referenced. */
 public final class ServerListUi {
 	private ServerListUi() {}
@@ -24,17 +24,17 @@ public final class ServerListUi {
 		b.label("nameLabel1", "OpenVoxel Server");
 		b.label("addrLabel1", "play.open-voxel.net");
 		b.label("playersLabel1", "12/10000");
-		// 'pingbars' ping1 has no server-UI equivalent — skipped;
+		// 'pingbars' ping1 has no server-UI equivalent; skipped;
 		// row2 (panel) -> flow:
 		b.label("nameLabel2", "Community Server");
 		b.label("addrLabel2", "mc.example.org:25565");
 		b.label("playersLabel2", "Offline");
-		// 'pingbars' ping2 has no server-UI equivalent — skipped;
+		// 'pingbars' ping2 has no server-UI equivalent; skipped;
 		// row3 (panel) -> flow:
 		b.label("nameLabel3", "Test World");
 		b.label("addrLabel3", "localhost");
 		b.label("playersLabel3", "0/20");
-		// 'pingbars' ping3 has no server-UI equivalent — skipped;
+		// 'pingbars' ping3 has no server-UI equivalent; skipped;
 		b.rect("bottomBar", "#00000000").at(20, 78, 61, 22);
 		b.button("addBtn", "+").at(21, 80, 4, 8);
 		b.button("deleteBtn", "Delete").at(26, 80, 11, 8);
