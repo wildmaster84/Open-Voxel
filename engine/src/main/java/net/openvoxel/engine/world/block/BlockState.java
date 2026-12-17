@@ -10,7 +10,6 @@ public final class BlockState {
     private static final int UPSIDE_SHIFT  = 14;             // 1 bit
     private static final int SLAB_SHIFT    = 15;             // 3 bits
     private static final int DOOR_OPEN_SHIFT   = 18;         // 1 bit
-    private static final int DOOR_UPPER_SHIFT  = 19;         // 1 bit
     private static final int DOOR_HINGE_SHIFT  = 20;         // 1 bit
     private static final int LIQUID_LEVEL_SHIFT   = 21;     // 3 bits
     private static final int LIQUID_FALLING_SHIFT = 24;     // 1 bit
@@ -93,18 +92,12 @@ public final class BlockState {
 
     public static int doorFacing(long state) { return facing(state); }
     public static boolean doorOpen(long state)  { return ((state >> DOOR_OPEN_SHIFT) & 0b1) != 0; }
-    public static boolean doorUpper(long state) { return ((state >> DOOR_UPPER_SHIFT) & 0b1) != 0; }
     public static boolean doorHinge(long state)  { return ((state >> DOOR_HINGE_SHIFT) & 0b1) != 0; }
 
-    public static long asDoor(long baseState, int facing, boolean open, boolean upper) {
-        return asDoor(baseState, facing, open, upper, false);
-    }
-
-    public static long asDoor(long baseState, int facing, boolean open, boolean upper, boolean hingeRight) {
+    public static long asDoor(long baseState, int facing, boolean open, boolean hingeRight) {
         long s = (baseState & TYPE_MASK);
         s |= (long) (facing & 0b11) << FACING_SHIFT;
         s |= (open ? 1L : 0L) << DOOR_OPEN_SHIFT;
-        s |= (upper ? 1L : 0L) << DOOR_UPPER_SHIFT;
         s |= (hingeRight ? 1L : 0L) << DOOR_HINGE_SHIFT;
         return s;
     }
@@ -127,11 +120,10 @@ public final class BlockState {
         if (t == BlockType.SLAB) {
             return asSlab(type, (old >> 12) & 0b111);
         }
-        if (t == BlockType.DOOR || t == BlockType.DOOR_UPPER) {
+        if (t == BlockType.DOOR) {
             return asDoor(type,
                     (old >> 12) & 0b11,
                     ((old >> 14) & 1) != 0,
-                    ((old >> 15) & 1) != 0,
                     ((old >> 16) & 1) != 0);
         }
         if (t.isLiquid()) {

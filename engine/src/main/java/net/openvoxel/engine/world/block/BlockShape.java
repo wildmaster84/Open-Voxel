@@ -69,22 +69,6 @@ public enum BlockShape {
             BlockModel m = BlockType.fromId(BlockState.typeId(state)).getModel(state);
             return m != null && m.fullCube;
         }
-    },
-    DOOR {
-        @Override public float[][] quads(long state) {
-            int i = doorVariantIndex(state);
-            return DOOR_QUADS[i];
-        }
-        @Override public int[] faceIndices(long state) {
-            return DOOR_FACES[doorVariantIndex(state)];
-        }
-        @Override public List<AABB> collisionBoxes(long state) {
-            int i = (BlockState.doorFacing(state) & 3) * 4
-                  + (BlockState.doorHinge(state) ? 2 : 0)
-                  + (BlockState.doorOpen(state) ? 1 : 0);
-            return DOOR_BOXES[i];
-        }
-        @Override public boolean occludes(long state) { return false; }
     };
 
     public abstract float[][] quads(long state);
@@ -183,17 +167,6 @@ public enum BlockShape {
         return out;
     }
 
-    private static int doorVariantIndex(long state) {
-        return (BlockState.doorFacing(state) & 3) * 8
-             + (BlockState.doorHinge(state) ? 4 : 0)
-             + (BlockState.doorOpen(state) ? 2 : 0)
-             + (BlockState.doorUpper(state) ? 1 : 0);
-    }
-
-    private static final float[][][] DOOR_QUADS = new float[32][][];
-    private static final int[][] DOOR_FACES = new int[32][];
-    private static final List<AABB>[] DOOR_BOXES = buildDoorBoxes();
-
     private static final float[][][] VERTICAL_SLAB_QUADS = new float[4][][];
     private static final int[][] VERTICAL_SLAB_FACES = new int[4][];
     private static final List<AABB>[] VERTICAL_SLAB_BOXES = buildVerticalSlabBoxes();
@@ -213,32 +186,4 @@ public enum BlockShape {
         return boxes;
     }
 
-    static {
-        for (int facing = 0; facing < 4; facing++) {
-            for (int hinge = 0; hinge < 2; hinge++) {
-                for (int open = 0; open < 2; open++) {
-                    for (int upper = 0; upper < 2; upper++) {
-                        int i = facing * 8 + hinge * 4 + open * 2 + upper;
-                        DOOR_QUADS[i] = toArrays(
-                            FaceRenderer.doorQuads(facing, open == 1, upper == 1, hinge == 1));
-                        DOOR_FACES[i] = facesFor(DOOR_QUADS[i]);
-                    }
-                }
-            }
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<AABB>[] buildDoorBoxes() {
-        List<AABB>[] boxes = new List[16];
-        for (int facing = 0; facing < 4; facing++) {
-            for (int hinge = 0; hinge < 2; hinge++) {
-                for (int open = 0; open < 2; open++) {
-                    boxes[facing * 4 + hinge * 2 + open] = List.of(
-                        FaceRenderer.doorCollisionBox(facing, open == 1, hinge == 1));
-                }
-            }
-        }
-        return boxes;
-    }
 }

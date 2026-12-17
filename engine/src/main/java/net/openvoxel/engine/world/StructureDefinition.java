@@ -189,11 +189,10 @@ public final class StructureDefinition {
                 default: throw new IllegalArgumentException(fileName + ": bad axis '" + axis + "'");
             }
         }
-        if (props.containsKey("open") || props.containsKey("upper") || props.containsKey("hinge")) {
+        if (props.containsKey("open") || props.containsKey("hinge")) {
             boolean open = Json.bool(props.get("open"), false);
-            boolean upper = Json.bool(props.get("upper"), false);
             boolean hingeRight = "right".equalsIgnoreCase(String.valueOf(props.getOrDefault("hinge", "left")));
-            s = BlockState.asDoor(s, facing >= 0 ? facing : BlockState.facing(s), open, upper, hingeRight);
+            s = BlockState.asDoor(s, facing >= 0 ? facing : BlockState.facing(s), open, hingeRight);
         }
         if (props.containsKey("level") || props.containsKey("falling")) {
             int level = props.containsKey("level") ? ((Number) props.get("level")).intValue() : 0;

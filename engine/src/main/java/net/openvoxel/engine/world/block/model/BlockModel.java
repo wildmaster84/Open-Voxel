@@ -54,6 +54,53 @@ public final class BlockModel {
         return new BlockModel(rq, rb, textures, noCull, rotateAABB(bounds, yawSteps, flipY));
     }
 
+    public BlockModel doorPanel(int facing, boolean open, boolean hingeRight) {
+        int edge = FaceRenderer.doorPanelEdge(facing, open, hingeRight);
+        float[][] rq = new float[quads.length][];
+        for (int i = 0; i < quads.length; i++) {
+            float[] q = quads[i];
+            float[] n = q.clone();
+            for (int v = 0; v < 6; v++) {
+                int o = v * 5;
+                float x = q[o], y = q[o + 1], z = q[o + 2];
+                switch (edge) {
+                    case 1: z = 1f - z; break;
+                    case 2: { float nx = 1f - z; z = x; x = nx; break; }
+                    case 3: { float nx = z; z = 1f - x; x = nx; break; }
+                    default: break;
+                }
+                n[o] = x; n[o + 1] = y; n[o + 2] = z;
+                if (hingeRight) n[o + 3] = 1f - q[o + 3];
+            }
+            rq[i] = n;
+        }
+        List<AABB> rb = new ArrayList<>(collisionBoxes.size());
+        for (AABB b : collisionBoxes) rb.add(doorBox(b, edge));
+        return new BlockModel(rq, rb, textures, noCull, doorBox(bounds, edge));
+    }
+
+    private static AABB doorBox(AABB b, int edge) {
+        double x0 = b.minX, z0 = b.minZ, x1 = b.maxX, z1 = b.maxZ;
+        switch (edge) {
+            case 1: z0 = 1 - b.maxZ; z1 = 1 - b.minZ; break;
+            case 2: x0 = 1 - b.maxZ; x1 = 1 - b.minZ; z0 = b.minX; z1 = b.maxX; break;
+            case 3: x0 = b.minZ; x1 = b.maxZ; z0 = 1 - b.maxX; z1 = 1 - b.minX; break;
+            default: break;
+        }
+        return new AABB(x0, b.minY, z0, x1, b.maxY, z1);
+    }
+
+    public Texture textureForFace(int face) {
+        if (textures == null || textures.length == 0) return null;
+        for (int i = 0; i < quads.length && i < textures.length; i++) {
+            if (quadFaces[i] == face && textures[i] != null) return textures[i];
+        }
+        for (Texture t : textures) {
+            if (t != null) return t;
+        }
+        return null;
+    }
+
     private static AABB rotateAABB(AABB b, int yawSteps, boolean flipY) {
         double x0 = b.minX - 0.5, z0 = b.minZ - 0.5;
         double x1 = b.maxX - 0.5, z1 = b.maxZ - 0.5;

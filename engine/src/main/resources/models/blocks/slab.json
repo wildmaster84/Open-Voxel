@@ -1,0 +1,8 @@
+{
+  "parent": "models/blocks/cube_bottom_top.json",
+  "textures": {
+    "top": "textures/blocks/stone_slab_top.png",
+    "bottom": "textures/blocks/stone_slab_top.png",
+    "side": "textures/blocks/stone_slab_side.png"
+  }
+}

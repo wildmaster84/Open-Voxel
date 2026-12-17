@@ -569,12 +569,13 @@ private static final int MIN_BREAKABLE_Y = 1;
 						}
 						if (!BlockPlacement.canReplaceInto(t, tt, target)) return;
 					}
-					if (camera.getInputHandler().intersectsPlayer(px, py, pz)) return;
+					if (BlockPlacement.cellBlocked(editSink(), px, py, pz)) return;
+					final long placed = t.computePlacementState(ctx, BlockState.make(t.getId()));
+					if (camera.getInputHandler().intersectsPlayer(px, py, pz, placed)) return;
 
 					if (!t.canPlaceAt(editSink(), px, py, pz)) return;
 					if (!BlockPlacement.footingOk(t, editSink(), px, py, pz)) return;
 
-					final long placed = t.computePlacementState(ctx, BlockState.make(t.getId()));
 					applyEdit(px, py, pz, new AbstractBlock(placed));
 					t.onPlaced(editSink(), px, py, pz, placed);
 					return;

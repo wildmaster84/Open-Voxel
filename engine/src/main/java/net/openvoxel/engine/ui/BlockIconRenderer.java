@@ -31,6 +31,9 @@ public final class BlockIconRenderer {
         java.util.Arrays.sort(order, (a, b2) -> Float.compare(nearness(quads[a]), nearness(quads[b2])));
 
         float s = size / 2f;
+        float yMax = (model != null) ? (float) model.bounds.maxY : 1f;
+        float fit = yMax > 1f ? 1f / yMax : 1f;
+        float shift = (yMax - 1f) * fit * 0.5f;
         int[] cornerIdx = {0, 1, 2, 5};
         float[] px = new float[4], py = new float[4], pu = new float[4], pv = new float[4];
 
@@ -44,8 +47,8 @@ public final class BlockIconRenderer {
             for (int c = 0; c < 4; c++) {
                 int src = cornerIdx[c] * 5;
                 float x = q[src], y = q[src + 1], z = q[src + 2];
-                px[c] = cx + (z - x) * COS30 * s;
-                py[c] = cy + ((2f - x - z) * SIN30 - y) * s;
+                px[c] = cx + (z - x) * COS30 * s * fit;
+                py[c] = cy + (((2f - x - z) * SIN30 - y) * fit + shift) * s;
                 pu[c] = q[src + 3];
                 pv[c] = q[src + 4];
             }

@@ -95,19 +95,13 @@ public class Texture {
 
     public static Texture loadAuto(String filepath) {
         if (!HEADLESS) {
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                IntBuffer w = stack.mallocInt(1);
-                IntBuffer h = stack.mallocInt(1);
-                IntBuffer c = stack.mallocInt(1);
-                if (STBImage.stbi_info(Path.of("./", filepath).toString(), w, h, c)) {
-                    int iw = w.get(0), ih = h.get(0);
-                    if (iw > 0 && ih > iw && ih % iw == 0) {
-                        if (ih / iw <= 32) {
-                            AnimatedTexture t = new AnimatedTexture(filepath, 0.2f);
-                            t.initArrayLayers(t.frameCount());
-                            return t;
-                        }
-                    }
+            int[] dims = imageDimensions(filepath);
+            if (dims != null) {
+                int iw = dims[0], ih = dims[1];
+                if (iw > 0 && ih > iw && ih % iw == 0 && ih / iw <= 32) {
+                    AnimatedTexture t = new AnimatedTexture(filepath, 0.2f);
+                    t.initArrayLayers(t.frameCount());
+                    return t;
                 }
             }
         }
@@ -120,6 +114,40 @@ public class Texture {
                     + " " + t.getWidth() + "x" + t.getHeight());
         }
         return t;
+    }
+
+    private static int[] imageDimensions(String filepath) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer w = stack.mallocInt(1);
+            IntBuffer h = stack.mallocInt(1);
+            IntBuffer c = stack.mallocInt(1);
+            if (STBImage.stbi_info(Path.of("./", filepath).toString(), w, h, c)) {
+                return new int[]{w.get(0), h.get(0)};
+            }
+        }
+        try {
+            String res = filepath.replaceFirst("^\\.\\/src\\/main\\/?", "");
+            InputStream in = Texture.class.getClassLoader().getResourceAsStream(res);
+            if (in == null) in = Texture.class.getClassLoader().getResourceAsStream("/" + res);
+            if (in == null) return null;
+            try (InputStream s = in) {
+                byte[] head = new byte[24];
+                int n = 0;
+                while (n < 24) {
+                    int r = s.read(head, n, 24 - n);
+                    if (r < 0) break;
+                    n += r;
+                }
+                if (n < 24) return null;
+                int iw = ((head[16] & 0xFF) << 24) | ((head[17] & 0xFF) << 16)
+                        | ((head[18] & 0xFF) << 8) | (head[19] & 0xFF);
+                int ih = ((head[20] & 0xFF) << 24) | ((head[21] & 0xFF) << 16)
+                        | ((head[22] & 0xFF) << 8) | (head[23] & 0xFF);
+                return new int[]{iw, ih};
+            }
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     private void decode() {

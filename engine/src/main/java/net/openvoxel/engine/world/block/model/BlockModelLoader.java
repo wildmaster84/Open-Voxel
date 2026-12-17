@@ -176,6 +176,8 @@ public final class BlockModelLoader {
         Map<String, Object> textures = new HashMap<>();
         List<Object> collisionBoxes;         // null = inherit / derive
         Boolean noCull;                      // null = inherit
+        Float frameSeconds;                  // null = loadAuto default
+        Boolean pingPong;                    // null = auto-detect
     }
 
     @SuppressWarnings("unchecked")
@@ -199,6 +201,8 @@ public final class BlockModelLoader {
             s.textures.putAll(p.textures);
             s.collisionBoxes = p.collisionBoxes;
             s.noCull = p.noCull;
+            s.frameSeconds = p.frameSeconds;
+            s.pingPong = p.pingPong;
         }
 
         if (root.containsKey("elements")) s.elements = (List<Object>) root.get("elements");
@@ -206,6 +210,16 @@ public final class BlockModelLoader {
         if (texMap != null) s.textures.putAll(texMap);
         if (root.containsKey("openvoxel:collision_boxes")) s.collisionBoxes = (List<Object>) root.get("openvoxel:collision_boxes");
         if (root.containsKey("openvoxel:no_cull")) s.noCull = Boolean.TRUE.equals(root.get("openvoxel:no_cull"));
+        Object anim = root.get("openvoxel:animation");
+        if (anim instanceof Map) {
+            Map<String, Object> a = (Map<String, Object>) anim;
+            if (a.get("frame_seconds") instanceof Number) {
+                s.frameSeconds = ((Number) a.get("frame_seconds")).floatValue();
+            }
+            if (a.get("ping_pong") instanceof Boolean) {
+                s.pingPong = (Boolean) a.get("ping_pong");
+            }
+        }
 
         return s;
     }
@@ -218,7 +232,7 @@ public final class BlockModelLoader {
             if (v instanceof String) {
                 String name = ((String) v).replaceFirst("^#", "");
                 if (name.endsWith(".png")) {
-                    try { textures.put(e.getKey(), Texture.loadAuto(name)); }
+                    try { textures.put(e.getKey(), loadTexture(name, s.frameSeconds, s.pingPong)); }
                     catch (Exception ex) {
                         System.err.println("[BlockModelLoader] missing texture '" + name
                                 + "' (referenced as '" + e.getKey() + "'): " + ex.getMessage());
@@ -300,6 +314,16 @@ public final class BlockModelLoader {
 
         return new BlockModel(quads.toArray(new float[0][]), boxes,
                 quadTex.toArray(new Texture[0]), noCull, bounds);
+    }
+
+    private static Texture loadTexture(String name, Float frameSeconds, Boolean pingPong) {
+        if (frameSeconds != null) {
+            net.openvoxel.engine.rendering.AnimatedTexture t =
+                    new net.openvoxel.engine.rendering.AnimatedTexture(name, frameSeconds, pingPong);
+            t.initArrayLayers(t.frameCount());
+            return t;
+        }
+        return Texture.loadAuto(name);
     }
 
     private static Texture faceTexture(Map<String, Object> fd, Map<String, Texture> textures) {

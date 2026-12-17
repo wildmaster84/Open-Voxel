@@ -244,9 +244,9 @@ public class PhysicsEngine {
         double maxZ = Math.max(player.maxZ, player.maxZ + dz) + PAD;
 
         final long MAX_SCAN = 64;
-        long lx0 = (long) Math.floor(minX), lx1 = (long) Math.floor(maxX);
-        long ly0 = (long) Math.floor(minY), ly1 = (long) Math.floor(maxY);
-        long lz0 = (long) Math.floor(minZ), lz1 = (long) Math.floor(maxZ);
+        long lx0 = (long) Math.floor(minX) - 1, lx1 = (long) Math.floor(maxX) + 1;
+        long ly0 = (long) Math.floor(minY) - 1, ly1 = (long) Math.floor(maxY) + 1;
+        long lz0 = (long) Math.floor(minZ) - 1, lz1 = (long) Math.floor(maxZ) + 1;
         if (lx1 - lx0 > MAX_SCAN) { long c = (lx0 + lx1) / 2; lx0 = c - MAX_SCAN / 2; lx1 = c + MAX_SCAN / 2; }
         if (ly1 - ly0 > MAX_SCAN) { long c = (ly0 + ly1) / 2; ly0 = c - MAX_SCAN / 2; ly1 = c + MAX_SCAN / 2; }
         if (lz1 - lz0 > MAX_SCAN) { long c = (lz0 + lz1) / 2; lz0 = c - MAX_SCAN / 2; lz1 = c + MAX_SCAN / 2; }

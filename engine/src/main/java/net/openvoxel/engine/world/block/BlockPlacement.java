@@ -1,5 +1,7 @@
 package net.openvoxel.engine.world.block;
 
+import net.openvoxel.engine.physics.PhysicsEngine.AABB;
+
 public final class BlockPlacement {
     private BlockPlacement() {}
 
@@ -60,6 +62,26 @@ public final class BlockPlacement {
         long belowState = world.getStateAt(x, y - 1, z);
         BlockType below = BlockType.fromId(BlockState.typeId(belowState));
         for (BlockType a : allowed) if (a == below) return true;
+        return false;
+    }
+
+    public static boolean cellBlocked(BlockEditSink world, int x, int y, int z) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dy == 0 && dz == 0) continue;
+                    int bx = x + dx, by = y + dy, bz = z + dz;
+                    long state = world.getStateAt(bx, by, bz);
+                    BlockType type = BlockType.fromId(BlockState.typeId(state));
+                    if (type == BlockType.AIR || type.isLiquid()) continue;
+                    for (AABB box : type.getShape().collisionBoxes(state)) {
+                        if (bx + box.maxX > x && bx + box.minX < x + 1
+                                && by + box.maxY > y && by + box.minY < y + 1
+                                && bz + box.maxZ > z && bz + box.minZ < z + 1) return true;
+                    }
+                }
+            }
+        }
         return false;
     }
 

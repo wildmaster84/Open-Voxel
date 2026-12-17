@@ -1,0 +1,5 @@
+{
+  "parent": "models/blocks/cube.json",
+  "textures": { "all": "textures/blocks/lava_still.png" },
+  "openvoxel:animation": { "frame_seconds": 0.1, "ping_pong": true }
+}

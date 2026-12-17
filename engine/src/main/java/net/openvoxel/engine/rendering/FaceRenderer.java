@@ -272,10 +272,6 @@ public class FaceRenderer {
 
     public static final float DOOR_T = 3f / 16f;
 
-    public static int doorPanelEdge(int facing, boolean open) {
-        return doorPanelEdge(facing, open, false);
-    }
-
     public static int doorPanelEdge(int facing, boolean open, boolean hingeRight) {
         if (!open) return facing & 3;
         if (!hingeRight) {
@@ -293,92 +289,6 @@ public class FaceRenderer {
                 default: return 0; // E -> N
             }
         }
-    }
-
-    private static float[] doorBox2D(int edge) {
-        final float T = DOOR_T;
-        switch (edge & 3) {
-            case 0:  return new float[]{0f,   0f,   1f,   T  }; // N: z 0..T
-            case 1:  return new float[]{0f,   1f-T, 1f,   1f }; // S: z 1-T..1
-            case 2:  return new float[]{1f-T, 0f,   1f,   1f }; // E: x 1-T..1
-            default: return new float[]{0f,   0f,   T,    1f }; // W: x 0..T
-        }
-    }
-
-    public static List<float[]> doorQuads(int facing, boolean open, boolean upper) {
-        return doorQuads(facing, open, upper, false);
-    }
-
-    public static List<float[]> doorQuads(int facing, boolean open, boolean upper, boolean hingeRight) {
-        float[] b = doorBox2D(doorPanelEdge(facing, open, hingeRight));
-        float x0 = b[0], z0 = b[1], x1 = b[2], z1 = b[3];
-        float y0 = 0f, y1 = 1f;
-
-        List<float[]> quads = new ArrayList<>(6);
-
-        // Top (face 0); degenerate on the lower half (interior seam).
-        quads.add(upper
-            ? writeQuad(
-                x0,y1,z1, x0-x0,z1-z0,
-                x1,y1,z1, x1-x0,z1-z0,
-                x1,y1,z0, x1-x0,z0-z0,
-                x0,y1,z0, x0-x0,z0-z0)
-            : degenQuad());
-        // Bottom (face 1); degenerate on the upper half (interior seam).
-        quads.add(!upper
-            ? writeQuad(
-                x0,y0,z0, x0-x0,z0-z0,
-                x1,y0,z0, x1-x0,z0-z0,
-                x1,y0,z1, x1-x0,z1-z0,
-                x0,y0,z1, x0-x0,z1-z0)
-            : degenQuad());
-        // -X (face 2)
-        quads.add(writeQuad(
-            x0,y0,z0, z0-z0,y0,
-            x0,y0,z1, z1-z0,y0,
-            x0,y1,z1, z1-z0,y1,
-            x0,y1,z0, z0-z0,y1
-        ));
-        // +X (face 3)
-        quads.add(writeQuad(
-            x1,y0,z1, z1-z0,y0,
-            x1,y0,z0, z0-z0,y0,
-            x1,y1,z0, z0-z0,y1,
-            x1,y1,z1, z1-z0,y1
-        ));
-        // -Z (face 4)
-        quads.add(writeQuad(
-            x1,y0,z0, x1-x0,y0,
-            x0,y0,z0, x0-x0,y0,
-            x0,y1,z0, x0-x0,y1,
-            x1,y1,z0, x1-x0,y1
-        ));
-        // +Z (face 5)
-        quads.add(writeQuad(
-            x0,y0,z1, x0-x0,y0,
-            x1,y0,z1, x1-x0,y0,
-            x1,y1,z1, x1-x0,y1,
-            x0,y1,z1, x0-x0,y1
-        ));
-
-        if (hingeRight) {
-            for (float[] q : quads)
-                for (int i = 3; i < q.length; i += 5) q[i] = 1f - q[i];
-        }
-        return quads;
-    }
-
-    private static float[] degenQuad() {
-        return writeQuad(0,0,0, 0,0, 0,0,0, 0,0, 0,0,0, 0,0, 0,0,0, 0,0);
-    }
-
-    public static net.openvoxel.engine.physics.PhysicsEngine.AABB doorCollisionBox(int facing, boolean open) {
-        return doorCollisionBox(facing, open, false);
-    }
-
-    public static net.openvoxel.engine.physics.PhysicsEngine.AABB doorCollisionBox(int facing, boolean open, boolean hingeRight) {
-        float[] b = doorBox2D(doorPanelEdge(facing, open, hingeRight));
-        return new net.openvoxel.engine.physics.PhysicsEngine.AABB(b[0], 0f, b[1], b[2], 1f, b[3]);
     }
 
     public interface StateProbe {
@@ -411,15 +321,18 @@ public class FaceRenderer {
     public static int faceOfQuad(float[] v) {
         final float e = 1e-4f;
         boolean x0 = true, x1 = true, y0 = true, y1 = true, z0 = true, z1 = true;
+        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         for (int i = 0; i < 6; i++) {
             float x = v[i * 5], y = v[i * 5 + 1], z = v[i * 5 + 2];
             if (Math.abs(x) > e)     x0 = false;
             if (Math.abs(x - 1) > e) x1 = false;
             if (Math.abs(y) > e)     y0 = false;
-            if (Math.abs(y - 1) > e) y1 = false;
             if (Math.abs(z) > e)     z0 = false;
             if (Math.abs(z - 1) > e) z1 = false;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
         }
+        if (maxY - minY > e || (Math.abs(minY - 1) > e && Math.abs(minY - 2) > e)) y1 = false;
         if (y1) return 0; // top
         if (y0) return 1; // bottom
         if (x0) return 2; // left

@@ -51,8 +51,6 @@ public class InputHandler {
     private static final float PLAYER_HEIGHT = net.openvoxel.engine.physics.PlayerDimensions.HEIGHT;
     private static final float EYE_HEIGHT = net.openvoxel.engine.physics.PlayerDimensions.EYE_HEIGHT;
     private static final float RAY_EPS = 1e-4f;
-    private static final java.util.List<AABB> FULL_CELL_PICK =
-        java.util.List.of(new AABB(0f, 0f, 0f, 1f, 1f, 1f));
 
     private boolean leftWasDown = false;
     private boolean middleWasDown = false;
@@ -151,9 +149,8 @@ public class InputHandler {
             && (minAz < maxBz && maxAz > minBz);
     }
 
-    public boolean intersectsPlayer(int bx, int by, int bz) {
-        double bMinX = bx, bMinY = by, bMinZ = bz;
-        double bMaxX = bx + 1, bMaxY = by + 1, bMaxZ = bz + 1;
+    public boolean intersectsPlayer(int bx, int by, int bz, long state) {
+        BlockType type = BlockType.fromId(BlockState.typeId(state));
         org.joml.Vector3d p = camera.getPosition();
         double halfW = PLAYER_WIDTH * 0.5f;
         double halfD = PLAYER_DEPTH * 0.5f;
@@ -162,23 +159,17 @@ public class InputHandler {
         float height = crouchPressed
                 ? net.openvoxel.engine.physics.PlayerDimensions.CROUCH_HEIGHT : PLAYER_HEIGHT;
         double pMinY = p.y, pMaxY = p.y + height;
-        return aabbIntersects(pMinX, pMinY, pMinZ, pMaxX, pMaxY, pMaxZ, bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ);
+        for (AABB box : type.getShape().collisionBoxes(state)) {
+            if (aabbIntersects(pMinX, pMinY, pMinZ, pMaxX, pMaxY, pMaxZ,
+                    bx + box.minX, by + box.minY, bz + box.minZ,
+                    bx + box.maxX, by + box.maxY, bz + box.maxZ)) return true;
+        }
+        return false;
     }
 
     private static long getStateAt(World world, int x, int y, int z) {
         if (y < 0 || y >= Chunk.HEIGHT) return BlockState.make(BlockType.AIR.getId());
         return world.getState(x, y, z);
-    }
-
-    private boolean isAir(int x, int y, int z) {
-        long state = getStateAt(camera.getWorld(), x, y, z);
-        return !BlockType.fromId(BlockState.typeId(state)).isSolid();
-    }
-    
-    private boolean isSlab(int x, int y, int z) {
-        long state = getStateAt(camera.getWorld(), x, y, z);
-        return BlockType.fromId(BlockState.typeId(state)) == BlockType.SLAB
-                && BlockState.slabKind(state) != BlockState.SLAB_KIND_DOUBLE;
     }
 
     public static final class Hit {
@@ -283,41 +274,46 @@ public class InputHandler {
             }
             if (t > PICK_MAX_DIST) break;
 
-            long state = getStateAt(w, vx, vy, vz);
-            if (BlockState.typeId(state) == BlockType.AIR.getId()) continue;
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        int bx = vx + dx, by = vy + dy, bz = vz + dz;
+                        long bs = getStateAt(w, bx, by, bz);
+                        BlockType bt = BlockType.fromId(BlockState.typeId(bs));
+                        if (bt == BlockType.AIR || bt.isLiquid()) continue;
+                        java.util.List<AABB> boxes =
+                            (bt.getShape() == net.openvoxel.engine.world.block.BlockShape.STAIRS)
+                                ? net.openvoxel.engine.world.block.StairCorners.collisionBoxes(w, bx, by, bz, bs)
+                                : bt.getShape().collisionBoxes(bs);
+                        for (AABB localBox : boxes) {
+                            double minX = bx + localBox.minX;
+                            double minY = by + localBox.minY;
+                            double minZ = bz + localBox.minZ;
+                            double maxX = bx + localBox.maxX;
+                            double maxY = by + localBox.maxY;
+                            double maxZ = bz + localBox.maxZ;
+                            if (maxX <= vx || minX >= vx + 1
+                                    || maxY <= vy || minY >= vy + 1
+                                    || maxZ <= vz || minZ >= vz + 1) continue;
 
-            BlockType type = BlockType.fromId(BlockState.typeId(state));
-            if (type.isLiquid()) continue;
+                            int[] nOut = new int[3];
+                            double tHit = rayIntersectAABB(eye, dir,
+                                    minX, minY, minZ,
+                                    maxX, maxY, maxZ,
+                                    nOut);
 
-            java.util.List<AABB> localBoxes =
-                (type.getShape() == net.openvoxel.engine.world.block.BlockShape.STAIRS)
-                    ? net.openvoxel.engine.world.block.StairCorners.collisionBoxes(w, vx, vy, vz, state)
-                    : (type == BlockType.DOOR || type == BlockType.DOOR_UPPER)
-                    ? FULL_CELL_PICK
-                    : type.getShape().collisionBoxes(state);
-            for (AABB localBox : localBoxes) {
-                double minX = vx + localBox.minX;
-                double minY = vy + localBox.minY;
-                double minZ = vz + localBox.minZ;
-                double maxX = vx + localBox.maxX;
-                double maxY = vy + localBox.maxY;
-                double maxZ = vz + localBox.maxZ;
-
-                int[] nOut = new int[3];
-                double tHit = rayIntersectAABB(eye, dir,
-                        minX, minY, minZ,
-                        maxX, maxY, maxZ,
-                        nOut);
-
-                if (tHit >= 0 && tHit <= PICK_MAX_DIST && tHit < bestT) {
-                    bestT = tHit;
-                    double hx = eye.x + dir.x * tHit - vx;
-                    double hy = eye.y + dir.y * tHit - vy;
-                    double hz = eye.z + dir.z * tHit - vz;
-                    bestHit = new Hit(vx, vy, vz, nOut[0], nOut[1], nOut[2],
-                            (float) Math.max(0, Math.min(1, hx)),
-                            (float) Math.max(0, Math.min(1, hy)),
-                            (float) Math.max(0, Math.min(1, hz)));
+                            if (tHit >= 0 && tHit <= PICK_MAX_DIST && tHit < bestT) {
+                                bestT = tHit;
+                                double hx = eye.x + dir.x * tHit - bx;
+                                double hy = eye.y + dir.y * tHit - by;
+                                double hz = eye.z + dir.z * tHit - bz;
+                                bestHit = new Hit(bx, by, bz, nOut[0], nOut[1], nOut[2],
+                                        (float) Math.max(0, Math.min(1, hx)),
+                                        (float) Math.max(0, Math.min(1, hy / Math.max(1.0, localBox.maxY))),
+                                        (float) Math.max(0, Math.min(1, hz)));
+                            }
+                        }
+                    }
                 }
             }
         }
