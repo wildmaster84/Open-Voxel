@@ -5,7 +5,7 @@ Worldgen structures are JSON files in this folder. The generator loads every
 changes). If this folder is missing or empty, the legacy hardcoded oak is
 used instead.
 
-The game looks for `structures/` in the working directory — that means this
+The game looks for `structures/` in the working directory; that means this
 folder next to the client when playing singleplayer, and a copy next to the
 server jar for a dedicated server. Override with `-Dopenvoxel.structures=<path>`.
 
@@ -34,12 +34,12 @@ server jar for a dedicated server. Override with `-Dopenvoxel.structures=<path>`
 }
 ```
 
-- **`pos`** — offset from the anchor. The anchor sits at the first air cell
+- **`pos`**; offset from the anchor. The anchor sits at the first air cell
   above the ground, so `[0, 0, 0]` is ground level and y grows upward.
-- **`block`** — block type name, case-insensitive (`oak_log`, `stone`, ...).
-- **`replace`** — `"always"` overwrites anything (foundations, trunks);
+- **`block`**; block type name, case-insensitive (`oak_log`, `stone`, ...).
+- **`replace`** - `"always"` overwrites anything (foundations, trunks);
   omitted = only into air (unless `onlyReplaceAir: false`).
-- **Blocks are written in JSON order** — list `replace: "always"` blocks
+- **Blocks are written in JSON order**; list `replace: "always"` blocks
   first so later air-only blocks yield to them.
 
 ## Groups and variants
@@ -60,12 +60,12 @@ without a declared `facing` are never given one.
 
 ## Spawn rules (`worldgen`)
 
-- `chance` — per-column probability (0.012 ≈ a tree every ~83 columns).
-- `forestChance` — optional; used instead of `chance` inside forest-noise
+- `chance`; per-column probability (0.012 ≈ a tree every ~83 columns).
+- `forestChance`; optional; used instead of `chance` inside forest-noise
   areas (density > 0.15).
-- `ground` — surface block names the piece may root on. Omit to skip check.
-- `minY` / `maxY` — anchor height bounds (sea level is 92).
-- `minTemp` / `maxTemp` — climate bounds in [-1, 1]; snow is below -0.25.
+- `ground`; surface block names the piece may root on. Omit to skip check.
+- `minY` / `maxY`; anchor height bounds (sea level is 92).
+- `minTemp` / `maxTemp`; climate bounds in [-1, 1]; snow is below -0.25.
 
 ## Properties
 
@@ -76,13 +76,13 @@ without a declared `facing` are never given one.
 
 ## BlockBench plugin
 
-`tools/blockbench/openvoxel_structures.js` — install via BlockBench →
+`tools/blockbench/openvoxel_structures.js`; install via BlockBench →
 File → Plugins → "Load Plugin from File". Adds **Import/Export OpenVoxel
 Structure** to the File menu.
 
 - Work in a **Generic Model** project; 1 block = 16 units, origin = anchor
   (ground level), axes match the game (+X east, +Y up, +Z south).
-- A cube spanning several grid cells becomes several blocks — build walls
+- A cube spanning several grid cells becomes several blocks; build walls
   as single boxes.
 - Cube name = block name. Properties inline: `stair[facing=north;half=top]`.
   Prefix `!` for replace-always: `!oak_log`.
