@@ -193,7 +193,8 @@ public abstract class Entity {
 
         double dy = velocity.y * dt;
         if (world != null) {
-            AABB box = bounds();
+            AABB box = Collision.box(position.x, position.y + hitboxOffsetY, position.z,
+                    width, depth, height);
             double resolvedDy = Collision.collideY(box,
                     Collision.nearbyColliders(world, box, 0, dy, 0, this), dy);
             if (resolvedDy != dy) {
