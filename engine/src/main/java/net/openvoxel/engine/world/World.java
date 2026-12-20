@@ -13,7 +13,9 @@ import net.openvoxel.engine.entity.Entity;
 import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.LiquidProperties;
 import net.openvoxel.engine.world.saving.SaveManager;
+import org.joml.Vector3d;
 
 
 public class World {
@@ -59,11 +61,6 @@ public class World {
 
     public java.util.Collection<Entity> entities() { return entities.values(); }
 
-    /** Precipitation form for a column, from the climate that drives the
-     *  biome map: snowy biomes snow, dry (desert) columns stay clear,
-     *  everything else rains. The weather CYCLE is server state; this only
-     *  answers "if it's storming here, what falls".
-     *  TODO: Add weather based of seasons */
     public int precipitationAt(double x, double z) {
         double temp = terrain.temperature(x, z);
         double hum = terrain.humidity(x, z);
@@ -71,7 +68,7 @@ public class World {
         if (b != null && b.name.startsWith("snowy"))
             return net.openvoxel.engine.net.Protocol.WEATHER_SNOW;
         if (hum <= 0.0)
-            return net.openvoxel.engine.net.Protocol.WEATHER_CLEAR; // desert: dry storms
+            return net.openvoxel.engine.net.Protocol.WEATHER_CLEAR;
         return temp < -0.25
                 ? net.openvoxel.engine.net.Protocol.WEATHER_SNOW
                 : net.openvoxel.engine.net.Protocol.WEATHER_RAIN;
@@ -128,7 +125,7 @@ public class World {
         final double dt = 1.0 / VoxelEngine.WORLD_TICK_RATE;
         for (Entity e : entities.values()) {
             e.tick();
-            e.integrate(this, dt);
+            if (e.autoIntegrate) e.integrate(this, dt);
         }
     }
 
@@ -146,13 +143,105 @@ public class World {
         if (feet < 0) feet = 0;
         if (feet >= Chunk.HEIGHT) return Entity.FLOAT_NONE;
 
-        int surface = feet;
+        int cellY = feet;
         if (!isLiquid(x, feet, z)) {
             if (feet == 0 || !isLiquid(x, feet - 1, z)) return Entity.FLOAT_NONE;
-            surface = feet - 1;
+            cellY = feet - 1;
         }
-        while (surface + 1 < Chunk.HEIGHT && isLiquid(x, surface + 1, z)) surface++;
-        return e.applyBuoyancy(surface + 1.0, dt);
+        Vector3d flow = new Vector3d();
+        liquidFlow(e, flow);
+        if (BlockState.waterFalling(getState(x, cellY, z))) {
+            e.applyLiquidFlow(flow.x, flow.y, flow.z, dt);
+            return Entity.FLOAT_NONE;
+        }
+
+        return e.applyBuoyancy(liquidSurfaceY(e.position.x, e.position.y, e.position.z),
+                dt, flow.x, flow.y, flow.z);
+    }
+
+    public double liquidSurfaceY(double px, double py, double pz) {
+        final int x = (int) Math.floor(px);
+        final int z = (int) Math.floor(pz);
+        int feet = (int) Math.floor(py);
+        if (feet < 0) feet = 0;
+        if (feet >= Chunk.HEIGHT) return Double.NaN;
+        int cellY = feet;
+        if (!isLiquid(x, feet, z)) {
+            if (feet == 0 || !isLiquid(x, feet - 1, z)) return Double.NaN;
+            cellY = feet - 1;
+        }
+        int surface = cellY;
+        while (surface + 1 < Chunk.HEIGHT && isLiquid(x, surface + 1, z)
+                && !BlockState.waterFalling(getState(x, surface + 1, z))) surface++;
+        return surface + BlockState.liquidSurfaceHeight(getState(x, surface, z));
+    }
+
+    private static final int[][] FLOW_DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
+    public boolean liquidFlow(Entity e, Vector3d out) {
+        return liquidFlowAt(e.position.x, e.position.y, e.position.z, out);
+    }
+
+    public boolean liquidFlowAt(double px, double py, double pz, Vector3d out) {
+        final int x = (int) Math.floor(px);
+        final int z = (int) Math.floor(pz);
+        int feet = (int) Math.floor(py);
+        if (feet < 0 || feet >= Chunk.HEIGHT) return false;
+        int cellY = feet;
+        if (!isLiquid(x, feet, z)) {
+            if (feet == 0 || !isLiquid(x, feet - 1, z)) return false;
+            cellY = feet - 1;
+        }
+        long state = getState(x, cellY, z);
+        BlockType self = BlockType.fromId(BlockState.typeId(state));
+        final float speed = LiquidProperties.of(self.getId()).flowSpeed;
+        final boolean falling = BlockState.waterFalling(state);
+        final float own = BlockState.liquidSurfaceHeight(state);
+
+        double fx = 0, fz = 0;
+		
+        if (!falling || isSolidCell(x, cellY - 1, z)) {
+            for (int[] d : FLOW_DIRS) {
+                long ns = getState(x + d[0], cellY, z + d[1]);
+                BlockType nt = BlockType.fromId(BlockState.typeId(ns));
+                if (nt == self) {
+                    float diff = own - BlockState.liquidSurfaceHeight(ns);
+                    fx += d[0] * diff;
+                    fz += d[1] * diff;
+                } else if (!nt.isSolid() && !nt.isLiquid()) {
+                    fx += d[0] * own;
+                    fz += d[1] * own;
+                }
+            }
+        }
+        double len = Math.sqrt(fx * fx + fz * fz);
+        if (len > 1e-6) {
+            fx = fx / len * speed;
+            fz = fz / len * speed;
+        } else {
+            fx = 0;
+            fz = 0;
+        }
+
+        double fy = 0;
+        if (falling) {
+            fy = -speed;
+        } else if (cellY > 0 && !isSolidCell(x, cellY - 1, z)
+                && !isLiquid(x, cellY - 1, z)) {
+            fy = -speed;
+        }
+
+        out.set(fx, fy, fz);
+        return true;
+    }
+
+    public boolean isSolidAt(double x, double y, double z) {
+        return isSolidCell((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+    }
+
+    private boolean isSolidCell(int x, int y, int z) {
+        if (y < 0) return true;
+        return BlockType.fromId(BlockState.typeId(getState(x, y, z))).isSolid();
     }
 
     private boolean isLiquid(int x, int y, int z) {

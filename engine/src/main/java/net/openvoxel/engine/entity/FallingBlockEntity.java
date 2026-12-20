@@ -2,6 +2,10 @@ package net.openvoxel.engine.entity;
 
 import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.world.World;
+import net.openvoxel.engine.world.block.BlockState;
+import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.model.BlockModel;
+import net.openvoxel.engine.physics.AABB;
 
 public class FallingBlockEntity extends Entity {
     public final long blockState;
@@ -12,6 +16,21 @@ public class FallingBlockEntity extends Entity {
         super(EntityType.FALLING_BLOCK, 0);
         this.blockState = blockState;
         this.floatOnWater = false;
+        BlockType type = BlockType.fromId(BlockState.typeId(blockState));
+        BlockModel model = type.getModel(blockState);
+        if (model != null) {
+            AABB b = model.bounds;
+            this.width  = Math.max(0.05, b.maxX - b.minX);
+            this.depth  = Math.max(0.05, b.maxZ - b.minZ);
+            this.height = Math.max(0.05, b.maxY - b.minY);
+            this.hitboxOffsetY = -0.5 + b.minY;
+            this.standHeight = this.height;
+        } else {
+            this.width = 1.0;
+            this.depth = 1.0;
+            this.height = 1.0;
+            this.hitboxOffsetY = -0.5;
+        }
     }
 
     public double predictedY(double elapsed) {

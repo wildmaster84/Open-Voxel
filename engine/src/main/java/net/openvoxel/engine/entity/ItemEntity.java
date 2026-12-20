@@ -16,6 +16,9 @@ public class ItemEntity extends Entity {
         if (stack == null) throw new IllegalArgumentException("drop needs a stack");
         this.stack = stack;
         this.floatOnWater = true;
+        this.width = 0.25;
+        this.depth = 0.25;
+        this.height = 0.25;
     }
 
     public ItemStack stack()              { return stack; }

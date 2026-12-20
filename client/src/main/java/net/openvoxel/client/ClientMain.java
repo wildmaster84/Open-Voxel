@@ -184,6 +184,7 @@ public class ClientMain {
                 UIManager.get().closeAllGUIs();
                 engine.enterWorld(world);
                 net.getRemotePlayers().attachWorld(world);
+                net.getDebugEntities().attachWorld(world);
                 engine.getLocalPlayer().position.set(x, y, z);
                 engine.getLocalPlayer().health = health;
                 engine.getCamera().setPosition(x, y, z);
@@ -204,6 +205,7 @@ public class ClientMain {
                         c.getRemotePlayers().render(dt, proj, view);
                         c.getFallingBlocks().render(dt, proj, view);
                         c.getItemDrops().render(dt, proj, view);
+                        c.getDebugEntities().render(dt, proj, view);
                     }
                 });
 
@@ -348,7 +350,7 @@ public class ClientMain {
         InventoryBinder.uninstall();
         Material.clearSyncedRegistry();
         if (c != null) c.disconnect();
-        if (c != null) { c.getRemotePlayers().clear(); c.getFallingBlocks().clear(); c.getItemDrops().clear(); }
+        if (c != null) { c.getRemotePlayers().clear(); c.getFallingBlocks().clear(); c.getItemDrops().clear(); c.getDebugEntities().clear(); }
         VoxelEngine engine = VoxelEngine.getEngine();
         if (engine != null && engine.getRenderer() != null) {
             engine.getRenderer().setExtraRenderHook(null);

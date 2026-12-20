@@ -13,7 +13,9 @@ import net.openvoxel.engine.events.player.ClickEvent;
 import net.openvoxel.engine.events.player.ClickEvent.ClickType;
 import net.openvoxel.engine.gui.PlayerInventory;
 import net.openvoxel.engine.physics.PhysicsEngine;
-import net.openvoxel.engine.physics.PhysicsEngine.AABB;
+import net.openvoxel.engine.physics.AABB;
+import net.openvoxel.engine.physics.Collision;
+import net.openvoxel.engine.entity.Entity;
 
 import org.lwjgl.glfw.GLFW;
 import org.joml.Vector3f;
@@ -152,14 +154,22 @@ public class InputHandler {
     public boolean intersectsPlayer(int bx, int by, int bz, long state) {
         BlockType type = BlockType.fromId(BlockState.typeId(state));
         org.joml.Vector3d p = camera.getPosition();
-        double halfW = PLAYER_WIDTH * 0.5f;
-        double halfD = PLAYER_DEPTH * 0.5f;
+        net.openvoxel.engine.entity.PlayerEntity lp =
+                voxelEngine != null ? voxelEngine.getLocalPlayer() : null;
+        double halfW = (lp != null ? lp.width : PLAYER_WIDTH) * 0.5;
+        double halfD = (lp != null ? lp.depth : PLAYER_DEPTH) * 0.5;
         double pMinX = p.x - halfW, pMaxX = p.x + halfW;
         double pMinZ = p.z - halfD, pMaxZ = p.z + halfD;
-        float height = crouchPressed
-                ? net.openvoxel.engine.physics.PlayerDimensions.CROUCH_HEIGHT : PLAYER_HEIGHT;
-        double pMinY = p.y, pMaxY = p.y + height;
-        for (AABB box : type.getShape().collisionBoxes(state)) {
+        double height = lp != null ? lp.height
+                : (crouchPressed ? net.openvoxel.engine.physics.PlayerDimensions.CROUCH_HEIGHT : PLAYER_HEIGHT);
+        double offsetY = lp != null ? lp.hitboxOffsetY : 0.0;
+        double pMinY = p.y + offsetY, pMaxY = pMinY + height;
+        java.util.List<AABB> boxes =
+                (type.getShape() == net.openvoxel.engine.world.block.BlockShape.STAIRS)
+                        ? net.openvoxel.engine.world.block.StairCorners.collisionBoxes(
+                                camera.getWorld(), bx, by, bz, state)
+                        : type.getShape().collisionBoxes(state);
+        for (AABB box : boxes) {
             if (aabbIntersects(pMinX, pMinY, pMinZ, pMaxX, pMaxY, pMaxZ,
                     bx + box.minX, by + box.minY, bz + box.minZ,
                     bx + box.maxX, by + box.maxY, bz + box.maxZ)) return true;
@@ -176,11 +186,25 @@ public class InputHandler {
         public final int x, y, z;
         public final int nx, ny, nz;
         public final float fx, fy, fz;
+        public final boolean entity;
+        public final int entityId;
 
         Hit(int x, int y, int z, int nx, int ny, int nz, float fx, float fy, float fz) {
             this.x = x; this.y = y; this.z = z;
             this.nx = nx; this.ny = ny; this.nz = nz;
             this.fx = fx; this.fy = fy; this.fz = fz;
+            this.entity = false;
+            this.entityId = 0;
+        }
+
+        Hit(Entity e) {
+            this.x = (int) Math.floor(e.position.x);
+            this.y = (int) Math.floor(e.position.y);
+            this.z = (int) Math.floor(e.position.z);
+            this.nx = 0; this.ny = 0; this.nz = 0;
+            this.fx = 0; this.fy = 0; this.fz = 0;
+            this.entity = true;
+            this.entityId = e.entityId;
         }
     }
 
@@ -292,10 +316,6 @@ public class InputHandler {
                             double maxX = bx + localBox.maxX;
                             double maxY = by + localBox.maxY;
                             double maxZ = bz + localBox.maxZ;
-                            if (maxX <= vx || minX >= vx + 1
-                                    || maxY <= vy || minY >= vy + 1
-                                    || maxZ <= vz || minZ >= vz + 1) continue;
-
                             int[] nOut = new int[3];
                             double tHit = rayIntersectAABB(eye, dir,
                                     minX, minY, minZ,
@@ -314,6 +334,18 @@ public class InputHandler {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        if (w != null) {
+            Entity self = voxelEngine.getLocalPlayer();
+            for (Entity e : w.entities()) {
+                if (e == self || !e.solid) continue;
+                double tE = Collision.rayObb(eye, dir, e);
+                if (tE >= 0 && tE <= PICK_MAX_DIST && tE < bestT) {
+                    bestT = tE;
+                    bestHit = new Hit(e);
                 }
             }
         }
@@ -382,7 +414,18 @@ public class InputHandler {
             if (tmin > tmax) return Double.POSITIVE_INFINITY;
         }
 
-        if (hitAxis == -1) return Double.POSITIVE_INFINITY;
+        if (hitAxis == -1) {
+            double dx0 = origin.x - minX, dx1 = maxX - origin.x;
+            double dy0 = origin.y - minY, dy1 = maxY - origin.y;
+            double dz0 = origin.z - minZ, dz1 = maxZ - origin.z;
+            double best = dx0; hitAxis = 0; hitSign = -1;
+            if (dx1 < best) { best = dx1; hitAxis = 0; hitSign = 1; }
+            if (dy0 < best) { best = dy0; hitAxis = 1; hitSign = -1; }
+            if (dy1 < best) { best = dy1; hitAxis = 1; hitSign = 1; }
+            if (dz0 < best) { best = dz0; hitAxis = 2; hitSign = -1; }
+            if (dz1 < best) { best = dz1; hitAxis = 2; hitSign = 1; }
+            tmin = 0;
+        }
 
         outNormal[0] = 0;
         outNormal[1] = 0;
@@ -441,8 +484,13 @@ public class InputHandler {
             dZ = (float) (-Math.cos(yawRad) * fwd + Math.sin(yawRad) * strafe) * moveSpeed * delta;
         }
 
-        float playerHeight = crouchPressed
-                ? net.openvoxel.engine.physics.PlayerDimensions.CROUCH_HEIGHT : PLAYER_HEIGHT;
+        net.openvoxel.engine.entity.PlayerEntity lp =
+                voxelEngine != null ? voxelEngine.getLocalPlayer() : null;
+        float playerHeight = lp != null
+                ? (float) (crouchPressed
+                        ? Math.min(lp.standHeight, net.openvoxel.engine.physics.PlayerDimensions.CROUCH_HEIGHT)
+                        : lp.standHeight)
+                : (crouchPressed ? net.openvoxel.engine.physics.PlayerDimensions.CROUCH_HEIGHT : PLAYER_HEIGHT);
 
         if (dX != 0f || dZ != 0f) {
             physics.moveHorizontal(dX, dZ, playerHeight);
@@ -524,7 +572,8 @@ public class InputHandler {
             swingInteract();
             Hit hit = pickBlockFromCamera();
             if (hit != null) {
-                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.LEFT, hit.x, hit.y, hit.z));
+                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.LEFT, hit.x, hit.y, hit.z,
+                        true, hit.entity, hit.entityId));
             }
         }
 
@@ -536,7 +585,8 @@ public class InputHandler {
             }
             Hit hit = pickBlockFromCamera();
             if (hit != null) {
-                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.MIDDLE, hit.x, hit.y, hit.z));
+                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.MIDDLE, hit.x, hit.y, hit.z,
+                        true, hit.entity, hit.entityId));
             }
         }
 
@@ -549,7 +599,8 @@ public class InputHandler {
             swingInteract();
             Hit hit = pickBlockFromCamera();
             if (hit != null) {
-                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, hit.x, hit.y, hit.z, true));
+                voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, hit.x, hit.y, hit.z,
+                        true, hit.entity, hit.entityId));
             } else {
                 voxelEngine.getEventManager().fire(new ClickEvent(ClickType.RIGHT, 0, 0, 0, false));
             }

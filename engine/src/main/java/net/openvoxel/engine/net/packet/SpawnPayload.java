@@ -22,6 +22,7 @@ public abstract class SpawnPayload {
     static {
         BY_TYPE.put(EntityType.FALLING_BLOCK.id, FallingBlockSpawn::new);
         BY_TYPE.put(EntityType.ITEM.id, ItemSpawn::new);
+        BY_TYPE.put(EntityType.DEBUG.id, DebugSpawn::new);
     }
 
     // Null for an unknown entity type (forward-compat: drop the spawn).

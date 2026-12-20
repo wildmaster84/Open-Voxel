@@ -1,6 +1,6 @@
 package net.openvoxel.engine.world.block;
 
-import net.openvoxel.engine.physics.PhysicsEngine.AABB;
+import net.openvoxel.engine.physics.AABB;
 import net.openvoxel.engine.rendering.FaceRenderer;
 import net.openvoxel.engine.world.World;
 

@@ -1,7 +1,7 @@
 package net.openvoxel.engine.entity;
 
 import net.openvoxel.engine.item.ItemStack;
-import net.openvoxel.engine.world.World;
+import net.openvoxel.engine.character.PlayerModel;
 
 public class PlayerEntity extends Entity {
     public static final int DEFAULT_INVENTORY_SIZE = 50;
@@ -21,6 +21,9 @@ public class PlayerEntity extends Entity {
     public PlayerEntity() {
         super(EntityType.PLAYER, DEFAULT_INVENTORY_SIZE);
         this.floatOnWater = false;
+        // The hitbox is the model's bounds; a custom model replaces it when applied.
+        hitboxFromModel(PlayerModel.createDefault());
+        this.stepHeight = 0.5;
     }
 
     public ItemStack mainHand() {
@@ -39,7 +42,4 @@ public class PlayerEntity extends Entity {
     @Override
     public void tick() {
     }
-
-    @Override
-    public void integrate(World world, double dt) { }
 }

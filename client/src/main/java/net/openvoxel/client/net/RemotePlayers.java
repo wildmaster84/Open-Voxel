@@ -29,6 +29,7 @@ public final class RemotePlayers {
         public final String uuid;
         public final String username;
         public final PlayerEntity entity = new PlayerEntity();
+        { entity.autoIntegrate = false; } // position comes from the network not server
         final PlayerRenderer renderer = new PlayerRenderer();
         volatile double tx, ty, tz;
         volatile float tyaw, tpitch;

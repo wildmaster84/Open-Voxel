@@ -46,6 +46,7 @@ public class NetClient {
     private final RemotePlayers remotePlayers = new RemotePlayers();
     private final FallingBlocks fallingBlocks = new FallingBlocks();
     private final ItemDrops itemDrops = new ItemDrops();
+    private final DebugEntities debugEntities = new DebugEntities();
     private final ClientInventory clientInventory = new ClientInventory();
     private Socket socket;
     private DataOutputStream out;
@@ -70,6 +71,7 @@ public class NetClient {
     public RemotePlayers getRemotePlayers() { return remotePlayers; }
     public FallingBlocks getFallingBlocks() { return fallingBlocks; }
     public ItemDrops getItemDrops() { return itemDrops; }
+    public DebugEntities getDebugEntities() { return debugEntities; }
     public ClientInventory getClientInventory() { return clientInventory; }
 
     public void connect(String host, int port, SessionInfo session, String serverId) throws IOException {
@@ -245,6 +247,9 @@ public class NetClient {
                         } else if (p.payload instanceof ItemSpawn) {
                             itemDrops.onSpawn(p.entityId, p.x, p.y, p.z, p.vx, p.vy, p.vz,
                                     ((ItemSpawn) p.payload).stack);
+                        } else if (p.payload instanceof DebugSpawn) {
+                            debugEntities.onSpawn(p.entityId, p.x, p.y, p.z,
+                                    ((DebugSpawn) p.payload).yaw);
                         }
                         break;
                     }
@@ -262,6 +267,7 @@ public class NetClient {
                         int entityId = ((EntityRemovePacket) Packets.decode(frame)).entityId;
                         fallingBlocks.onRemove(entityId);
                         itemDrops.onRemove(entityId);
+                        debugEntities.onRemove(entityId);
                         ClientMain.runOnMainThread(() -> {
                             PlayerEntity me =
                                     VoxelEngine.getEngine().getLocalPlayer();
@@ -559,6 +565,7 @@ public class NetClient {
     public void disconnect() {
         running = false;
         remotePlayers.detachWorld();
+        debugEntities.detachWorld();
         clientInventory.reset();
         if (debugProvider != null) {
             DebugInfo.unregister(debugProvider);

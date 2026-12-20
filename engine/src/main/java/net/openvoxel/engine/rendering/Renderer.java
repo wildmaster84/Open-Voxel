@@ -578,7 +578,7 @@ public class Renderer {
 
         if (input != null) {
             var h = input.getHoverHit();
-            if (h != null) drawHoverOutline(h);
+            if (h != null && !h.entity) drawHoverOutline(h);
         }
         if (showChunkBorders) drawChunkBorders();
         if (!camera.isThirdPerson() && !net.openvoxel.engine.ui.UIManager.get().hasActiveGUIs()) {
@@ -901,7 +901,7 @@ public class Renderer {
             drawStairOutline(h, state);
             return;
         }
-        java.util.List<net.openvoxel.engine.physics.PhysicsEngine.AABB> boxes =
+        java.util.List<net.openvoxel.engine.physics.AABB> boxes =
             type.getShape().collisionBoxes(state);
         if (boxes.isEmpty()) return;
 
@@ -914,7 +914,7 @@ public class Renderer {
         int i = 0;
         org.joml.Vector3d cam = camera.getPosition();
         double crx = cam.x, cry = cam.y + Camera.EYE_OFFSET, crz = cam.z;
-        for (net.openvoxel.engine.physics.PhysicsEngine.AABB b : boxes) {
+        for (net.openvoxel.engine.physics.AABB b : boxes) {
             float x0 = (float) (h.x + b.minX - EPS - crx), y0 = (float) (h.y + b.minY - EPS - cry), z0 = (float) (h.z + b.minZ - EPS - crz);
             float x1 = (float) (h.x + b.maxX + EPS - crx), y1 = (float) (h.y + b.maxY + EPS - cry), z1 = (float) (h.z + b.maxZ + EPS - crz);
             i = edge(verts, i, x0,y0,z0, x1,y0,z0); i = edge(verts, i, x1,y0,z0, x1,y0,z1);
@@ -931,7 +931,7 @@ public class Renderer {
         int[] ks = net.openvoxel.engine.world.block.StairCorners.resolve(world, h.x, h.y, h.z, state);
         java.util.List<float[]> quads = FaceRenderer.stairQuadsState(
             BlockState.stairsFacing(state), BlockState.stairsUpside(state), ks[0], ks[1]);
-        java.util.List<net.openvoxel.engine.physics.PhysicsEngine.AABB> boxes =
+        java.util.List<net.openvoxel.engine.physics.AABB> boxes =
             net.openvoxel.engine.world.block.StairCorners.collisionBoxes(world, h.x, h.y, h.z, state);
 
         final float EPS = 0.002f;
@@ -1042,9 +1042,9 @@ public class Renderer {
              | Math.round(v[2] * 256f);
     }
 
-    private static boolean insideAny(java.util.List<net.openvoxel.engine.physics.PhysicsEngine.AABB> boxes,
+    private static boolean insideAny(java.util.List<net.openvoxel.engine.physics.AABB> boxes,
                                      float x, float y, float z) {
-        for (net.openvoxel.engine.physics.PhysicsEngine.AABB b : boxes) {
+        for (net.openvoxel.engine.physics.AABB b : boxes) {
             if (x >= b.minX - 1e-4f && x <= b.maxX + 1e-4f
                 && y >= b.minY - 1e-4f && y <= b.maxY + 1e-4f
                 && z >= b.minZ - 1e-4f && z <= b.maxZ + 1e-4f) return true;

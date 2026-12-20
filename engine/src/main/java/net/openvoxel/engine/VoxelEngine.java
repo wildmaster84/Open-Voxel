@@ -269,7 +269,7 @@ public class VoxelEngine {
 		spawnPoint.set(0, 80, 0);
 		lightEngine = new LightEngine();
 		camera = new Camera(WIDTH, HEIGHT, 95, this.renderDistance, world);
-		physics = new PhysicsEngine(world, camera);
+		physics = new PhysicsEngine(world, camera, localPlayer);
 		input = new InputHandler(window, camera, physics, this);
 		renderer = new Renderer(world, camera);
 		worldActive = true;
@@ -475,6 +475,7 @@ public class VoxelEngine {
         z = Math.max(-LIMIT, Math.min(LIMIT, z));
         y = Math.max(0, Math.min(Chunk.HEIGHT - 1, y));
         if (isRespawn) spawnPoint.set(x, y, z);
+        if (localPlayer != null) localPlayer.position.set(x, y, z);
         if (camera != null) camera.setPosition(x, y, z);
         if (physics != null) physics.resetFall();
     }
@@ -512,7 +513,8 @@ private static final int MIN_BREAKABLE_Y = 1;
 	public void registerEvents() {
 		eventManager.register(ClickEvent.class, e -> {
 			if (!worldActive) return;
-			if (localPlayer != null && localPlayer.dead) return; // no interaction on the death screen
+			if (localPlayer != null && localPlayer.dead) return;
+			if (e.entity) return;
 
 			if (e.type == ClickEvent.ClickType.RIGHT && useHeldItem(e)) return;
 

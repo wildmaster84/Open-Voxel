@@ -1,6 +1,6 @@
 package net.openvoxel.engine.world.block;
 
-import net.openvoxel.engine.physics.PhysicsEngine.AABB;
+import net.openvoxel.engine.physics.AABB;
 
 public final class BlockPlacement {
     private BlockPlacement() {}

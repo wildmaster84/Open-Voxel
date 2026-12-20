@@ -86,6 +86,8 @@ public final class EntityIO {
             it.pickupDelay = in.readInt();
             it.landed = in.readBoolean();
             e = it;
+        } else if (typeId == EntityType.DEBUG.id) {
+            e = new DebugEntity();
         } else {
             return null;
         }

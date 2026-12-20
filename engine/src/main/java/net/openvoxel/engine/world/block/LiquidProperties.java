@@ -15,6 +15,7 @@ public final class LiquidProperties {
     public final int flowDelayTicks;
     public final int spreadRange;
     public final boolean formsSources;
+    public final float flowSpeed;
 
     private LiquidProperties(Builder b) {
         this.tintR = b.tintR; this.tintG = b.tintG; this.tintB = b.tintB;
@@ -27,6 +28,7 @@ public final class LiquidProperties {
         this.flowDelayTicks = b.flowDelayTicks;
         this.spreadRange = b.spreadRange;
         this.formsSources = b.formsSources;
+        this.flowSpeed = b.flowSpeed;
     }
 
     public static Builder builder() { return new Builder(); }
@@ -47,7 +49,6 @@ public final class LiquidProperties {
     public boolean doesDamage() { return damagePerTick > 0f; }
 
     static {
-        // Water: swimmy, harmless, spreads far.
         register(BlockType.WATER.getId(), builder()
             .tint(0.12f, 0.38f, 0.65f).tintStrength(0.45f)
             .moveFactor(0.5f)
@@ -55,16 +56,17 @@ public final class LiquidProperties {
             .gravity(-2.0f).swimUpAccel(6.0f)
             .vyClamps(3.0f, -1.3f)
             .flowDelayTicks(4).spreadRange(7)
+            .flowSpeed(2.0f)
             .formsSources(true)
             .build());
-        // Lava: slow, deadly, spreads short, thick.
         register(BlockType.LAVA.getId(), builder()
             .tint(0.75f, 0.25f, 0.05f).tintStrength(0.7f)
             .moveFactor(0.3f)
-            .damagePerTick(1.0f)   // 20 dmg/s → death in 5 s
+            .damagePerTick(1.0f)
             .gravity(-1.0f).swimUpAccel(2.5f)
             .vyClamps(1.5f, -0.8f)
             .flowDelayTicks(30).spreadRange(3)
+            .flowSpeed(0.6f)
             .formsSources(false)
             .build());
     }
@@ -78,6 +80,7 @@ public final class LiquidProperties {
         private float vyUpMax = 3.0f, vyDownMax = -1.3f;
         private int flowDelayTicks = 4, spreadRange = 7;
         private boolean formsSources = true;
+        private float flowSpeed = 2.0f;
 
         public Builder tint(float r, float g, float b) { tintR = r; tintG = g; tintB = b; return this; }
         public Builder tintStrength(float s) { tintStrength = s; return this; }
@@ -89,6 +92,7 @@ public final class LiquidProperties {
         public Builder flowDelayTicks(int t) { flowDelayTicks = t; return this; }
         public Builder spreadRange(int r) { spreadRange = r; return this; }
         public Builder formsSources(boolean f) { formsSources = f; return this; }
+        public Builder flowSpeed(float s) { flowSpeed = s; return this; }
         public LiquidProperties build() { return new LiquidProperties(this); }
     }
 }

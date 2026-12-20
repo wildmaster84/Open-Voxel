@@ -1,7 +1,7 @@
 package net.openvoxel.engine.rendering;
 
 import net.openvoxel.engine.light.LightEngine;
-import net.openvoxel.engine.physics.PhysicsEngine.AABB;
+import net.openvoxel.engine.physics.AABB;
 import net.openvoxel.engine.world.block.BlockType.RenderLayer;
 import net.openvoxel.engine.rendering.FaceRenderer.FaceDirection;
 import net.openvoxel.engine.world.Chunk;

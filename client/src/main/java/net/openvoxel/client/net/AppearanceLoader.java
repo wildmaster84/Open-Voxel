@@ -72,17 +72,23 @@ public final class AppearanceLoader {
                     remote.renderer.setModel(data, tex,
                             fLoaded != null ? fLoaded.animations : null);
                     remote.noteModel(data);
+                    remote.entity.hitboxFromModel(data);
                     remote.appearanceLoaded = true;
                 } else if (fLoaded != null) {
                     Texture tex = pickTexture(skinTex, texturePath);
                     localRenderer.getPlayerRenderer().setModel(fLoaded.data, tex,
                             fLoaded.animations);
+                    if (ClientMain.getEngine().getLocalPlayer() != null)
+                        ClientMain.getEngine().getLocalPlayer().hitboxFromModel(fLoaded.data);
                     localModel = fLoaded;
                     localSkin = tex;
                     localVersion++;
                     System.out.println("[appearance] custom model applied");
                 } else if (fSkin != null) {
                     localRenderer.getPlayerRenderer().setSkin(skinTex);
+                    if (ClientMain.getEngine().getLocalPlayer() != null)
+                        ClientMain.getEngine().getLocalPlayer()
+                                .hitboxFromModel(PlayerModel.createDefault());
                     localModel = null;
                     localSkin = skinTex;
                     localVersion++;
