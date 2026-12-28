@@ -11,7 +11,6 @@ import net.openvoxel.engine.world.block.BlockType;
 import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.events.player.ClickEvent;
 import net.openvoxel.engine.events.player.ClickEvent.ClickType;
-import net.openvoxel.engine.gui.PlayerInventory;
 import net.openvoxel.engine.physics.PhysicsEngine;
 import net.openvoxel.engine.physics.AABB;
 import net.openvoxel.engine.physics.Collision;
@@ -39,6 +38,7 @@ public class InputHandler {
     private double iPressTime = 0.0;
     private boolean iWasDown = false;
     private java.util.function.Supplier<net.openvoxel.engine.gui.GUI> customInventory;
+    private java.util.function.Supplier<net.openvoxel.engine.gui.GUI> creativeInventory;
 
     private static int key(String action) {
         return net.openvoxel.engine.Settings.get().bind(action);
@@ -46,6 +46,15 @@ public class InputHandler {
 
     public void setCustomInventory(java.util.function.Supplier<net.openvoxel.engine.gui.GUI> factory) {
         this.customInventory = factory;
+    }
+
+    public void setCreativeInventory(java.util.function.Supplier<net.openvoxel.engine.gui.GUI> factory) {
+        this.creativeInventory = factory;
+    }
+
+    public void swallowInventoryKeys() {
+        eWasDown = true;
+        iWasDown = true;
     }
 
     private static final float PLAYER_WIDTH = net.openvoxel.engine.physics.PlayerDimensions.WIDTH;
@@ -76,7 +85,6 @@ public class InputHandler {
     public boolean paused = false;
 
     PauseMenu pauseMenu;
-    PlayerInventory inventoryMenu;
 
     public static volatile java.util.function.IntConsumer hotbarScrollHook;
 
@@ -141,7 +149,6 @@ public class InputHandler {
         });
 
         pauseMenu = new PauseMenu(camera, camera.getAspect()[0], camera.getAspect()[1]);
-        inventoryMenu = new PlayerInventory(camera);
     }
 
     private boolean aabbIntersects(double minAx, double minAy, double minAz, double maxAx, double maxAy, double maxAz,
@@ -628,7 +635,8 @@ public class InputHandler {
                     if (customInventory != null)
                         UIManager.get().openGUI(customInventory.get());
                 } else {
-                    UIManager.get().openGUI(inventoryMenu);
+                    if (creativeInventory != null)
+                        UIManager.get().openGUI(creativeInventory.get());
                 }
             }
             eWasDown = eDown;

@@ -39,6 +39,21 @@ public final class ColorValue {
     }
 
     public static ColorValue parse(String s, float[] fallback) {
+        if (s != null) {
+            // "THEME@alpha": a theme color with an explicit alpha (BORDER@0.4)
+            String v = s.trim();
+            int at = v.indexOf('@');
+            if (at > 0) {
+                float[] t = themeByName(v.substring(0, at));
+                if (t != null) {
+                    try {
+                        float a = Float.parseFloat(v.substring(at + 1).trim());
+                        return new ColorValue(t[0], t[1], t[2], Math.max(0f, Math.min(1f, a)),
+                                v.substring(0, at).trim().toUpperCase());
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+        }
         float[] t = themeByName(s);
         if (t != null) return new ColorValue(t[0], t[1], t[2], t[3], s.trim().toUpperCase());
         if (s != null) {
@@ -60,6 +75,10 @@ public final class ColorValue {
     /** Java source argument list, e.g. "Theme.PANEL[0], ..., Theme.PANEL[3]". */
     public String toJavaArgs() {
         if (themeName != null) {
+            if (a < 0.999f) {
+                return "Theme." + themeName + "[0], Theme." + themeName + "[1], "
+                        + "Theme." + themeName + "[2], " + f(a);
+            }
             return "Theme." + themeName + "[0], Theme." + themeName + "[1], "
                     + "Theme." + themeName + "[2], Theme." + themeName + "[3]";
         }

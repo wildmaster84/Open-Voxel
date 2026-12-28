@@ -49,6 +49,12 @@ public class RemoteWorld extends World {
             chunk.setBlock(lx, y, lz, new AbstractBlock(state));
             int oldType = BlockState.typeId(oldState);
             int newType = BlockState.typeId(state);
+            net.openvoxel.engine.light.LightEngine le =
+                    net.openvoxel.engine.VoxelEngine.getLightEngine();
+            if (le != null) {
+                le.onBlockChanged(this, x, y, z,
+                        BlockType.fromId(oldType), BlockType.fromId(newType));
+            }
             if (oldType != BlockType.AIR.getId() && newType == BlockType.AIR.getId()) {
                 BlockType old = BlockType.fromId(oldType);
                 int color = 0x808080;

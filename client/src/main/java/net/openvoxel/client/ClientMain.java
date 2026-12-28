@@ -2,7 +2,6 @@ package net.openvoxel.client;
 
 import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.Settings;
-import net.openvoxel.engine.gui.PlayerInventory;
 import net.openvoxel.engine.input.InputHandler;
 import net.openvoxel.engine.item.ItemLoader;
 import net.openvoxel.engine.item.Material;
@@ -67,8 +66,11 @@ public class ClientMain {
         engine.setVersion(version == null ? "0.0.0-Debug" : version);
         engine.setExitToMenuHandler(ClientMain::backToMenu);
 
-        engine.setWorldEnterHook(() -> engine.getCamera().getInputHandler()
-                .setCustomInventory(() -> new InventoryMenuScreen(engine.getCamera())));
+        engine.setWorldEnterHook(() -> {
+            InputHandler input = engine.getCamera().getInputHandler();
+            input.setCustomInventory(() -> new InventoryMenuScreen(engine.getCamera()));
+            input.setCreativeInventory(() -> new CreativeInventoryScreen(engine.getCamera()));
+        });
 
         engine.setFirstFrameHook(() -> {
             CrashReport.captureGlInfo(); // context is live here (render thread)
@@ -220,7 +222,7 @@ public class ClientMain {
                 engine.setInteractHook(() -> {
                     if (conn != null && conn.isRunning()) conn.sendSwing();
                 });
-                PlayerInventory.selectionHook = type -> {
+                CreativeInventoryScreen.selectionHook = type -> {
                     if (engine.getLocalPlayer().gameMode != Protocol.MODE_CREATIVE) return;
                     if (conn != null && conn.isRunning()) conn.sendCreativeSetHeld(type.getId());
                 };

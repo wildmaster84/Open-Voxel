@@ -270,6 +270,7 @@ public class Renderer {
 
         net.openvoxel.engine.particles.ParticleEngine.tick(world, currentDayFactor, dt);
         net.openvoxel.engine.particles.Weather.emitAround(camera, world, currentDayFactor, dt);
+        net.openvoxel.engine.particles.BlockAmbience.emitAround(camera, world, dt);
         net.openvoxel.engine.audio.SoundEngine.update(camera, dt);
     }
 

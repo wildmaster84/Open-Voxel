@@ -4,63 +4,105 @@ import net.openvoxel.engine.world.block.BlockType;
 
 import java.util.List;
 
-/**
- * The world's biomes, in priority order: the first biome whose climate
- * window (temperature × humidity × height) contains a column wins, so
- * specific biomes (peaks) come before broad ones (plains). The biome
- * marked default is the catch-all for columns nothing claims.
- *
- * Water is part of the same system: height-window biomes (deep ocean,
- * ocean, beach) come first, so coastlines are just biome borders and the
- * ocean floor, shore, and inland transition as one chain. Climate biomes
- * only apply above the beach line.
- *
- * Add a biome by adding one line to {@link #BIOMES}:
- *
- * <pre>
- * new Biome("savanna", 0.2, 2, 0.0, 2, 1, Chunk.HEIGHT - 1,
- *           BlockType.GRASS, BlockType.DIRT, false),
- * </pre>
- */
 public final class BiomeRegistry {
 
     private static final int SEA = TerrainGenerator.SEA_LEVEL;
 
-    private static final List<Biome> BIOMES = List.of(
-            // --- water: height windows, any climate ---
-            new Biome("deep_ocean", -2, 2, -2, 2, 1, SEA - 20,
-                    BlockType.GRAVEL, BlockType.GRAVEL, false),
-            new Biome("ocean", -2, 2, -2, 2, SEA - 19, SEA - 1,
-                    BlockType.SAND, BlockType.SAND, false),
-            new Biome("beach", -2, 2, -2, 2, SEA, SEA + 3,
-                    BlockType.SAND, BlockType.SAND, false),
-            // --- land: climate windows ---
-            // Peaks: any climate, above the snow line.
-            new Biome("snowy_peaks", -2, 2, -2, 2, 200, Chunk.HEIGHT - 1,
-                    BlockType.SNOWY_GRASS, BlockType.DIRT, false),
-            // Cold regions.
-            new Biome("snowy", -2, -0.25, -2, 2, 1, Chunk.HEIGHT - 1,
-                    BlockType.SNOWY_GRASS, BlockType.DIRT, false),
-            // Hot AND dry.
-            new Biome("desert", 0.2, 2, -2, 0.0, 1, Chunk.HEIGHT - 1,
-                    BlockType.SAND, BlockType.SAND, false),
-            // Everything else.
-            new Biome("plains", -2, 2, -2, 2, 1, Chunk.HEIGHT - 1,
-                    BlockType.GRASS, BlockType.DIRT, true)
-    );
+    public static final double SNOW_TEMP = -0.25;
+    public static final double DESERT_TEMP = 0.20;
+    public static final double DESERT_HUMIDITY = 0.0;
 
-    private static final Biome DEFAULT = BIOMES.stream()
-            .filter(b -> b.isDefault).findFirst()
-            .orElse(BIOMES.get(BIOMES.size() - 1));
+    public static final double BLEND = 0.010;
+
+    public static final double HILLS_AT = 0.5;
+
+    public static final int PEAK_Y = 200;
+
+    public static final int BEACH_TOP = SEA + 3;
+
+    public static final Biome DEEP_OCEAN = new Biome("deep_ocean", -2, 2, -2, 2,
+            1, SEA - 20, BlockType.GRAVEL, BlockType.GRAVEL, false);
+    public static final Biome OCEAN = new Biome("ocean", -2, 2, -2, 2,
+            SEA - 19, SEA - 1, BlockType.SAND, BlockType.SAND, false);
+    public static final Biome BEACH = new Biome("beach", -2, 2, -2, 2,
+            SEA, BEACH_TOP, BlockType.SAND, BlockType.SAND, false);
+    public static final Biome SNOWY_BEACH = new Biome("snowy_beach", -2, 2, -2, 2,
+            SEA, BEACH_TOP, BlockType.SNOW, BlockType.SAND, false);
+    public static final Biome SNOWY_PEAKS = new Biome("snowy_peaks", -2, 2, -2, 2,
+            PEAK_Y, Chunk.HEIGHT - 1, BlockType.SNOW, BlockType.DIRT, false);
+
+    public static final Biome SNOWY = new Biome("snowy", -2, SNOW_TEMP, -2, 2,
+            1, Chunk.HEIGHT - 1, BlockType.SNOWY_GRASS, BlockType.DIRT, false);
+    public static final Biome SNOWY_HILLS = new Biome("snowy_hills", -2, SNOW_TEMP, -2, 2,
+            1, Chunk.HEIGHT - 1, BlockType.SNOWY_GRASS, BlockType.DIRT, false, true);
+
+    public static final Biome DESERT = new Biome("desert", DESERT_TEMP, 2, -2, DESERT_HUMIDITY,
+            1, Chunk.HEIGHT - 1, BlockType.SAND, BlockType.SAND, false);
+    public static final Biome DESERT_HILLS = new Biome("desert_hills", DESERT_TEMP, 2, -2, DESERT_HUMIDITY,
+            1, Chunk.HEIGHT - 1, BlockType.SAND, BlockType.SAND, false, true);
+
+    public static final Biome PLAINS = new Biome("plains", -2, 2, -2, 2,
+            1, Chunk.HEIGHT - 1, BlockType.GRASS, BlockType.DIRT, true);
+    public static final Biome PLAINS_HILLS = new Biome("plains_hills", -2, 2, -2, 2,
+            1, Chunk.HEIGHT - 1, BlockType.GRASS, BlockType.DIRT, false, true);
+
+    private static final List<Biome> BIOMES = List.of(
+            DEEP_OCEAN, OCEAN, BEACH, SNOWY_BEACH, SNOWY_PEAKS,
+            SNOWY, SNOWY_HILLS, DESERT, DESERT_HILLS, PLAINS, PLAINS_HILLS);
 
     private BiomeRegistry() {}
 
-    /** First biome whose climate window contains the column; else the default. */
+    public static final class Climate {
+        public final double snowy, desert, plains;
+        Climate(double snowy, double desert, double plains) {
+            this.snowy = snowy; this.desert = desert; this.plains = plains;
+        }
+        public Biome dominant() {
+            if (snowy >= desert && snowy >= plains) return SNOWY;
+            if (desert >= plains) return DESERT;
+            return PLAINS;
+        }
+    }
+
+    public static Climate climate(double temp, double humidity) {
+        double wSnowy = 1.0 - smoothstep(SNOW_TEMP - BLEND, SNOW_TEMP + BLEND, temp);
+        double wDesert = smoothstep(DESERT_TEMP - BLEND, DESERT_TEMP + BLEND, temp)
+                * (1.0 - smoothstep(DESERT_HUMIDITY - BLEND, DESERT_HUMIDITY + BLEND, humidity));
+        double wPlains = 1.0 - wSnowy - wDesert;
+        if (wPlains < 0) wPlains = 0;
+        double sum = wSnowy + wDesert + wPlains;
+        return new Climate(wSnowy / sum, wDesert / sum, wPlains / sum);
+    }
+
+    public static Biome hilly(Biome b) {
+        if (b == SNOWY) return SNOWY_HILLS;
+        if (b == DESERT) return DESERT_HILLS;
+        if (b == PLAINS) return PLAINS_HILLS;
+        return b;
+    }
+
+    public static Biome select(double temp, double humidity, int y, double hilliness, int beachTop) {
+        if (y <= SEA - 20) return DEEP_OCEAN;
+        if (y <= SEA - 1) return OCEAN;
+        if (y <= beachTop) return temp < SNOW_TEMP ? SNOWY_BEACH : BEACH;
+        if (y >= PEAK_Y) return SNOWY_PEAKS;
+        Biome base = climate(temp, humidity).dominant();
+        return hilliness >= HILLS_AT ? hilly(base) : base;
+    }
+
+    public static Biome select(double temp, double humidity, int y, double hilliness) {
+        return select(temp, humidity, y, hilliness, BEACH_TOP);
+    }
+
     public static Biome select(double temp, double humidity, int y) {
-        for (Biome b : BIOMES)
-            if (b.matches(temp, humidity, y)) return b;
-        return DEFAULT;
+        return select(temp, humidity, y, 0);
     }
 
     public static List<Biome> all() { return BIOMES; }
+
+    private static double smoothstep(double e0, double e1, double x) {
+        double t = (x - e0) / (e1 - e0);
+        if (t < 0) t = 0; else if (t > 1) t = 1;
+        return t * t * (3 - 2 * t);
+    }
 }

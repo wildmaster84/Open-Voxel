@@ -1,0 +1,14 @@
+{
+  "id": "ember",
+  "count": [1, 1],
+  "lifetime": [1.6, 2.8],
+  "size": [0.03, 0.07],
+  "shrink": true,
+  "gravity": 0,
+  "drag": 0.99,
+  "bounce": 0,
+  "velocity": { "base": [0, 1.3, 0], "spread": [0.3, 0.4, 0.3] },
+  "offset": [0, 0, 0],
+  "color": { "from": "#FFC24A", "to": "#C42A00", "variation": 0.15 },
+  "alpha": [1.0, 0.0]
+}

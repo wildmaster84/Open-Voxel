@@ -13,11 +13,12 @@ public class TerrainGenerator {
     private final PerlinNoise temperature;
     private final PerlinNoise humidity;
     private final PerlinNoise treeNoise;
-    private final PerlinNoise lavaNoise;
+    private final PerlinNoise pondNoise;
+    private final PerlinNoise hillNoise;
+    private final PerlinNoise shoreNoise;
     private final PerlinNoise caveRegion;
     private final long seed;
     private static final int LAVA_LEVEL = 20;
-    private final java.util.Random treeRand = new java.util.Random();
 
     private final java.util.LinkedHashMap<Long, Integer> heightMemo =
             new java.util.LinkedHashMap<Long, Integer>(256, 0.75f, true) {
@@ -37,13 +38,15 @@ public class TerrainGenerator {
 
     private static final int DEEP_OCEAN_FLOOR = 40;
     private static final int OCEAN_FLOOR = 62;
-    private static final int BEACH_LOW = SEA_LEVEL - 1;
     private static final int PLAINS = 100;
-    private static final int HILLS = 130;
-    private static final int MOUNTAIN_START = 150;
+    private static final int LAND_RISE = 10;
     private static final int PEAK_MAX = 240;
-	private static final int CHAMBER_CELL = 48;
-	private static final int TUNNEL_RADIUS = 6;
+
+    private static final double POND_T = 0.28;
+    private static final double POND_RIM = 0.10;
+
+    private static final int CHAMBER_CELL = 48;
+    private static final int TUNNEL_RADIUS = 6;
 
     public TerrainGenerator(long seed) {
         this.seed = seed;
@@ -55,8 +58,10 @@ public class TerrainGenerator {
         this.temperature = new PerlinNoise(seed ^ 0x94D049BB133111EBL);
         this.humidity    = new PerlinNoise(seed ^ 0x51F15EED6A2C9B3DL);
         this.treeNoise   = new PerlinNoise(seed ^ 0x2545F4914F6DD7DCL);
+        this.pondNoise   = new PerlinNoise(seed ^ 0x1C69B3F74AC4AE35L);
+        this.hillNoise   = new PerlinNoise(seed ^ 0x7A4B2E1D9C3F5A61L);
+        this.shoreNoise  = new PerlinNoise(seed ^ 0x3C6EF372FE94F82BL);
         this.caveRegion  = new PerlinNoise(seed ^ 0x452821E638D01377L);
-        this.lavaNoise   = new PerlinNoise(seed ^ 0x1C69B3F74AC4AE35L);
     }
 
     double continentalness(double x, double z) {
@@ -70,28 +75,102 @@ public class TerrainGenerator {
     }
 
     double ridged(double x, double z) {
-        double n = ridged.fbm(x * 0.003, z * 0.003, 4, 2.0, 0.5);
-        return 1.0 - Math.abs(n);
+        double n = ridged.fbm(x * 0.0022, z * 0.0022, 4, 2.0, 0.5);
+        return clamp01(1.0 - Math.sqrt(n * n + 0.0025));
     }
 
-    double detail(double x, double z) {
-        return detail.fbm(x * 0.02, z * 0.02, 2, 2.0, 0.5);
+    double hilliness(double x, double z) {
+        double n = hillNoise.fbm(x * 0.0018, z * 0.0018, 2, 2.0, 0.5);
+        return clamp01(0.5 + 0.9 * n);
     }
 
     public double temperature(double x, double z) {
-        return temperature.fbm(x * 0.00018, z * 0.00018, 2, 2.0, 0.5);
+        return temperature.fbm(x * 0.00035, z * 0.00035, 2, 2.0, 0.5);
     }
 
     public double humidity(double x, double z) {
-        return humidity.fbm(x * 0.00015, z * 0.00015, 2, 2.0, 0.5);
+        return humidity.fbm(x * 0.00030, z * 0.00030, 2, 2.0, 0.5);
     }
 
-    public Biome biomeAt(double x, double z, int h) {
-        return BiomeRegistry.select(temperature(x, z), humidity(x, z), h);
+    private double pondField(double x, double z) {
+        return pondNoise.fbm(x * 0.0026, z * 0.0026, 2, 2.0, 0.5);
+    }
+
+    private int beachTop(double x, double z) {
+        double n = shoreNoise.fbm(x * 0.018, z * 0.018, 2, 2.0, 0.5);
+        return SEA_LEVEL + 1 + (int) Math.round(2.0 + 2.0 * n);
     }
 
     public double forestDensity(double x, double z) {
         return treeNoise.fbm(x * 0.005, z * 0.005, 2, 2.0, 0.5);
+    }
+
+    private static final class Shape {
+        double cont, ero, base, land, hill, pond;
+        int pondLevel = -1;
+        int pondState;
+    }
+
+    private Shape shape(double x, double z) {
+        Shape s = new Shape();
+        s.cont = continentalness(x, z);
+        s.ero  = erosion(x, z);
+        s.base = baseHeight(s.cont);
+        s.land = smoothstep(0.02, 0.12, s.cont);
+        s.hill = hilliness(x, z);
+        s.pond = pondField(x, z);
+        s.pond -= 0.35 * smoothstep(0.35, 0.65, s.hill);
+        s.pond -= 0.35 * (1.0 - smoothstep(0.55, 0.75, s.land));
+        s.pond -= 0.35 * (1.0 - smoothstep(SEA_LEVEL + 4, SEA_LEVEL + 8, s.base));
+        s.pondLevel = pondLevel(s);
+        return s;
+    }
+
+    private static double baseHeight(double cont) {
+        if (cont < -0.25) {
+            return lerp(DEEP_OCEAN_FLOOR, OCEAN_FLOOR, smooth(clamp01((cont + 1.0) / 0.75)));
+        }
+        if (cont < 0.02) {
+            return lerp(OCEAN_FLOOR, PLAINS, smooth(clamp01((cont + 0.25) / 0.27)));
+        }
+        return lerp(PLAINS, PLAINS + LAND_RISE, smooth(clamp01(cont / 0.6)));
+    }
+
+    private int pondLevel(Shape s) {
+        if (s.pond < POND_T - POND_RIM) return -1;
+        return (int) Math.round(s.base) - 1;
+    }
+
+    private int shapeHeight(Shape s, double x, double z) {
+        double hillShape = hillNoise.fbm(x * 0.0032, z * 0.0032, 2, 2.0, 0.5);
+        double hills = s.land * (2.0 + 18.0 * s.hill) * (0.5 + 0.5 * hillShape);
+
+        double mMask = smoothstep(0.10, -0.20, s.ero) * smoothstep(0.04, 0.22, s.cont);
+        double mountain = mMask * Math.pow(ridged(x, z), 1.7) * (PEAK_MAX - PLAINS - LAND_RISE);
+
+        double det = detail.fbm(x * 0.011, z * 0.011, 2, 2.0, 0.5);
+        double bumps = det * (1.2 + 2.2 * clamp01(s.ero)) * s.land;
+
+        double h = s.base + hills + mountain + bumps;
+
+        double d = (h - SEA_LEVEL) / 7.0;
+        if (d > -1.0 && d < 1.0) {
+            h -= (h - SEA_LEVEL) * 0.7 * (1.0 - d * d);
+        }
+
+        if (s.pondLevel > 0) {
+            if (s.pond > POND_T) {
+                double t = clamp01((s.pond - POND_T) / (1.0 - POND_T));
+                double depth = 1.0 + 3.0 * smooth(clamp01(t * 1.6));
+                h = s.pondLevel - depth;
+                s.pondState = 2;
+            } else {
+                double edge = smooth(clamp01((s.pond - (POND_T - POND_RIM)) / POND_RIM));
+                h = lerp(h, s.pondLevel + 1.0, edge);
+                if (edge > 0.45) s.pondState = 1;
+            }
+        }
+        return clamp((int) Math.round(h), 2, Chunk.HEIGHT - 2);
     }
 
     public int height(double x, double z) {
@@ -117,49 +196,103 @@ public class TerrainGenerator {
     }
 
     private int heightUncached(double x, double z) {
-        double cont = continentalness(x, z);
-        double ero  = erosion(x, z);
-        double ridge = ridged(x, z);
-        double det  = detail(x, z);
+        return shapeHeight(shape(x, z), x, z);
+    }
 
-        double base;
-        if (cont < -0.25) {
-            double t = (cont + 1.0) / 0.75;
-            base = lerp(DEEP_OCEAN_FLOOR, OCEAN_FLOOR, smooth(t));
-        } else if (cont < 0.02) {
-            double t = (cont + 0.25) / 0.27;
-            base = lerp(OCEAN_FLOOR, PLAINS, smooth(t));
-        } else {
-            double t = Math.min(1.0, cont / 0.6);
-            base = lerp(PLAINS, PLAINS + 14, smooth(t));
+    public static final class Column {
+        public int height;
+        public int waterLevel = -1;
+        public int surface;
+        public int soil;
+        public Biome biome;
+        public double temp;
+    }
+
+    public Column column(int wx, int wz) {
+        Shape s = shape(wx, wz);
+        int h = shapeHeight(s, wx, wz);
+        double temp = temperature(wx, wz);
+        double hum = humidity(wx, wz);
+
+        Column c = new Column();
+        c.height = h;
+        c.waterLevel = -1;
+        c.temp = temp;
+
+        if (h <= SEA_LEVEL) {
+            c.waterLevel = SEA_LEVEL;
+            c.biome = BiomeRegistry.select(temp, hum, h, s.hill, beachTop(wx, wz));
+            c.surface = c.biome.surface.getId();
+            c.soil = c.biome.soil.getId();
+            return c;
         }
 
-        double mountainMask = clamp01((0.05 - ero) / 0.25) * clamp01((cont - 0.02) / 0.20);
-        double mountain = mountainMask * Math.pow(ridge, 1.6) * (PEAK_MAX - MOUNTAIN_START);
-
-        double hillMask = clamp01((cont - 0.02) / 0.18);
-        double hills = hillMask * (0.5 + 0.5 * ero) * (HILLS - PLAINS) * (0.5 + 0.5 * det);
-
-        // Detail: small bumps, stronger on flat (eroded) land.
-        double detailAmp = 2.0 + 5.0 * clamp01(ero);
-        double bumps = det * detailAmp;
-
-        double h = base + mountain + hills + bumps;
-
-        if (h > SEA_LEVEL - 8 && h < SEA_LEVEL + 8) {
-            double d = (h - SEA_LEVEL) / 8.0;
-            double pull = 1.0 - d * d;
-            h = h - (h - SEA_LEVEL) * 0.75 * pull;
+        if (s.pondState == 2) {
+            c.waterLevel = s.pondLevel;
+            c.biome = BiomeRegistry.select(temp, hum, h, s.hill, beachTop(wx, wz));
+            c.surface = BlockType.SAND.getId();
+            c.soil = BlockType.SAND.getId();
+            return c;
         }
-        return clamp((int) Math.round(h), 2, Chunk.HEIGHT - 2);
+
+        if (s.pondState == 1) {
+            c.biome = BiomeRegistry.select(temp, hum, h, s.hill, beachTop(wx, wz));
+            c.surface = temp < BiomeRegistry.SNOW_TEMP ? BlockType.SNOW.getId() : BlockType.SAND.getId();
+            c.soil = BlockType.SAND.getId();
+            return c;
+        }
+
+        int bt = beachTop(wx, wz);
+        if (h <= bt) {
+            c.biome = temp < BiomeRegistry.SNOW_TEMP ? BiomeRegistry.SNOWY_BEACH : BiomeRegistry.BEACH;
+            c.surface = c.biome.surface.getId();
+            c.soil = c.biome.soil.getId();
+            return c;
+        }
+
+        c.biome = h >= BiomeRegistry.PEAK_Y
+                ? BiomeRegistry.SNOWY_PEAKS
+                : landBiome(wx, wz, temp, hum, s.hill);
+        c.surface = c.biome.surface.getId();
+        c.soil = c.biome.soil.getId();
+        return c;
+    }
+
+    public int waterBlock(double temp) {
+        return BlockType.WATER.getId();
+    }
+
+    private Biome landBiome(int wx, int wz, double temp, double hum, double hill) {
+        BiomeRegistry.Climate cl = BiomeRegistry.climate(temp, hum);
+        double r = hash01(wx >> 2, wz >> 2);
+        Biome base;
+        if (r < cl.snowy) base = BiomeRegistry.SNOWY;
+        else if (r < cl.snowy + cl.desert) base = BiomeRegistry.DESERT;
+        else base = BiomeRegistry.PLAINS;
+        return hill >= BiomeRegistry.HILLS_AT ? BiomeRegistry.hilly(base) : base;
+    }
+
+    public Biome biomeAt(double x, double z, int h) {
+        int wx = (int) Math.floor(x), wz = (int) Math.floor(z);
+        return BiomeRegistry.select(temperature(x, z), humidity(x, z), h,
+                hilliness(x, z), beachTop(wx, wz));
     }
 
     public int surfaceBlock(double x, double z, int h) {
+        int wx = (int) Math.floor(x), wz = (int) Math.floor(z);
+        Column c = column(wx, wz);
+        if (c.height == h) return c.surface;
         return biomeAt(x, z, h).surface.getId();
     }
 
     public int soilBlock(double x, double z, int h) {
         return biomeAt(x, z, h).soil.getId();
+    }
+
+    private static double hash01(int wx, int wz) {
+        long h = 2654435761L * wx + 40503L * wz;
+        h = h * (h * h * 15731 + 789221) + 1376312589L;
+        return ((h >>> 40) & 0xFFFFFF) / (double) 0x1000000;
     }
 
     boolean hasTree(int wx, int wz, int h) {
@@ -183,7 +316,7 @@ public class TerrainGenerator {
         CaveColumn cc = new CaveColumn();
         double region = clamp01(0.5 + 0.5 * caveRegion.fbm(wx * 0.0016, wz * 0.0016, 2, 2.0, 0.5));
         cc.density = 0.2 + 2.0 * region * region;
-		
+
         int gx = Math.floorDiv(wx, CHAMBER_CELL);
         int gz = Math.floorDiv(wz, CHAMBER_CELL);
         double chamberChance = Math.min(0.30, 0.15 * cc.density);
@@ -266,7 +399,7 @@ public class TerrainGenerator {
             for (int oz = cz - TUNNEL_RADIUS; oz <= cz + TUNNEL_RADIUS; oz++) {
                 int hcx = ox * 16 + 8, hcz = oz * 16 + 8;
                 int h = height(hcx, hcz);
-				
+
                 if (h <= SEA_LEVEL + 6) continue;
                 double density = tunnelDensity(hcx, hcz);
                 java.util.Random rng = new java.util.Random(tunnelSeed(ox, oz));
@@ -365,13 +498,13 @@ public class TerrainGenerator {
         int x1 = Math.min(15, (int) Math.ceil(x + r) - cx * 16);
         int z0 = Math.max(0, (int) Math.floor(z - r) - cz * 16);
         int z1 = Math.min(15, (int) Math.ceil(z + r) - cz * 16);
-		
+
         if (x0 > x1 || z0 > z1) return;
-		
+
         double ry = r * 0.8;
         int y0 = Math.max(7, (int) Math.floor(y - ry));
         int y1 = (int) Math.ceil(y + ry);
-		
+
         for (int lx = x0; lx <= x1; lx++) {
             double dx = cx * 16 + lx - x;
             for (int lz = z0; lz <= z1; lz++) {
@@ -392,25 +525,14 @@ public class TerrainGenerator {
         }
     }
 
-    private double poolField(int wx, int wz) {
-        return lavaNoise.fbm(wx * 0.045, wz * 0.045, 2, 2.0, 0.5);
-    }
-
-    int poolDepth(int wx, int wz, int h) {
-        return poolDepth(wx, wz, h, temperature(wx, wz));
-    }
-
-    int poolDepth(int wx, int wz, int h, double temp) {
-        if (h < HILLS + 4) return 0;
-        if (temp < -0.25) return 0;
-        if (treeNoise.fbm(wx * 0.005, wz * 0.005, 2, 2.0, 0.5) > 0.15) return 0;
-        double p = poolField(wx, wz);
-        if (p < 0.62) return 0;
-        return Math.min(4, 1 + (int) ((p - 0.62) * 40));  // 1..4 blocks deep
-    }
-
     private static double lerp(double a, double b, double t) { return a + (b - a) * t; }
     private static double smooth(double t) { return t * t * (3 - 2 * t); }
     private static double clamp01(double v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
     private static int clamp(int v, int min, int max) { return v < min ? min : (v > max ? max : v); }
+
+    private static double smoothstep(double e0, double e1, double x) {
+        double t = (x - e0) / (e1 - e0);
+        if (t < 0) t = 0; else if (t > 1) t = 1;
+        return t * t * (3 - 2 * t);
+    }
 }

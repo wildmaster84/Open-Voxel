@@ -1,28 +1,50 @@
 package net.openvoxel.builder;
 
+import net.openvoxel.engine.ui.GLUIRenderer;
 import net.openvoxel.engine.ui.Theme;
 import net.openvoxel.engine.ui.UIManager;
-import net.openvoxel.engine.ui.widgets.Button;
 import net.openvoxel.engine.ui.widgets.Label;
 import net.openvoxel.engine.ui.widgets.Screen;
 import net.openvoxel.engine.ui.widgets.TextField;
+import net.openvoxel.engine.ui.widgets.Widget;
 import org.lwjgl.glfw.GLFW;
 
 import java.io.IOException;
 import java.nio.file.Path;
 
 /**
- * The builder's root screen: toolbar (top), palette + hierarchy (left),
- * design canvas (center), arrange tools + inspector (right), status bar
- * (bottom). Canvas and inspector are persistent instances so
+ * The builder's root screen. Layout (UMG/Unity-style dock):
+ *
+ *   +--------------------------------------------------------------+
+ *   | brand | name | New Open Import Save | Export Java/Plugin | W x H |
+ *   +-----------+------------------------------------+-------------+
+ *   | HIERARCHY |                                    |             |
+ *   | (flex)    |            CANVAS                  | INSPECTOR   |
+ *   +-----------+                                    | (full       |
+ *   | PALETTE   |                                    |  height)    |
+ *   | (scroll)  +------------------------------------+             |
+ *   |           | align/z-order/grid/backdrop  zoom  |             |
+ *   +-----------+------------------------------------+-------------+
+ *   | status dot  message        warning        key hints          |
+ *   +--------------------------------------------------------------+
+ *
+ * Canvas, tree, palette and inspector are persistent instances so
  * selection/scroll survive window resizes.
  */
 public class DesignerScreen extends Screen {
+
+    private static final float TOP_H = 48f;
+    private static final float STATUS_H = 26f;
+    private static final float LEFT_W = 252f;
+    private static final float RIGHT_W = 316f;
+    private static final float GAP = 8f;
+    private static final float TOOLBAR_H = 34f;
 
     private final ScreenModel model = new ScreenModel();
     private final CanvasWidget canvas;
     private final InspectorWidget inspector;
     private final TreeWidget tree;
+    private PaletteWidget palette;
     private final History history = new History();
     private TextField nameField;
     private TextField gridField;
@@ -58,124 +80,182 @@ public class DesignerScreen extends Screen {
 
     @Override
     protected void build(float w, float h) {
-        buildToolbar(w);
-        buildLeftColumn(w, h);
-        buildRightColumn(w, h);
+        // background chrome first so it renders underneath everything
+        add(new Chrome(w, h));
 
-        // canvas (persistent instance, re-bounded)
-        canvas.setBounds(LEFT_W + 20, 48, w - LEFT_W - RIGHT_W - 48, h - 48 - STATUS_H - 8);
+        buildTopBar(w);
+
+        float bodyTop = TOP_H + GAP;
+        float bodyH = h - STATUS_H - GAP - bodyTop;
+
+        // left column: hierarchy (flex) + palette (~40%, clamped)
+        float paletteH = Math.max(220f, Math.min(380f, bodyH * 0.45f));
+        float treeH = bodyH - paletteH - GAP;
+        tree.setBounds(GAP, bodyTop, LEFT_W, treeH);
+        add(tree);
+        palette = add(new PaletteWidget(GAP, bodyTop + treeH + GAP, LEFT_W, paletteH, this::addWidget));
+
+        // center: canvas + its toolbar strip
+        float cx = GAP + LEFT_W + GAP;
+        float cw = w - cx - RIGHT_W - GAP * 2f;
+        float canvasH = bodyH - TOOLBAR_H - GAP;
+        canvas.setBounds(cx, bodyTop, cw, canvasH);
         add(canvas);
+        buildCanvasToolbar(cx, bodyTop + canvasH + GAP, cw);
+
+        // right: inspector, full body height
+        inspector.setBounds(w - RIGHT_W - GAP, bodyTop, RIGHT_W, bodyH);
+        add(inspector);
 
         buildStatusBar(w, h);
     }
 
-    private static final float LEFT_W = 150;
-    private static final float RIGHT_W = 280;
-    private static final float STATUS_H = 24;
-
-    // ------------------------------------------------------------ layout
-
-    private void buildToolbar(float w) {
-        float tx = 8;
-        tx = tool(tx, "New", b -> doNew());
-        tx = tool(tx, "Open", b -> doOpen());
-        tx = tool(tx, "Import", b -> doImport());
-        tx = tool(tx, "Save", b -> doSave());
-        tx = tool(tx, "Export Java", b -> doExport());
-        tx = tool(tx, "Export Plugin", b -> doExportPlugin()) + 8;
-
-        nameField = add(new TextField(tx, 8, 160, 28, "screen name"));
+    private void buildTopBar(float w) {
+        float tx = 148f;
+        nameField = add(new TextField(tx, 11f, 170f, 26f, "screen name"));
         nameField.setText(model.name);
+        tx += 170f + 18f;
 
-        // design size docked to the right edge
-        designHField = add(new TextField(w - 68, 8, 56, 28, "design h"));
+        tx = flatButton(tx, 11f, "New", this::doNew);
+        tx = flatButton(tx, 11f, "Open", this::doOpen);
+        tx = flatButton(tx, 11f, "Import", this::doImport);
+        tx = flatButton(tx, 11f, "Save", this::doSave);
+        tx += 12f;
+        tx = accentButton(tx, 11f, "Export Java", this::doExport);
+        tx = accentButton(tx, 11f, "Export Plugin", this::doExportPlugin);
+
+        // design size docked to the right edge: DESIGN  [w] x [h]
+        float rx = w - 12f;
+        designHField = add(new TextField(rx - 56f, 11f, 56f, 26f, "h"));
         designHField.setText(String.valueOf((int) model.designH));
-        add(new Label(w - 80, 24, "x"));
-        designWField = add(new TextField(w - 140, 8, 56, 28, "design w"));
+        rx -= 56f + 4f;
+        add(new Label(rx, 29f, "x")).align(Label.ALIGN_RIGHT)
+                .color(BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], BuilderUi.DIM[3]);
+        rx -= 12f;
+        designWField = add(new TextField(rx - 56f, 11f, 56f, 26f, "w"));
         designWField.setText(String.valueOf((int) model.designW));
-        add(new Label(w - 196, 24, "design"))
-                .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
+        rx -= 56f + 12f;
+        add(new Label(rx, 29f, "DESIGN")).align(Label.ALIGN_RIGHT).textScale(0.85f)
+                .color(BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], BuilderUi.DIM[3]);
     }
 
-    private void buildLeftColumn(float w, float h) {
-        add(new Label(14, 64, "PALETTE"));
-        String[][][] paletteSections = {
-                {{"button", "Button"}, {"label", "Label"}, {"image", "Image"},
-                 {"textfield", "Text Field"}, {"checkbox", "Checkbox"}, {"slider", "Slider"}},
-                {{"panel", "Panel"}, {"window", "Window"}, {"vbox", "VBox"}, {"hbox", "HBox"},
-                 {"scrollbox", "Scroll Box"}, {"spacer", "Spacer"}},
-                {{"itemslot", "Item Slot"}, {"pingbars", "Ping Bars"}, {"playerpreview", "Player Preview"}}};
-        String[] sectionNames = {"BASIC", "CONTAINERS", "GAME"};
-        float py = 82;
-        for (int sec = 0; sec < paletteSections.length; sec++) {
-            add(new Label(14, py, sectionNames[sec]))
-                    .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
-            py += 16;
-            String[][] section = paletteSections[sec];
-            for (int i = 0; i < section.length; i++) {
-                String type = section[i][0];
-                add(new Button(12, py + i * 26, LEFT_W - 20, 24, section[i][1], b -> addWidget(type)));
-            }
-            py += section.length * 26 + 12;
-        }
+    private void buildCanvasToolbar(float bx, float by, float bw) {
+        float cy = by + (TOOLBAR_H - 24f) / 2f;
+        float cur = bx + 10f;
 
-        float treeY = py + 4;
-        add(new Label(14, treeY, "HIERARCHY"));
-        tree.setBounds(12, treeY + 14, LEFT_W - 12, h - STATUS_H - 10 - (treeY + 14));
-        add(tree);
-    }
-
-    private void buildRightColumn(float w, float h) {
-        float rx = w - RIGHT_W - 8;
-
-        add(new Label(rx + 6, 64, "ARRANGE"));
-        add(new Label(rx + 6, 86, "grid"))
-                .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
-        gridField = add(new TextField(rx + 40, 70, 44, 24, ""));
-        gridField.setText(String.valueOf((int) model.gridSize));
-
+        cur = caption(cur, by, "ALIGN") + 6f;
         String[][] alignH = {{"L", "l"}, {"C", "hc"}, {"R", "r"}};
-        for (int i = 0; i < alignH.length; i++) {
-            String a = alignH[i][1];
-            add(new Button(rx + 92 + i * 44, 70, 40, 24, alignH[i][0], b -> alignSelected(a)));
+        for (String[] a : alignH) {
+            final String mode = a[1];
+            add(new UiButton(cur, cy, 24f, 24f, a[0], UiButton.TOOL, () -> alignSelected(mode)));
+            cur += 26f;
         }
+        cur += 4f;
         String[][] alignV = {{"T", "t"}, {"M", "vc"}, {"B", "b"}};
-        for (int i = 0; i < alignV.length; i++) {
-            String a = alignV[i][1];
-            add(new Button(rx + 140 + i * 44, 98, 40, 24, alignV[i][0], b -> alignSelected(a)));
+        for (String[] a : alignV) {
+            final String mode = a[1];
+            add(new UiButton(cur, cy, 24f, 24f, a[0], UiButton.TOOL, () -> alignSelected(mode)));
+            cur += 26f;
         }
-        add(new Button(rx + 6, 98, 60, 24, "Raise", b -> reorder(true)));
-        add(new Button(rx + 72, 98, 60, 24, "Lower", b -> reorder(false)));
 
-        add(new Label(rx + 6, 146, "CANVAS"));
-        backdropField = add(new TextField(rx + 6, 156, RIGHT_W - 14, 24, "backdrop image (in-game shot)"));
+        cur += 14f;
+        cur = toolButton(cur, cy, "Raise", () -> reorder(true));
+        cur = toolButton(cur, cy, "Lower", () -> reorder(false));
+
+        cur += 14f;
+        cur = caption(cur, by, "GRID") + 6f;
+        gridField = add(new TextField(cur, cy, 44f, 24f, "grid"));
+        gridField.setText(String.valueOf((int) model.gridSize));
+        cur += 44f + 14f;
+
+        cur = caption(cur, by, "BACKDROP") + 6f;
+        float zoomW = 64f;
+        float fw = Math.max(80f, bx + bw - 10f - zoomW - cur);
+        backdropField = add(new TextField(cur, cy, fw, 24f, "backdrop image (in-game shot)"));
         backdropField.maxLength(256);
         backdropField.setText(model.backdrop);
-
-        inspector.setBounds(rx, 194, RIGHT_W, h - STATUS_H - 10 - 194);
-        add(inspector);
     }
 
     private void buildStatusBar(float w, float h) {
-        float sy = h - STATUS_H + 8;
-        statusLabel = add(new Label(12, sy, statusText));
-        statusLabel.color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
+        float top = h - STATUS_H;
+        float baseline = top + (STATUS_H - 18f) / 2f + 18f * 0.75f;
+        statusLabel = add(new Label(26f, baseline, statusText));
+        statusLabel.color(BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], BuilderUi.DIM[3]);
         // persistent model-validation warning (duplicate itemslot slotIds);
         // kept current by onTick, unlike the transient status line
-        warningLabel = add(new Label(420, sy, warningText));
-        warningLabel.color(Theme.RED[0], Theme.RED[1], Theme.RED[2], Theme.RED[3]);
+        warningLabel = add(new Label(340f, baseline, warningText));
+        warningLabel.color(BuilderUi.WARN[0], BuilderUi.WARN[1], BuilderUi.WARN[2], BuilderUi.WARN[3]);
 
-        String hints = "ctrl+Z/Y undo/redo   ctrl+D dup   del remove   ctrl+up/dn z-order   "
-                + "arrows nudge (+shift x10)   + adds into selected box";
-        float hw = net.openvoxel.engine.ui.GLUIRenderer.getTextWidth(hints);
-        add(new Label(w - hw - 12, sy, hints))
-                .color(Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
+        String hints = "Ctrl+S save   Ctrl+Z/Y undo   Ctrl+D dup   Del remove   Arrows nudge   Esc parent";
+        float hw = GLUIRenderer.getTextWidth(hints);
+        add(new Label(w - hw - 14f, baseline, hints))
+                .color(BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], BuilderUi.DIM[3]);
     }
 
-    private float tool(float x, String label, java.util.function.Consumer<Button> action) {
-        float bw = net.openvoxel.engine.ui.GLUIRenderer.getTextWidth(label) + 28;
-        add(new Button(x, 8, bw, 28, label, action));
-        return x + bw + 8;
+    /** Small dim uppercase caption; returns the x just past it. */
+    private float caption(float x, float topY, String text) {
+        float th = GLUIRenderer.getFontHeight() * 0.85f;
+        float baseline = topY + (TOOLBAR_H - th) / 2f + th * 0.75f;
+        add(new Label(x, baseline, text)).textScale(0.85f)
+                .color(BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], 0.8f);
+        return x + GLUIRenderer.getTextWidth(text) * 0.85f;
+    }
+
+    private float flatButton(float x, float y, String label, Runnable action) {
+        float bw = UiButton.flatWidth(label);
+        add(new UiButton(x, y, bw, 26f, label, UiButton.FLAT, action));
+        return x + bw + 4f;
+    }
+
+    private float accentButton(float x, float y, String label, Runnable action) {
+        float bw = UiButton.flatWidth(label);
+        add(new UiButton(x, y, bw, 26f, label, UiButton.ACCENT, action));
+        return x + bw + 4f;
+    }
+
+    private float toolButton(float x, float y, String label, Runnable action) {
+        float bw = UiButton.flatWidth(label);
+        add(new UiButton(x, y, bw, 24f, label, UiButton.FLAT, action));
+        return x + bw + 4f;
+    }
+
+    /**
+     * Static window chrome drawn under the interactive widgets: top bar,
+     * brand mark, canvas toolbar card, status bar strip and dot.
+     */
+    private final class Chrome extends Widget {
+        Chrome(float w, float h) { super(0, 0, w, h); }
+
+        @Override
+        protected void renderWidget() {
+            // top bar
+            GLUIRenderer.drawPanel(0, 0, width, TOP_H,
+                    BuilderUi.HEAD_BG[0], BuilderUi.HEAD_BG[1], BuilderUi.HEAD_BG[2], BuilderUi.HEAD_BG[3]);
+            BuilderUi.dividerH(0, TOP_H - 1f, width);
+            GLUIRenderer.drawPanel(12f, 14f, 3f, 20f,
+                    BuilderUi.ACCENT[0], BuilderUi.ACCENT[1], BuilderUi.ACCENT[2], 1f);
+            BuilderUi.text("UI BUILDER", 22f, 0f, TOP_H, 1f, BuilderUi.TEXT);
+            BuilderUi.dividerV(136f, 12f, TOP_H - 24f);
+
+            // canvas toolbar card + zoom readout
+            float bodyTop = TOP_H + GAP;
+            float bodyH = height - STATUS_H - GAP - bodyTop;
+            float cx = GAP + LEFT_W + GAP;
+            float cw = width - cx - RIGHT_W - GAP * 2f;
+            float canvasH = bodyH - TOOLBAR_H - GAP;
+            float tbY = bodyTop + canvasH + GAP;
+            BuilderUi.card(cx, tbY, cw, TOOLBAR_H);
+            BuilderUi.textRight(canvas.zoomPercent() + "%", cx + cw - 10f, tbY, TOOLBAR_H, 0.85f,
+                    BuilderUi.DIM);
+
+            // status bar strip + status dot
+            float sy = height - STATUS_H;
+            GLUIRenderer.drawPanel(0, sy, width, STATUS_H,
+                    BuilderUi.HEAD_BG[0], BuilderUi.HEAD_BG[1], BuilderUi.HEAD_BG[2], BuilderUi.HEAD_BG[3]);
+            BuilderUi.dividerH(0, sy, width);
+            GLUIRenderer.drawPanel(12f, sy + (STATUS_H - 6f) / 2f, 6f, 6f,
+                    BuilderUi.OK[0], BuilderUi.OK[1], BuilderUi.OK[2], 1f);
+        }
     }
 
     // ------------------------------------------------------------ actions

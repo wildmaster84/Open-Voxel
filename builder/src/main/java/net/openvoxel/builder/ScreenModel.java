@@ -104,6 +104,14 @@ public class ScreenModel {
             if (m.type.equals("itemslot")) {
                 String id = m.prop("slotId").trim();
                 if (!id.isEmpty()) counts.merge(id, 1, Integer::sum);
+            } else if (m.type.equals("invgrid")) {
+                // the grid binds "<base>:<start+i>" for each of its slots
+                String base = m.prop("slotBase").trim();
+                if (!base.isEmpty()) {
+                    int count = Math.max(1, (int) WidgetFactory.parseFloat(m.prop("count"), 10f));
+                    int start = (int) WidgetFactory.parseFloat(m.prop("slotStart"), 0f);
+                    for (int i = 0; i < count; i++) counts.merge(base + ":" + (start + i), 1, Integer::sum);
+                }
             }
             countSlotIds(m.children, counts);
         }

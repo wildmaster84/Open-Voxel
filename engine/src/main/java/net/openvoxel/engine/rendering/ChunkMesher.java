@@ -247,6 +247,27 @@ public final class ChunkMesher {
         }, state);
     }
 
+    private static boolean isSolidState(long state) {
+        return BlockType.fromId(BlockState.typeId(state)).isSolid();
+    }
+
+    static int flatQuadFace(float[] q) {
+        float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+        float minZ = Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+        for (int i = 0; i < 6; i++) {
+            float x = q[i * 5], y = q[i * 5 + 1], z = q[i * 5 + 2];
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+        final float e = 1e-4f;
+        if (maxZ - minZ < e) return (minZ + maxZ) * 0.5f < 0.5f ? 4 : 5; // FRONT / BACK
+        if (maxX - minX < e) return (minX + maxX) * 0.5f < 0.5f ? 2 : 3; // LEFT / RIGHT
+        if (maxY - minY < e) return (minY + maxY) * 0.5f < 0.5f ? 1 : 0; // BOTTOM / TOP
+        return -1;
+    }
+
     private static final ThreadLocal<Map<Texture, Batch>> TL_OPAQUE =
             ThreadLocal.withInitial(() -> new HashMap<>(16));
     private static final ThreadLocal<Map<Texture, Batch>> TL_TRANS =
@@ -323,9 +344,15 @@ public final class ChunkMesher {
             BlockModel model = type.getModel(state);
                     if (model != null) {
                         Map<Texture, Batch> batchMap = translucentBlock ? trans : opaque;
+                        boolean fireWallOnly = type == BlockType.FIRE
+                                && !isSolidState(ctx.neighbor(x, y, z, 1));
                         for (int q = 0; q < model.quads.length; q++) {
                             Texture tex = model.textures.length > q ? model.textures[q] : null;
                             if (tex == null) continue;
+                            if (fireWallOnly) {
+                                int side = flatQuadFace(model.quads[q]);
+                                if (side < 0 || !isSolidState(ctx.neighbor(x, y, z, side))) continue;
+                            }
                             int cullFace = model.noCull ? -1 : model.quadFaces[q];
                             if (cullFace >= 0 && !shouldDrawFace(type, state, cullFace,
                                     ctx.neighbor(x, y, z, cullFace), missingMask)) continue;
@@ -425,7 +452,7 @@ public final class ChunkMesher {
 
         if (type.isFoliage()) {
             if (nType.isFoliage()) return face == 0 || face == 3 || face == 5;
-            return !(nType.getShape().occludes(nState)
+            return !(nType.occludes(nState)
                     && nType.renderLayer() != RenderLayer.TRANSLUCENT
                     && !nType.isFoliage());
         }
@@ -434,7 +461,7 @@ public final class ChunkMesher {
 
         if (type.renderLayer() == RenderLayer.TRANSLUCENT) {
             if (nType.renderLayer() != RenderLayer.TRANSLUCENT) {
-                return !nType.getShape().occludes(nState);
+                return !nType.occludes(nState);
             }
             if (type.isLiquid()) {
                 return nType != type && nType.isLiquid();
@@ -443,7 +470,7 @@ public final class ChunkMesher {
         }
 
         if (nType.renderLayer() == RenderLayer.TRANSLUCENT) return true;
-        return !nType.getShape().occludes(nState);
+        return !nType.occludes(nState);
     }
 
     private void emitQuad(Ctx ctx, Batch b, BlockType type, long state, float[] verts, int face,

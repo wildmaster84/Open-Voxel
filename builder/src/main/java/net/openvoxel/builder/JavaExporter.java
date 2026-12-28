@@ -327,6 +327,36 @@ public final class JavaExporter {
                         .append(w).append(", ").append(h).append(")");
                 float sp = WidgetFactory.parseFloat(m.prop("spacing"), 0f);
                 if (sp != 0f) b.append(".spacing(").append(num(sp)).append(")");
+                float bwid = WidgetFactory.parseFloat(m.prop("barWidth"), 6f);
+                if (bwid != 6f) b.append(".barWidth(").append(num(bwid)).append(")");
+                float tmin = WidgetFactory.parseFloat(m.prop("thumbMin"), 16f);
+                if (tmin != 16f) b.append(".barMinThumb(").append(num(tmin)).append(")");
+                ColorValue barC = ColorValue.parse(propOr(m, "barColor", "BORDER@0.4"), Theme.BORDER);
+                if (barC.themeName == null || !barC.themeName.equals("BORDER") || Math.abs(barC.a - 0.4f) > 0.001f) {
+                    b.append(".barColor(").append(barC.toJavaArgs()).append(")");
+                }
+                ColorValue thumbC = ColorValue.parse(propOr(m, "thumbColor", "HOVER@0.9"), Theme.HOVER);
+                if (thumbC.themeName == null || !thumbC.themeName.equals("HOVER") || Math.abs(thumbC.a - 0.9f) > 0.001f) {
+                    b.append(".thumbColor(").append(thumbC.toJavaArgs()).append(")");
+                }
+                return b.toString();
+            }
+            case "invgrid": {
+                int count = Math.max(1, (int) WidgetFactory.parseFloat(m.prop("count"), 10f));
+                StringBuilder b = new StringBuilder("new InventoryGrid(")
+                        .append(x).append(", ").append(y).append(", ")
+                        .append(w).append(", ").append(h).append(", ").append(count).append(")");
+                if ("vertical".equalsIgnoreCase(m.prop("direction").trim()))
+                    b.append(".direction(\"vertical\")");
+                float ss = WidgetFactory.parseFloat(m.prop("slotSize"), 30f);
+                if (ss != 30f) b.append(".slotSize(").append(num(ss)).append(")");
+                float sp = WidgetFactory.parseFloat(m.prop("spacing"), 4f);
+                if (sp != 4f) b.append(".spacing(").append(num(sp)).append(")");
+                String base = m.prop("slotBase").trim();
+                int start = (int) WidgetFactory.parseFloat(m.prop("slotStart"), 0f);
+                if (base.isEmpty()) b.append(".slotBase(\"\", 0)");
+                else if (!base.equals("player") || start != 0)
+                    b.append(".slotBase(").append(quote(base)).append(", ").append(start).append(")");
                 return b.toString();
             }
             default:
@@ -375,6 +405,7 @@ public final class JavaExporter {
             case "spacer": return "Spacer";
             case "pingbars": return "PingBars";
             case "itemslot": return "ItemSlot";
+            case "invgrid": return "InventoryGrid";
             case "playerpreview": return "PlayerPreview";
             default: return "Panel";
         }
@@ -394,5 +425,11 @@ public final class JavaExporter {
 
     private static String quote(String s) {
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    /** Prop value, or the default when the key is absent/blank (older projects). */
+    private static String propOr(WidgetModel m, String key, String dflt) {
+        String v = m.prop(key).trim();
+        return v.isEmpty() ? dflt : v;
     }
 }

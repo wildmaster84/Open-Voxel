@@ -1,7 +1,6 @@
 package net.openvoxel.builder;
 
 import net.openvoxel.engine.ui.GLUIRenderer;
-import net.openvoxel.engine.ui.Theme;
 import net.openvoxel.engine.ui.widgets.TextField;
 import net.openvoxel.engine.ui.widgets.Widget;
 import org.lwjgl.glfw.GLFW;
@@ -12,20 +11,36 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Property inspector: one widget that internally manages a column of
- * Label + TextField rows bound to the selected WidgetModel. Edits apply on
- * Enter, on selection change, and before Save/Export (DesignerScreen calls
- * applyAll()).
+ * Property inspector card: sectioned rows (WIDGET / LAYOUT / SLOT /
+ * PROPERTIES) bound to the selected WidgetModel, scrollable, with a
+ * visible toggle and a 3x3 anchor picker. Edits apply on Enter, on
+ * selection change, and before Save/Export (DesignerScreen calls applyAll()).
  */
 public class InspectorWidget extends Widget {
 
-    private static final float ROW_H = 28f;
-    private static final float LABEL_W = 86f;
+    private static final float LABEL_W = 132f;
+    private static final float ROW_H = 26f;
+    private static final float SECTION_H = 24f;
+    private static final float FIELD_H = 22f;
+    private static final float PICKER_CELL = 22f;
+    private static final float PICKER_GAP = 2f;
+    /** Extra space below the anchor row for the 3x3 picker (70 tall + margin). */
+    private static final float PICKER_EXTRA = 50f;
     private static final String[] ANCHORS = {"tl","tc","tr","cl","c","cr","bl","bc","br"};
-    /** Extra vertical space reserved below the anchor row for the 3x3 picker. */
-    private static final float PICKER_EXTRA = 56f;
-    private boolean anchorPicker;
 
+    private static final int E_SECTION = 0, E_FIELD = 1, E_TOGGLE = 2;
+
+    private static final class Entry {
+        final int kind;
+        final String text;      // section title (E_SECTION)
+        final int fieldIndex;   // index into fields/keys (E_FIELD)
+        float cy, ch;           // content-relative y and height (layout())
+        Entry(int kind, String text, int fieldIndex) {
+            this.kind = kind; this.text = text; this.fieldIndex = fieldIndex;
+        }
+    }
+
+    private boolean anchorPicker;
     private final Supplier<WidgetModel> selection;
     private final Consumer<String> statusSink;
     /** Rewrites an image src before it is applied (imports absolute-path
@@ -35,6 +50,11 @@ public class InspectorWidget extends Widget {
     private WidgetModel bound;
     private final List<TextField> fields = new ArrayList<>();
     private final List<String> keys = new ArrayList<>(); // row property keys, parallel to fields
+    private final List<Entry> entries = new ArrayList<>();
+    private float contentHeight;
+    private float scroll;
+    private float mouseX, mouseY;
+    private TextField lastFocused;
 
     public InspectorWidget(float x, float y, float w, float h,
                            Supplier<WidgetModel> selection, Consumer<String> statusSink) {
@@ -49,6 +69,12 @@ public class InspectorWidget extends Widget {
         this.srcImporter = importer;
     }
 
+    // ------------------------------------------------------------ layout
+
+    private float contentTop() { return y + BuilderUi.HEADER_H + 1; }
+    private float viewH() { return height - BuilderUi.HEADER_H - 1; }
+    private float maxScroll() { return Math.max(0f, contentHeight - viewH()); }
+
     /** Rebind rows to a (possibly null) model. Called on selection change. */
     public void rebind() {
         WidgetModel m = selection.get();
@@ -56,33 +82,87 @@ public class InspectorWidget extends Widget {
         bound = m;
         fields.clear();
         keys.clear();
+        entries.clear();
+        scroll = 0;
+        lastFocused = null;
         anchorPicker = m != null && m.parent == null;
-        if (m == null) return;
+        if (m == null) { layout(); return; }
+
+        section("WIDGET");
         addRow("id");
+        entries.add(new Entry(E_TOGGLE, null, -1));
+
         if (m.parent == null) {
+            section("LAYOUT");
             addRow("x");
             addRow("y");
+            addRow("w");
+            addRow("h");
             addRow("anchor");
         } else if (m.parent.isCanvasContainer()) {
             // canvas child: owns its position relative to the panel
+            section("LAYOUT");
             addRow("x");
             addRow("y");
-        } else if (!m.parent.type.equals("scrollbox")) {
-            // box slot child (scrollbox children have no slot data)
-            addRow("weight");
-            addRow("pad");
-            addRow("hAlign");
-            addRow("vAlign");
+            addRow("w");
+            addRow("h");
+        } else {
+            section("LAYOUT");
+            addRow("w");
+            addRow("h");
+            if (!m.parent.type.equals("scrollbox")) {
+                // box slot child (scrollbox children have no slot data)
+                section("SLOT");
+                addRow("weight");
+                addRow("pad");
+                addRow("hAlign");
+                addRow("vAlign");
+            }
         }
-        addRow("w");
-        addRow("h");
-        addRow("visible");
+
         // defaults first (covers props added after the project was saved),
         // then any extra saved keys
         java.util.LinkedHashSet<String> propKeys =
                 new java.util.LinkedHashSet<>(WidgetModel.defaultProps(m.type).keySet());
         propKeys.addAll(m.props.keySet());
-        for (String k : propKeys) addRow(k);
+        if (!propKeys.isEmpty()) {
+            section("PROPERTIES");
+            for (String k : propKeys) addRow(k);
+        }
+        layout();
+    }
+
+    private void section(String title) {
+        entries.add(new Entry(E_SECTION, title, -1));
+    }
+
+    private void addRow(String key) {
+        int i = fields.size();
+        TextField f = new TextField(0, 0, 100, FIELD_H, "");
+        f.setText(valueFor(key));
+        fields.add(f);
+        keys.add(key);
+        entries.add(new Entry(E_FIELD, null, i));
+    }
+
+    /** Assign content-relative y/height to every entry. */
+    private void layout() {
+        float cy = 0f;
+        for (Entry e : entries) {
+            e.cy = cy;
+            if (e.kind == E_SECTION) {
+                e.ch = SECTION_H;
+            } else if (e.kind == E_TOGGLE) {
+                e.ch = ROW_H;
+            } else {
+                e.ch = ROW_H;
+                if (anchorPicker && "anchor".equals(keys.get(e.fieldIndex))) {
+                    e.ch += PICKER_EXTRA;
+                }
+            }
+            cy += e.ch;
+        }
+        contentHeight = cy + 8f;
     }
 
     /** Same model, new values (drag/nudge): update unfocused fields only. */
@@ -117,38 +197,17 @@ public class InspectorWidget extends Widget {
         }
     }
 
-    private void addRow(String key) {
-        int i = fields.size();
-        float ry = rowY(i);
-        TextField f = new TextField(x + LABEL_W, ry, width - LABEL_W - 8, 22, "");
-        f.setText(valueFor(key));
-        // anchor row on root widgets: narrow the field to make room for the 3x3 picker
-        if (key.equals("anchor") && anchorPicker) f.setBounds(f.getX(), f.getY(), 96, 22);
-        fields.add(f);
-        keys.add(key);
-    }
-
-    /** Row y; rows below the anchor row shift down when the picker is shown. */
-    private float rowY(int i) {
-        float ry = y + 34 + i * ROW_H;
-        if (anchorPicker) {
-            int ai = keys.indexOf("anchor");
-            if (ai >= 0 && i > ai) ry += PICKER_EXTRA;
-        }
-        return ry;
-    }
-
-    private float pickerX() { return x + LABEL_W + 104; }
-    private float pickerY() { return y + 34 + keys.indexOf("anchor") * ROW_H; }
-
     private static String num(float v) {
         return v == (int) v ? String.valueOf((int) v) : String.format(java.util.Locale.ROOT, "%.2f", v);
     }
+
+    // ------------------------------------------------------------ apply
 
     /** Push all field values into the bound model. Safe to call any time. */
     public void applyAll() {
         if (bound == null) return;
         float oldX = bound.x, oldY = bound.y, oldW = bound.width, oldH = bound.height;
+        String gridLayoutBefore = bound.type.equals("invgrid") ? gridLayoutKey(bound) : null;
         for (int i = 0; i < fields.size(); i++) {
             String key = keys.get(i);
             String value = fields.get(i).getText().trim();
@@ -213,6 +272,10 @@ public class InspectorWidget extends Widget {
                     bound.props.put(key, value);
             }
         }
+        // an inventory grid's box is derived from its layout props, not stretched
+        if (gridLayoutBefore != null && !gridLayoutBefore.equals(gridLayoutKey(bound))) {
+            bound.fitInventoryGrid();
+        }
         // panels scale their canvas children when resized through the inspector
         if (bound.isCanvasContainer() && oldW > 0 && oldH > 0
                 && (bound.width != oldW || bound.height != oldH || bound.x != oldX || bound.y != oldY)) {
@@ -224,6 +287,7 @@ public class InspectorWidget extends Widget {
     /** Drop text focus from every row field (canvas clicks steal it back). */
     public void unfocus() {
         for (TextField f : fields) f.setFocused(false);
+        lastFocused = null;
     }
 
     private float parse(String s, float fallback) {
@@ -238,13 +302,22 @@ public class InspectorWidget extends Widget {
         return v.equals("fill") || v.equals("start") || v.equals("center") || v.equals("end");
     }
 
+    /** The invgrid props whose change re-fits the model box to the slot strip. */
+    private static String gridLayoutKey(WidgetModel m) {
+        return m.prop("count") + "|" + m.prop("direction") + "|"
+                + m.prop("slotSize") + "|" + m.prop("spacing");
+    }
+
+    // ------------------------------------------------------------ input
+
     /** Enter applies; everything else routes to the focused field. */
     public boolean keyPress(int key) {
-        TextField focused = focusedField();
+        TextField focused = lastFocused;
         if (focused == null) return false;
         if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
             applyAll();
             focused.setFocused(false);
+            lastFocused = null;
             statusSink.accept("applied");
             return true;
         }
@@ -256,83 +329,177 @@ public class InspectorWidget extends Widget {
     }
 
     public boolean hasFocus() {
-        return focusedField() != null;
+        return lastFocused != null;
     }
 
-    private TextField focusedField() {
-        // TextField.focused is private; track via click routing instead.
-        return lastFocused;
+    @Override
+    public void update(float mx, float my) {
+        super.update(mx, my);
+        mouseX = mx;
+        mouseY = my;
     }
 
-    private TextField lastFocused;
+    @Override
+    public boolean onScroll(float mx, float my, double dy) {
+        if (!hovered) return false;
+        scroll = Math.max(0f, Math.min(maxScroll(), scroll - (float) dy * 30f));
+        return true;
+    }
+
+    private float pickerX() { return x + LABEL_W + 100f; }
 
     @Override
     public boolean onClick(float mouseX, float mouseY, int button) {
         applyAll(); // commit the field being left before switching focus
+        for (TextField f : fields) f.setFocused(false);
         lastFocused = null;
-        if (anchorPicker && bound != null) {
-            int ai = keys.indexOf("anchor");
-            if (ai >= 0) {
-                float px = pickerX(), py = pickerY();
-                for (int i = 0; i < 9; i++) {
-                    float cx = px + (i % 3) * 26f, cy = py + (i / 3) * 26f;
-                    // 3 rows are taller than the field row: only take clicks while visible
-                    if (mouseX >= cx && mouseX <= cx + 24 && mouseY >= cy && mouseY <= cy + 24
-                            && cy + 24 <= y + height) {
-                        bound.anchor = ANCHORS[i];
-                        fields.get(ai).setText(ANCHORS[i]);
-                        statusSink.accept("anchor " + ANCHORS[i]);
+        if (bound == null) return true;
+        float ct = contentTop();
+        if (mouseY < ct || mouseY > ct + viewH()) return true;
+        for (Entry e : entries) {
+            float ry = ct + e.cy - scroll;
+            if (mouseY < ry || mouseY >= ry + e.ch) continue;
+            if (e.kind == E_TOGGLE) {
+                bound.visible = !bound.visible;
+                statusSink.accept(bound.id + (bound.visible ? " shown" : " hidden"));
+                return true;
+            }
+            if (e.kind != E_FIELD) return true;
+            String key = keys.get(e.fieldIndex);
+            if (anchorPicker && key.equals("anchor")) {
+                float px = pickerX(), py = ry + ROW_H + 2f;
+                for (int c = 0; c < 9; c++) {
+                    float cx = px + (c % 3) * (PICKER_CELL + PICKER_GAP);
+                    float cy = py + (c / 3) * (PICKER_CELL + PICKER_GAP);
+                    if (mouseX >= cx && mouseX <= cx + PICKER_CELL
+                            && mouseY >= cy && mouseY <= cy + PICKER_CELL) {
+                        bound.anchor = ANCHORS[c];
+                        fields.get(e.fieldIndex).setText(ANCHORS[c]);
+                        statusSink.accept("anchor " + ANCHORS[c]);
                         return true;
                     }
                 }
             }
-        }
-        for (TextField f : fields) {
-            boolean hit = f.contains(mouseX, mouseY);
-            f.setFocused(hit);
-            if (hit) lastFocused = f;
+            TextField f = fields.get(e.fieldIndex);
+            if (f.contains(mouseX, mouseY)) {
+                f.setFocused(true);
+                lastFocused = f;
+            }
+            return true;
         }
         return true; // clicks inside the inspector are always its own
     }
 
+    // ------------------------------------------------------------ render
+
     @Override
     protected void renderWidget() {
         rebind(); // picks up external selection changes (delete, load, etc.)
-        float[] bc = Theme.BORDER;
-        GLUIRenderer.drawBorder(x, y, width, height, 1f, bc[0], bc[1], bc[2], bc[3]);
+        BuilderUi.card(x, y, width, height);
+        BuilderUi.cardHeader(x, y, width, "INSPECTOR");
+        if (bound != null) {
+            BuilderUi.textRight(bound.type, x + width - 10, y + 1, BuilderUi.HEADER_H - 1,
+                    0.85f, BuilderUi.ACCENT);
+        }
+        float ct = contentTop();
+        float vh = viewH();
 
-        float[] tt = Theme.TEXT;
-        float[] td = Theme.TEXT_DIM;
         if (bound == null) {
-            GLUIRenderer.drawText("INSPECTOR", x + 8, y + 22, tt[0], tt[1], tt[2], tt[3]);
-            GLUIRenderer.drawText("No selection", x + 8, y + 34 + ROW_H, td[0], td[1], td[2], td[3]);
-            GLUIRenderer.drawText("Click a widget on the canvas.", x + 8, y + 34 + ROW_H * 2,
-                    td[0], td[1], td[2], td[3]);
+            String l1 = "No selection";
+            String l2 = "Click a widget on the canvas";
+            String l3 = "or pick one in the hierarchy";
+            float cy = ct + vh * 0.36f;
+            BuilderUi.text(l1, x + (width - BuilderUi.textW(l1, 1f)) / 2f, cy, 22f, 1f, BuilderUi.DIM);
+            BuilderUi.text(l2, x + (width - BuilderUi.textW(l2, 0.85f)) / 2f, cy + 22f, 20f, 0.85f,
+                    new float[]{BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], 0.7f});
+            BuilderUi.text(l3, x + (width - BuilderUi.textW(l3, 0.85f)) / 2f, cy + 42f, 20f, 0.85f,
+                    new float[]{BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], 0.7f});
             return;
         }
 
-        GLUIRenderer.drawText("INSPECTOR: " + bound.type, x + 8, y + 22, tt[0], tt[1], tt[2], tt[3]);
-        for (int i = 0; i < fields.size(); i++) {
-            float ry = rowY(i);
-            if (ry + ROW_H > y + height) break; // clip at panel bottom
-            GLUIRenderer.drawText(keys.get(i), x + 8, ry + 16, td[0], td[1], td[2], td[3]);
-            fields.get(i).render();
+        scroll = Math.max(0f, Math.min(maxScroll(), scroll));
+        BuilderUi.Clip clip = BuilderUi.clip(x + 1, ct, width - 2, vh);
+
+        // hovered entry (for row highlight)
+        int hoverEntry = -1;
+        if (mouseY >= ct && mouseY <= ct + vh) {
+            for (int i = 0; i < entries.size(); i++) {
+                Entry e = entries.get(i);
+                float ry = ct + e.cy - scroll;
+                if (mouseY >= ry && mouseY < ry + e.ch) { hoverEntry = i; break; }
+            }
         }
-        // UMG-style 3x3 anchor picker beside the anchor field (root widgets)
-        if (anchorPicker && keys.indexOf("anchor") >= 0) {
-            float px = pickerX(), py = pickerY();
-            for (int i = 0; i < 9; i++) {
-                float cx = px + (i % 3) * 26f, cy = py + (i / 3) * 26f;
-                if (cy + 24 > y + height) break; // clip at panel bottom
-                boolean active = ANCHORS[i].equals(bound.anchor);
-                if (active) {
-                    GLUIRenderer.drawPanel(cx, cy, 24, 24, 0.25f, 0.5f, 0.9f, 1f);
-                } else {
-                    GLUIRenderer.drawPanel(cx, cy, 24, 24,
-                            Theme.SUNKEN[0], Theme.SUNKEN[1], Theme.SUNKEN[2], Theme.SUNKEN[3]);
-                    float[] bc2 = Theme.BORDER;
-                    GLUIRenderer.drawBorder(cx, cy, 24, 24, 1f, bc2[0], bc2[1], bc2[2], bc2[3]);
+
+        for (int i = 0; i < entries.size(); i++) {
+            Entry e = entries.get(i);
+            float ry = ct + e.cy - scroll;
+            if (ry + e.ch < ct || ry > ct + vh) continue;
+            switch (e.kind) {
+                case E_SECTION:
+                    if (i > 0) BuilderUi.dividerH(x + 8, ry, width - 16);
+                    BuilderUi.text(e.text, x + 12, ry, SECTION_H, 0.8f,
+                            new float[]{BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], 0.8f});
+                    break;
+                case E_TOGGLE: {
+                    if (i == hoverEntry) {
+                        GLUIRenderer.drawPanel(x + 1, ry, width - 2, ROW_H,
+                                BuilderUi.HOVER[0], BuilderUi.HOVER[1], BuilderUi.HOVER[2], BuilderUi.HOVER[3]);
+                    }
+                    BuilderUi.text("visible", x + 12, ry, ROW_H, 0.95f, BuilderUi.DIM);
+                    float pw = 40f, ph = 18f;
+                    float px = x + LABEL_W, py = ry + (ROW_H - ph) / 2f;
+                    float[] fill = bound.visible ? BuilderUi.OK_DEEP : BuilderUi.SUNKEN;
+                    GLUIRenderer.drawPanel(px, py, pw, ph, fill[0], fill[1], fill[2], fill[3]);
+                    GLUIRenderer.drawBorder(px, py, pw, ph, 1f,
+                            BuilderUi.BORDER[0], BuilderUi.BORDER[1], BuilderUi.BORDER[2], BuilderUi.BORDER[3]);
+                    float kx = bound.visible ? px + pw - 16f : px + 2f;
+                    float[] kc = bound.visible ? BuilderUi.OK : BuilderUi.DIM;
+                    GLUIRenderer.drawPanel(kx, py + 2f, 14f, ph - 4f, kc[0], kc[1], kc[2], 1f);
+                    BuilderUi.text(bound.visible ? "on" : "off", px + pw + 10f, ry, ROW_H, 0.85f,
+                            bound.visible ? BuilderUi.OK : BuilderUi.DIM);
+                    break;
                 }
+                default: {
+                    String key = keys.get(e.fieldIndex);
+                    if (i == hoverEntry) {
+                        GLUIRenderer.drawPanel(x + 1, ry, width - 2, ROW_H,
+                                BuilderUi.HOVER[0], BuilderUi.HOVER[1], BuilderUi.HOVER[2], 0.6f);
+                    }
+                    BuilderUi.text(key, x + 12, ry, ROW_H, 0.95f, BuilderUi.DIM);
+                    TextField f = fields.get(e.fieldIndex);
+                    float fw = width - LABEL_W - 14f;
+                    boolean isAnchor = anchorPicker && key.equals("anchor");
+                    if (isAnchor) fw = 92f;
+                    f.setBounds(x + LABEL_W, ry + (ROW_H - FIELD_H) / 2f, fw, FIELD_H);
+                    f.render();
+                    if (isAnchor) drawAnchorPicker(ry);
+                    break;
+                }
+            }
+        }
+        BuilderUi.unclip(clip);
+
+        BuilderUi.scrollbar(x + width - 7, ct, vh, contentHeight, scroll, vh);
+    }
+
+    /** UMG-style 3x3 anchor picker beside the anchor field (root widgets). */
+    private void drawAnchorPicker(float rowY) {
+        float px = pickerX(), py = rowY + ROW_H + 2f;
+        for (int i = 0; i < 9; i++) {
+            float cx = px + (i % 3) * (PICKER_CELL + PICKER_GAP);
+            float cy = py + (i / 3) * (PICKER_CELL + PICKER_GAP);
+            boolean active = ANCHORS[i].equals(bound.anchor);
+            if (active) {
+                GLUIRenderer.drawPanel(cx, cy, PICKER_CELL, PICKER_CELL,
+                        BuilderUi.ACCENT[0], BuilderUi.ACCENT[1], BuilderUi.ACCENT[2], 1f);
+                GLUIRenderer.drawPanel(cx + 7, cy + 7, 8, 8, BuilderUi.TEXT[0], BuilderUi.TEXT[1], BuilderUi.TEXT[2], 1f);
+            } else {
+                GLUIRenderer.drawPanel(cx, cy, PICKER_CELL, PICKER_CELL,
+                        BuilderUi.SUNKEN[0], BuilderUi.SUNKEN[1], BuilderUi.SUNKEN[2], BuilderUi.SUNKEN[3]);
+                GLUIRenderer.drawBorder(cx, cy, PICKER_CELL, PICKER_CELL, 1f,
+                        BuilderUi.BORDER[0], BuilderUi.BORDER[1], BuilderUi.BORDER[2], BuilderUi.BORDER[3]);
+                GLUIRenderer.drawPanel(cx + 8, cy + 8, 6, 6,
+                        BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], 0.6f);
             }
         }
     }

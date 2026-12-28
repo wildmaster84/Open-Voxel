@@ -266,4 +266,116 @@ public final class LightEngine {
         if (level <= 0) return 0.0f;
         return level / (float) MAX_LIGHT;
     }
+
+    private static final int[] DX = {1, -1, 0, 0, 0, 0};
+    private static final int[] DY = {0, 0, 1, -1, 0, 0};
+    private static final int[] DZ = {0, 0, 0, 0, 1, -1};
+
+    private static int blockLightAt(World world, int x, int y, int z) {
+        if (y < 0 || y >= Chunk.HEIGHT) return 0;
+        Chunk c = world.getChunkIfLoaded(x >> 4, z >> 4);
+        if (c == null) return 0;
+        return c.getBlockLight(x & 15, y, z & 15) & 0xFF;
+    }
+
+    private static void setBlockLightAt(World world, int x, int y, int z, int level) {
+        if (y < 0 || y >= Chunk.HEIGHT) return;
+        Chunk c = world.getChunkIfLoaded(x >> 4, z >> 4);
+        if (c == null) return;
+        c.setBlockLight(x & 15, y, z & 15, level);
+        c.bumpSkylightVersion();
+        c.bumpLightVersion();
+    }
+
+    private static BlockType blockTypeAt(World world, int x, int y, int z) {
+        return BlockType.fromId(BlockState.typeId(world.getState(x, y, z)));
+    }
+
+    private void propagateBlockLight(World world, int sx, int sy, int sz) {
+        java.util.ArrayDeque<int[]> q = new java.util.ArrayDeque<>();
+        q.add(new int[]{sx, sy, sz});
+        while (!q.isEmpty()) {
+            int[] p = q.poll();
+            int here = blockLightAt(world, p[0], p[1], p[2]);
+            if (here <= 1) continue;
+            int next = here - 1;
+            for (int i = 0; i < 6; i++) {
+                int nx = p[0] + DX[i], ny = p[1] + DY[i], nz = p[2] + DZ[i];
+                if (ny < 0 || ny >= Chunk.HEIGHT) continue;
+                BlockType nt = blockTypeAt(world, nx, ny, nz);
+                int opacity = nt != null ? nt.lightOpacity() : 0;
+                if (opacity >= MAX_LIGHT) continue;
+                int level = next - opacity;
+                if (level <= 0) continue;
+                if (level <= blockLightAt(world, nx, ny, nz)) continue;
+                setBlockLightAt(world, nx, ny, nz, level);
+                q.add(new int[]{nx, ny, nz});
+            }
+        }
+    }
+
+    public void onBlockChanged(World world, int x, int y, int z,
+                               BlockType oldType, BlockType newType) {
+        if (y < 0 || y >= Chunk.HEIGHT) return;
+        int oldEmission = oldType != null ? oldType.lightEmission() : 0;
+        int newEmission = newType != null ? newType.lightEmission() : 0;
+        int oldOpacity = oldType != null ? oldType.lightOpacity() : 0;
+        int newOpacity = newType != null ? newType.lightOpacity() : 0;
+        if (oldEmission == newEmission && oldOpacity == newOpacity) return;
+
+        java.util.ArrayDeque<int[]> remove = new java.util.ArrayDeque<>();
+        java.util.ArrayList<int[]> reprop = new java.util.ArrayList<>();
+
+        if (oldEmission > 0 || newOpacity > oldOpacity) {
+            int cur = blockLightAt(world, x, y, z);
+            if (cur > 0) {
+                setBlockLightAt(world, x, y, z, 0);
+                remove.add(new int[]{x, y, z, cur});
+            }
+        }
+        while (!remove.isEmpty()) {
+            int[] e = remove.poll();
+            for (int i = 0; i < 6; i++) {
+                int nx = e[0] + DX[i], ny = e[1] + DY[i], nz = e[2] + DZ[i];
+                if (ny < 0 || ny >= Chunk.HEIGHT) continue;
+                int nl = blockLightAt(world, nx, ny, nz);
+                if (nl == 0) continue;
+                if (nl < e[3]) {
+                    setBlockLightAt(world, nx, ny, nz, 0);
+                    BlockType nt = blockTypeAt(world, nx, ny, nz);
+                    if (nt != null && nt.lightEmission() > 0) {
+                        reprop.add(new int[]{nx, ny, nz});
+                    } else {
+                        remove.add(new int[]{nx, ny, nz, nl});
+                    }
+                } else {
+                    reprop.add(new int[]{nx, ny, nz});
+                }
+            }
+        }
+        if (newOpacity < oldOpacity) {
+            for (int i = 0; i < 6; i++) {
+                int nx = x + DX[i], ny = y + DY[i], nz = z + DZ[i];
+                if (ny < 0 || ny >= Chunk.HEIGHT) continue;
+                if (blockLightAt(world, nx, ny, nz) > 0) reprop.add(new int[]{nx, ny, nz});
+            }
+        }
+        for (int[] p : reprop) {
+            int lvl = blockLightAt(world, p[0], p[1], p[2]);
+            BlockType t = blockTypeAt(world, p[0], p[1], p[2]);
+            if (t != null) lvl = Math.max(lvl, t.lightEmission());
+            if (lvl > 0) {
+                if (blockLightAt(world, p[0], p[1], p[2]) < lvl) {
+                    setBlockLightAt(world, p[0], p[1], p[2], lvl);
+                }
+                propagateBlockLight(world, p[0], p[1], p[2]);
+            }
+        }
+        if (newEmission > 0) {
+            if (blockLightAt(world, x, y, z) < newEmission) {
+                setBlockLightAt(world, x, y, z, newEmission);
+            }
+            propagateBlockLight(world, x, y, z);
+        }
+    }
 }

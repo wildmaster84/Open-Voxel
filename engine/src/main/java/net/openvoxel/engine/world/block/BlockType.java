@@ -84,16 +84,20 @@ public enum BlockType {
     FLOWER (11, BlockShape.MODEL) {
         @Override public boolean occludesLight()   { return false; }
         @Override public boolean isSolid()         { return false; }
+        @Override public boolean isBurnable()      { return true; }
     },
     TALLGRASS (12, BlockShape.MODEL) {
         @Override public boolean occludesLight()   { return false; }
         @Override public boolean isSolid()         { return false; }
+        @Override public boolean isBurnable()      { return true; }
     },
     PUMPKIN (13, BlockShape.MODEL) {
         @Override public boolean isDirectional() { return true; }
+        @Override public boolean isBurnable()    { return true; }
     },
     OAK_LOG(14, BlockShape.CUBE) {
         @Override public boolean hasAxis() { return true; }
+        @Override public boolean isBurnable() { return true; }
         @Override public Texture getTextureForFace(int face, long state) {
             int axis = BlockState.logAxis(state);
             boolean endGrain = (axis == BlockState.AXIS_Y && face <= 1)
@@ -106,6 +110,7 @@ public enum BlockType {
         @Override public boolean occludesLight()   { return false; }
         @Override public boolean isFoliage()       { return true; }
         @Override public int lightOpacity()       { return 1; }
+        @Override public boolean isBurnable()      { return true; }
     },
     GRAVEL(16, BlockShape.MODEL) {
         @Override public boolean isFallingBlock() { return true; }
@@ -121,6 +126,7 @@ public enum BlockType {
     DOOR(20, BlockShape.MODEL) {
         @Override public boolean occludesLight()   { return false; }
         @Override boolean isDoor()                 { return true; }
+        @Override public boolean isBurnable()      { return true; }
         @Override public boolean canPlaceAt(BlockEditSink world, int x, int y, int z) {
             return y + 1 < Chunk.HEIGHT
                     && BlockState.typeId(world.getStateAt(x, y, z)) == AIR.getId()
@@ -142,7 +148,23 @@ public enum BlockType {
     REDSTONE_ORE(26, BlockShape.MODEL),
     LAPIS_ORE   (27, BlockShape.MODEL),
     DIAMOND_ORE (28, BlockShape.MODEL),
-    EMERALD_ORE (29, BlockShape.MODEL);
+    EMERALD_ORE (29, BlockShape.MODEL),
+    FIRE        (30, BlockShape.MODEL) {
+        @Override public boolean occludesLight()   { return false; }
+        @Override public boolean occludes(long state) { return false; }
+        @Override public boolean isSolid()         { return false; }
+        @Override public int lightEmission()      { return 15; }
+        @Override public boolean canPlaceAt(BlockEditSink world, int x, int y, int z) {
+            if (isSolidAt(world, x, y - 1, z)) return true;
+            if (isSolidAt(world, x, y + 1, z)) return true;
+            return isSolidAt(world, x + 1, y, z) || isSolidAt(world, x - 1, y, z)
+                    || isSolidAt(world, x, y, z + 1) || isSolidAt(world, x, y, z - 1);
+        }
+    };
+
+    private static boolean isSolidAt(BlockEditSink world, int x, int y, int z) {
+        return BlockType.fromId(BlockState.typeId(world.getStateAt(x, y, z))).isSolid();
+    }
 
     private final int id;
     private final BlockModel model;
@@ -193,6 +215,10 @@ public enum BlockType {
     public boolean isFallingBlock() { return false; }
     public boolean isFoliage()     { return false; }
 
+    public boolean isBurnable()    { return false; }
+
+    public boolean spreadsFire()   { return isBurnable(); }
+
     public String soundGroup() {
         switch (this) {
             case GRASS: case TALLGRASS: case FLOWER: return "grass";
@@ -210,6 +236,8 @@ public enum BlockType {
     }
 
     public RenderLayer renderLayer() { return RenderLayer.OPAQUE; }
+
+    public boolean occludes(long state) { return shape.occludes(state); }
 
     public BlockShape getShape() { return shape; }
     public BlockModel getModel() { return model; }

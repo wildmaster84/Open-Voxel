@@ -52,6 +52,12 @@ public final class BlockIconRenderer {
                 pu[c] = q[src + 3];
                 pv[c] = q[src + 4];
             }
+            if (tex instanceof net.openvoxel.engine.rendering.AnimatedTexture) {
+                int frames = Math.max(1, ((net.openvoxel.engine.rendering.AnimatedTexture) tex).frameCount());
+                if (frames > 1) {
+                    for (int c = 0; c < 4; c++) pv[c] = 1f - (1f - pv[c]) / frames;
+                }
+            }
             GLUIRenderer.drawTexturedQuad(tex,
                 px[0], py[0], px[1], py[1], px[2], py[2], px[3], py[3],
                 pu[0], pv[0], pu[1], pv[1], pu[2], pv[2], pu[3], pv[3],

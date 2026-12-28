@@ -1,7 +1,6 @@
 package net.openvoxel.builder;
 
 import net.openvoxel.engine.ui.GLUIRenderer;
-import net.openvoxel.engine.ui.Theme;
 import net.openvoxel.engine.ui.widgets.Widget;
 import java.util.ArrayList;
 import java.util.List;
@@ -9,16 +8,15 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Widget hierarchy tree (UMG-style): indented rows, containers listed with
- * their children beneath. Click a row to select; scroll when the list
- * overflows; drag a row onto a container to reparent into it, onto a leaf
- * to insert after it, or into empty space to move it to the root.
- * Drags are polled each tick from DesignerScreen via pollDrag() (presses
- * arrive via Screen routing; there are no release events).
+ * Widget hierarchy card (UMG-style): indented rows with a type dot and a
+ * dim type tag, selection bar, hover fill, scrollbar. Click a row to select;
+ * drag a row onto a container to reparent into it, onto a leaf to insert
+ * after it, or into empty space to move it to the root.
+ * Drags are polled each tick from DesignerScreen via pollDrag().
  */
 public class TreeWidget extends Widget {
 
-    private static final float ROW = 20f;
+    private static final float ROW = 22f;
     private static final float INDENT = 14f;
     private static final float DRAG_THRESHOLD = 6f;
 
@@ -73,13 +71,24 @@ public class TreeWidget extends Widget {
         for (WidgetModel c : m.children) flatten(c, depth + 1);
     }
 
+    private float contentTop() { return y + BuilderUi.HEADER_H + 1; }
+    private float viewH() { return height - BuilderUi.HEADER_H - 1; }
+
     private float maxScroll() {
-        return Math.max(0, rows.size() * ROW + 8 - height);
+        return Math.max(0, rows.size() * ROW + 8 - viewH());
     }
 
     private int rowAt(float my) {
-        int i = (int) ((my - y - 4 + scrollOffset) / ROW);
+        if (my < contentTop()) return -1;
+        int i = (int) ((my - contentTop() - 4 + scrollOffset) / ROW);
         return i >= 0 && i < rows.size() ? i : -1;
+    }
+
+    @Override
+    public void update(float mx, float my) {
+        super.update(mx, my);
+        mouseX = mx;
+        mouseY = my;
     }
 
     @Override
@@ -101,7 +110,7 @@ public class TreeWidget extends Widget {
     public boolean onScroll(float mouseX, float mouseY, double dy) {
         if (!hovered) return false;
         flatten();
-        scrollOffset = Math.max(0, Math.min(maxScroll(), scrollOffset - (float) dy * 24f));
+        scrollOffset = Math.max(0, Math.min(maxScroll(), scrollOffset - (float) dy * 26f));
         return true;
     }
 
@@ -149,93 +158,96 @@ public class TreeWidget extends Widget {
         return false;
     }
 
+    private static float[] dotColor(WidgetModel m) {
+        if (m.isContainer()) return BuilderUi.ACCENT;
+        switch (m.type) {
+            case "itemslot": case "invgrid": case "pingbars": case "playerpreview":
+                return BuilderUi.OK;
+            default:
+                return BuilderUi.DIM;
+        }
+    }
+
     @Override
     protected void renderWidget() {
         flatten();
+        BuilderUi.card(x, y, width, height);
+        BuilderUi.cardHeader(x, y, width, "HIERARCHY", String.valueOf(rows.size()));
         scrollOffset = Math.max(0, Math.min(maxScroll(), scrollOffset));
-        float[] bc = Theme.BORDER;
-        GLUIRenderer.drawBorder(x, y, width, height, 1f, bc[0], bc[1], bc[2], bc[3]);
 
+        float ct = contentTop();
+        float vh = viewH();
         WidgetModel sel = selected.get();
-        float[] blue = Theme.BLUE;
-        float[] tt = Theme.TEXT;
-        float[] td = Theme.TEXT_DIM;
-        float baseline = GLUIRenderer.getFontHeight() * 0.8f;
 
-        // Clip rows to the tree rect (scissor ignores the modelview -- the
-        // tree isn't inside a ScaleBox, so window coords are direct; save
-        // and restore so a surrounding clip keeps working). MUST go through
-        // the Gfx abstraction: raw glScissor/glDisable desyncs OpenGLGfx's
-        // cached scissor state, which silently broke ScrollBox clipping
-        // (children clipped to THIS rect on the next frame).
-        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
-        int[] savedBox = new int[4];
-        gfx.getScissorBox(savedBox);
-        boolean scissorWas = gfx.isScissorEnabled();
-        int winH = GLUIRenderer.getWindowHeight();
-        gfx.setScissor(true, Math.round(x), Math.round(winH - (y + height)),
-                Math.round(width), Math.round(height));
+        BuilderUi.Clip clip = BuilderUi.clip(x + 1, ct, width - 2, vh);
 
-        float ry = y + 4 - scrollOffset;
+        float ry = ct + 4 - scrollOffset;
+        int hoverIdx = rowAt(mouseY);
         for (int i = 0; i < rows.size(); i++) {
-            if (ry + ROW > y && ry < y + height) {
+            if (ry + ROW > ct && ry < ct + vh) {
                 WidgetModel m = rows.get(i);
+                boolean isSel = m == sel;
                 boolean dropInto = dragging && dropTarget == m && dropMode == DROP_INTO;
-                if (m == sel || dropInto) {
-                    GLUIRenderer.drawPanel(x + 2, ry, width - 4, ROW,
-                            blue[0], blue[1], blue[2], dropInto ? 0.55f : 0.3f);
+                boolean hover = i == hoverIdx && !dragging;
+                BuilderUi.rowBg(x + 1, ry, width - 2, ROW, hover, isSel);
+
+                int depth = depths.get(i);
+                float indent = 10 + depth * INDENT;
+                // indent guides
+                for (int d = 1; d <= depth; d++) {
+                    float gx = x + 10 + (d - 1) * INDENT + 4;
+                    GLUIRenderer.drawPanel(gx, ry, 1, ROW,
+                            BuilderUi.BORDER[0], BuilderUi.BORDER[1], BuilderUi.BORDER[2], 0.45f);
                 }
-                float indent = 8 + depths.get(i) * INDENT;
-                String tag = m.isContainer() ? (m.type.equals("vbox") ? "[V] " : "[H] ")
-                        : m.type.equals("spacer") ? "[_] " : "";
-                String text = tag + m.id;
-                int maxChars = (int) ((width - indent - 6) / 7f);
-                if (text.length() > maxChars && maxChars > 3) {
-                    text = text.substring(0, maxChars - 2) + "..";
+                // type dot
+                float[] dc = dotColor(m);
+                float da = m.visible ? 1f : 0.35f;
+                GLUIRenderer.drawPanel(x + indent, ry + ROW / 2f - 3, 6, 6, dc[0], dc[1], dc[2], da);
+
+                // type tag on the right when there is room
+                float tagW = BuilderUi.textW(m.type, 0.8f) + 8;
+                boolean showTag = width - indent - 16 - tagW > 48;
+                if (showTag) {
+                    BuilderUi.textRight(m.type, x + width - 14, ry, ROW, 0.8f,
+                            new float[]{BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], 0.7f});
                 }
-                float[] c = m.visible ? (m.isContainer() ? tt : td)
-                        : new float[]{td[0], td[1], td[2], 0.4f};
-                GLUIRenderer.drawText(text, x + indent, ry + baseline, c[0], c[1], c[2], c[3]);
-                // insertion line for DROP_AFTER
+                float idMax = width - indent - 16 - (showTag ? tagW : 0);
+                String id = BuilderUi.fit(m.id, idMax, 1f);
+                float[] tc = m.visible
+                        ? BuilderUi.TEXT
+                        : new float[]{BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], 0.5f};
+                BuilderUi.text(id, x + indent + 12, ry, ROW, 1f, tc);
+
+                if (dropInto) {
+                    GLUIRenderer.drawBorder(x + 3, ry + 1, width - 6, ROW - 2, 1.5f,
+                            BuilderUi.ACCENT[0], BuilderUi.ACCENT[1], BuilderUi.ACCENT[2], 1f);
+                }
                 if (dragging && dropTarget == m && dropMode == DROP_AFTER) {
-                    GLUIRenderer.drawRect(x + 4, ry + ROW - 1, width - 8, 2,
-                            blue[0], blue[1], blue[2], 1f);
+                    GLUIRenderer.drawPanel(x + 4, ry + ROW - 1, width - 8, 2,
+                            BuilderUi.ACCENT[0], BuilderUi.ACCENT[1], BuilderUi.ACCENT[2], 1f);
                 }
             }
             ry += ROW;
         }
         if (rows.isEmpty()) {
-            GLUIRenderer.drawText("(empty)", x + 8, ry + baseline, td[0], td[1], td[2], td[3]);
+            BuilderUi.text("empty - add from the palette", x + 12, ct + 8, ROW, 0.85f, BuilderUi.DIM);
         }
-        // ROOT indicator: line at the bottom edge
         if (dragging && dropMode == DROP_ROOT) {
-            GLUIRenderer.drawRect(x + 4, y + height - 3, width - 8, 2, blue[0], blue[1], blue[2], 1f);
+            GLUIRenderer.drawPanel(x + 4, ct + vh - 4, width - 8, 2,
+                    BuilderUi.ACCENT[0], BuilderUi.ACCENT[1], BuilderUi.ACCENT[2], 1f);
         }
+        BuilderUi.unclip(clip);
+
         // ghost label at the cursor while dragging
         if (dragging && pressRow != null) {
             String ghost = pressRow.id;
-            float gw = GLUIRenderer.getTextWidth(ghost) + 10;
-            GLUIRenderer.drawPanel(mouseX + 8, mouseY - 10, gw, 18, 0.1f, 0.1f, 0.12f, 0.9f);
-            GLUIRenderer.drawBorder(mouseX + 8, mouseY - 10, gw, 18, 1f, blue[0], blue[1], blue[2], 0.8f);
-            GLUIRenderer.drawText(ghost, mouseX + 13, mouseY + 4, tt[0], tt[1], tt[2], tt[3]);
+            float gw = GLUIRenderer.getTextWidth(ghost) + 14;
+            GLUIRenderer.drawPanel(mouseX + 8, mouseY - 10, gw, 20, 0.06f, 0.08f, 0.12f, 0.95f);
+            GLUIRenderer.drawBorder(mouseX + 8, mouseY - 10, gw, 20, 1f,
+                    BuilderUi.ACCENT[0], BuilderUi.ACCENT[1], BuilderUi.ACCENT[2], 0.9f);
+            BuilderUi.text(ghost, mouseX + 15, mouseY - 10, 20, 1f, BuilderUi.TEXT);
         }
 
-        // draw the clipped rows BEFORE restoring the surrounding clip
-        GLUIRenderer.flush();
-        if (scissorWas) {
-            gfx.setScissor(true, savedBox[0], savedBox[1], savedBox[2], savedBox[3]);
-        } else {
-            gfx.setScissor(false, 0, 0, 0, 0);
-        }
-
-        // scrollbar (unclipped)
-        if (maxScroll() > 0) {
-            float trackX = x + width - 4;
-            GLUIRenderer.drawPanel(trackX, y, 4, height, bc[0], bc[1], bc[2], 0.4f);
-            float contentH = rows.size() * ROW + 8;
-            float thumbH = Math.max(16, height * height / contentH);
-            float thumbY = y + (height - thumbH) * (scrollOffset / maxScroll());
-            GLUIRenderer.drawPanel(trackX, thumbY, 4, thumbH, blue[0], blue[1], blue[2], 0.7f);
-        }
+        BuilderUi.scrollbar(x + width - 7, ct, vh, rows.size() * ROW + 8, scrollOffset, vh);
     }
 }

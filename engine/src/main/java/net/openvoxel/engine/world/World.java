@@ -64,7 +64,7 @@ public class World {
     public int precipitationAt(double x, double z) {
         double temp = terrain.temperature(x, z);
         double hum = terrain.humidity(x, z);
-        Biome b = BiomeRegistry.select(temp, hum, terrain.height(x, z));
+        Biome b = terrain.biomeAt(x, z, terrain.height(x, z));
         if (b != null && b.name.startsWith("snowy"))
             return net.openvoxel.engine.net.Protocol.WEATHER_SNOW;
         if (hum <= 0.0)
@@ -404,11 +404,9 @@ public class World {
 				final int soilDepth = 4;
                 final int wx = cx * size + x;
                 final int wz = cz * size + z;
-                int h = terrain.height(wx, wz);
+                TerrainGenerator.Column col = terrain.column(wx, wz);
+                int h = col.height;
                 heights[x * size + z] = h;
-                double temp = terrain.temperature(wx, wz);
-                double hum = terrain.humidity(wx, wz);
-                Biome biome = BiomeRegistry.select(temp, hum, h);
 
                 chunk.setState(x, 0, z, BlockType.BEDROCK.getId());
 
@@ -417,33 +415,24 @@ public class World {
                     chunk.setState(x, y, z, BlockType.STONE.getId());
                 }
 
-                int soilId = biome.soil.getId();
                 for (int y = Math.max(1, bodyEnd + 1); y <= h - 2; y++) {
-                    chunk.setState(x, y, z, soilId);
+                    chunk.setState(x, y, z, col.soil);
                 }
 
-                chunk.setState(x, h - 1, z, biome.surface.getId());
+                chunk.setState(x, h - 1, z, col.surface);
 
-                if (h <= SEA_LEVEL) {
-                    for (int y = h; y <= SEA_LEVEL; y++) {
-                        chunk.setState(x, y, z, BlockType.WATER.getId());
+                if (col.waterLevel >= h) {
+                    int water = terrain.waterBlock(col.temp);
+                    for (int y = h; y <= col.waterLevel; y++) {
+                        chunk.setState(x, y, z, water);
                     }
                 }
 
-                int pd = terrain.poolDepth(wx, wz, h, temp);
-                if (pd > 0) {
-                    for (int y = h - pd; y < h; y++) {
-                        chunk.setState(x, y, z, BlockType.LAVA.getId());
-                    }
-                }
-
-                if (pd <= 0) { // don't carve through lava pools
-                    TerrainGenerator.CaveColumn caveCol = terrain.caveColumn(wx, wz, h);
-                    for (int y = 6; y < h; y++) {
-                        if (terrain.isCave(caveCol, wx, y, wz, h)) {
-                            chunk.setState(x, y, z,
-                                terrain.isCaveLava(y) ? BlockType.LAVA.getId() : 0);
-                        }
+                TerrainGenerator.CaveColumn caveCol = terrain.caveColumn(wx, wz, h);
+                for (int y = 6; y < h; y++) {
+                    if (terrain.isCave(caveCol, wx, y, wz, h)) {
+                        chunk.setState(x, y, z,
+                            terrain.isCaveLava(y) ? BlockType.LAVA.getId() : 0);
                     }
                 }
             }

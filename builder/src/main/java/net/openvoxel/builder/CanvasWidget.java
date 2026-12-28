@@ -53,6 +53,7 @@ public class CanvasWidget extends Widget {
     private static final float DRAG_THRESHOLD = 3f;
     private float grabDX, grabDY;
     private float origX, origY, origW, origH;
+    private float mouseX, mouseY;
 
     public CanvasWidget(ScreenModel model, float x, float y, float w, float h,
                         Runnable onSelectionChanged) {
@@ -62,6 +63,16 @@ public class CanvasWidget extends Widget {
     }
 
     public WidgetModel getSelected() { return selected; }
+
+    /** Current fit zoom, as a whole percent (for the canvas toolbar readout). */
+    public int zoomPercent() { return Math.round(scale * 100f); }
+
+    @Override
+    public void update(float mx, float my) {
+        super.update(mx, my);
+        mouseX = mx;
+        mouseY = my;
+    }
 
     /** Fired once when a move/resize drag begins (history hook). */
     public void setOnDragStart(Runnable r) { onDragStart = r; }
@@ -89,9 +100,10 @@ public class CanvasWidget extends Widget {
     }
 
     private void updateTransform() {
-        scale = Math.min((width - 24) / model.designW, (height - 24) / model.designH);
+        // 30px margin leaves room for the size/zoom label above the frame
+        scale = Math.min((width - 30) / model.designW, (height - 30) / model.designH);
         originX = x + (width - model.designW * scale) / 2f;
-        originY = y + (height - model.designH * scale) / 2f;
+        originY = y + (height - model.designH * scale) / 2f + 6f;
     }
 
     private float toDesignX(float sx) { return (sx - originX) / scale; }
@@ -131,9 +143,20 @@ public class CanvasWidget extends Widget {
         updateTransform();
         if (!selectionValid()) select(null);
 
+        float dw = model.designW * scale, dh = model.designH * scale;
+
+        // canvas card: sunken backdrop with a faint dot grid
         GLUIRenderer.drawPanel(x, y, width, height,
                 Theme.SUNKEN[0], Theme.SUNKEN[1], Theme.SUNKEN[2], Theme.SUNKEN[3]);
-        float dw = model.designW * scale, dh = model.designH * scale;
+        float[] dot = Theme.BORDER;
+        for (float gx = x + 12; gx < x + width - 4; gx += 24) {
+            for (float gy = y + 12; gy < y + height - 4; gy += 24) {
+                GLUIRenderer.drawPanel(gx, gy, 1, 1, dot[0], dot[1], dot[2], 0.35f);
+            }
+        }
+
+        // frame drop shadow, then the design surface
+        GLUIRenderer.drawPanel(originX + 5, originY + 6, dw, dh, 0f, 0f, 0f, 0.30f);
         GLUIRenderer.drawPanel(originX, originY, dw, dh,
                 Theme.BG[0], Theme.BG[1], Theme.BG[2], Theme.BG[3]);
 
@@ -183,6 +206,22 @@ public class CanvasWidget extends Widget {
 
         GLUIRenderer.drawBorder(originX, originY, dw, dh, 1f, g[0], g[1], g[2], g[3]);
 
+        // frame caption: design size (left) and zoom (right)
+        BuilderUi.text((int) model.designW + " x " + (int) model.designH,
+                originX, originY - 24f, 20f, 0.8f, BuilderUi.DIM);
+        BuilderUi.textRight(zoomPercent() + "%", originX + dw, originY - 24f, 20f, 0.8f, BuilderUi.DIM);
+
+        // hover outline for the widget under the cursor (not while dragging)
+        if (drag == Drag.NONE && mouseX >= x && mouseX <= x + width
+                && mouseY >= y && mouseY <= y + height) {
+            WidgetModel hover = hitIn(model.widgets, mouseX, mouseY);
+            if (hover != null && hover != selected) {
+                float[] hb = boundsOf(hover);
+                float[] ac = Theme.BLUE;
+                GLUIRenderer.drawBorder(hb[0], hb[1], hb[2], hb[3], 1f, ac[0], ac[1], ac[2], 0.45f);
+            }
+        }
+
         // selection chrome (arranged bounds; drag handles only at canvas level)
         if (selected != null) {
             float[] sb = boundsOf(selected);
@@ -193,16 +232,30 @@ public class CanvasWidget extends Widget {
                 for (int i = 0; i < 8; i++) {
                     float hx = handleCX(i, sx, sw) - HANDLE / 2f;
                     float hy = handleCY(i, sy, sh) - HANDLE / 2f;
+                    GLUIRenderer.drawPanel(hx - 1, hy - 1, HANDLE + 2, HANDLE + 2,
+                            0.04f, 0.05f, 0.08f, 1f);
                     GLUIRenderer.drawPanel(hx, hy, HANDLE, HANDLE, b[0], b[1], b[2], b[3]);
                 }
             }
+            // live size badge
+            String badge = Math.round(selected.width) + " x " + Math.round(selected.height);
+            float bw = BuilderUi.textW(badge, 0.85f) + 12f;
+            float bx = Math.max(x + 6f, Math.min(sx + sw - bw, x + width - bw - 6f));
+            float by = sy + sh + 5f;
+            if (by + 18f > y + height - 4f) by = sy - 23f;
+            if (by < y + 4f) by = sy + 5f;
+            GLUIRenderer.drawPanel(bx, by, bw, 18f, 0.05f, 0.07f, 0.11f, 0.95f);
+            GLUIRenderer.drawBorder(bx, by, bw, 18f, 1f, b[0], b[1], b[2], 0.8f);
+            BuilderUi.text(badge, bx + 6f, by, 18f, 0.85f, BuilderUi.TEXT);
         }
 
         if (model.widgets.isEmpty()) {
-            String hint = "Empty screen -- add widgets from the palette";
-            float tw = GLUIRenderer.getTextWidth(hint);
-            GLUIRenderer.drawText(hint, originX + (dw - tw) / 2f, originY + dh / 2f,
-                    Theme.TEXT_DIM[0], Theme.TEXT_DIM[1], Theme.TEXT_DIM[2], Theme.TEXT_DIM[3]);
+            String h1 = "Empty screen";
+            String h2 = "Add widgets from the palette on the left";
+            BuilderUi.text(h1, originX + (dw - BuilderUi.textW(h1, 1f)) / 2f, originY + dh / 2f - 22f,
+                    22f, 1f, BuilderUi.DIM);
+            BuilderUi.text(h2, originX + (dw - BuilderUi.textW(h2, 0.85f)) / 2f, originY + dh / 2f,
+                    20f, 0.85f, new float[]{BuilderUi.DIM[0], BuilderUi.DIM[1], BuilderUi.DIM[2], 0.7f});
         }
     }
 

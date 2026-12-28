@@ -47,7 +47,7 @@ public class ServerSelectScreen extends Screen {
         ScaleBox root = add(new ScaleBox(0, 0, w, h, DESIGN_W, DESIGN_H));
 
         // ---- server list ----
-        ScrollBox serverList = root.addChild(new ScrollBox(256, 24, 344, 344).spacing(6));
+        ScrollBox serverList = root.addChild(new ScrollBox(180, 24, 496, 344).spacing(6).thumbColor(Theme.GREEN[0], Theme.BLUE[1], Theme.GREEN[2], 0.9f));
         for (int i = 0; i < servers.size(); i++) {
             serverList.addChild(buildRow(i));
         }

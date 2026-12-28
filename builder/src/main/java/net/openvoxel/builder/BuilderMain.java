@@ -45,6 +45,10 @@ public final class BuilderMain {
         GfxFactory.create(window);
 
         UIManager.get().setWindow(window);
+        // Initialize the font/batch BEFORE the first build(): layout math
+        // (getTextWidth) otherwise measures with the 8px/char fallback and
+        // captions/buttons come out sized for the wrong font.
+        GLUIRenderer.setup2DRendering(1600, 950);
         installInput();
         DesignerScreen designer = new DesignerScreen(1600, 950);
         UIManager.get().openGUI(designer);
@@ -77,7 +81,17 @@ public final class BuilderMain {
     }
 
     private void installInput() {
-        GLFW.glfwSetFramebufferSizeCallback(window, (win, w, h) -> GL11.glViewport(0, 0, w, h));
+        GLFW.glfwSetFramebufferSizeCallback(window, (win, w, h) -> {
+            GL11.glViewport(0, 0, w, h);
+            // Keep the Gfx viewport cache in sync: PlayerPreview (and any other
+            // widget that saves/restores the viewport) reads it back, and a
+            // stale cache restores the STARTUP size after every resize.
+            try {
+                net.openvoxel.engine.gfx.Gfx.get().viewport(0, 0, w, h);
+            } catch (RuntimeException ignored) {
+                // backend not created yet (callback during window setup)
+            }
+        });
         GLFW.glfwSetMouseButtonCallback(window, (win, button, action, mods) -> {
             if (action == GLFW.GLFW_PRESS && UIManager.get().hasActiveGUIs()) {
                 double[] cx = new double[1], cy = new double[1];

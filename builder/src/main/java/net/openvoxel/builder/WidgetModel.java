@@ -15,7 +15,7 @@ import java.util.Map;
  */
 public class WidgetModel {
 
-    public String type; // button | label | panel | window | textfield | image | checkbox | slider | vbox | hbox | spacer | itemslot | pingbars
+    public String type; // button | label | panel | window | textfield | image | checkbox | slider | vbox | hbox | spacer | itemslot | invgrid | pingbars
     public String id;
     public float x, y, width, height;
     /** tl tc tr / cl c cr / bl bc br -- which canvas edge the position is relative to. */
@@ -139,6 +139,10 @@ public class WidgetModel {
             case "scrollbox":
                 m.width = 260; m.height = 200;
                 m.props.put("spacing", "4");
+                m.props.put("barWidth", "6");       // scrollbar thickness (px)
+                m.props.put("barColor", "BORDER@0.4");  // track color (THEME@alpha or #RRGGBBAA)
+                m.props.put("thumbColor", "HOVER@0.9"); // thumb color
+                m.props.put("thumbMin", "16");      // shortest thumb length (px)
                 break;
             case "hbox":
                 m.width = 320; m.height = 48;
@@ -155,6 +159,17 @@ public class WidgetModel {
                 // live binding address (player:12, container:3, main_hand,
                 // off_hand); empty = manual/design-only slot
                 m.props.put("slotId", "");
+                break;
+            case "invgrid":
+                // 10 slots in a row by default; slots keep slotSize when the
+                // grid or its panel is resized (never stretched)
+                m.props.put("count", "10");
+                m.props.put("direction", "horizontal"); // horizontal | vertical
+                m.props.put("slotSize", "30");
+                m.props.put("spacing", "4");
+                m.props.put("slotBase", "player"); // slot address prefix; empty = unbound
+                m.props.put("slotStart", "0");
+                m.fitInventoryGrid();
                 break;
             case "playerpreview":
                 m.width = 72; m.height = 120;
@@ -188,6 +203,20 @@ public class WidgetModel {
 
     public String prop(String key) {
         return props.getOrDefault(key, "");
+    }
+
+    /** Natural box of an invgrid model: the exact strip the slots occupy.
+     *  Called on create and whenever a layout prop changes -- the box is
+     *  derived from count/slotSize/spacing, not the other way round. */
+    public void fitInventoryGrid() {
+        if (!type.equals("invgrid")) return;
+        int count = Math.max(1, (int) WidgetFactory.parseFloat(prop("count"), 10f));
+        boolean vertical = "vertical".equalsIgnoreCase(prop("direction").trim());
+        float ss = Math.max(4f, WidgetFactory.parseFloat(prop("slotSize"), 30f));
+        float sp = Math.max(0f, WidgetFactory.parseFloat(prop("spacing"), 4f));
+        float strip = count * ss + Math.max(0, count - 1) * sp;
+        width = vertical ? ss : strip;
+        height = vertical ? strip : ss;
     }
 
     /** Deep copy (children included) with a new id; offset for paste visibility. */

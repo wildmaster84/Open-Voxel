@@ -357,6 +357,10 @@ public final class JavaImporter {
             case "itemslot":
                 w.props.put("action", action);
                 break;
+            case "invgrid":
+                // x, y, w, h, count
+                if (args.size() >= 5) w.props.put("count", numOr(args.get(4), "10"));
+                break;
             case "pingbars":
                 // 2-arg ctor; w/h are model defaults
                 wd = w.width;
@@ -451,6 +455,28 @@ public final class JavaImporter {
                     break;
                 case "spacing":
                     if (!args.isEmpty()) w.props.put("spacing", numStr(args.get(0)));
+                    break;
+                case "direction":
+                    if (!args.isEmpty()) w.props.put("direction", unquote(args.get(0)));
+                    break;
+                case "slotSize":
+                    if (!args.isEmpty()) w.props.put("slotSize", numStr(args.get(0)));
+                    break;
+                case "slotBase":
+                    if (!args.isEmpty()) w.props.put("slotBase", unquote(args.get(0)));
+                    if (args.size() >= 2) w.props.put("slotStart", numStr(args.get(1)));
+                    break;
+                case "barWidth":
+                    if (!args.isEmpty()) w.props.put("barWidth", numStr(args.get(0)));
+                    break;
+                case "barMinThumb":
+                    if (!args.isEmpty()) w.props.put("thumbMin", numStr(args.get(0)));
+                    break;
+                case "barColor":
+                    if (args.size() >= 4) w.props.put("barColor", colorProp(args.subList(0, 4)));
+                    break;
+                case "thumbColor":
+                    if (args.size() >= 4) w.props.put("thumbColor", colorProp(args.subList(0, 4)));
                     break;
                 default:
                     r.warnings.add("unknown chain ." + method + "(…) on " + w.type + "; ignored");
@@ -606,6 +632,7 @@ public final class JavaImporter {
             case "Spacer": return "spacer";
             case "PingBars": return "pingbars";
             case "ItemSlot": return "itemslot";
+            case "InventoryGrid": return "invgrid";
             case "PlayerPreview": return "playerpreview";
             default: return null;
         }
@@ -664,7 +691,15 @@ public final class JavaImporter {
     /** 4 (or 3) color args -> theme name or #hex for the prop bag. */
     private static String colorProp(List<String> args) {
         Matcher tm = Pattern.compile("Theme\\.(\\w+)\\[\\d]").matcher(args.get(0));
-        if (tm.find()) return tm.group(1);
+        if (tm.find()) {
+            String name = tm.group(1);
+            // theme color with an explicit alpha: Theme.X[0..2], 0.4f -> "X@0.4"
+            if (args.size() >= 4 && !args.get(3).contains("Theme.")) {
+                float a = num(args.get(3));
+                if (a < 0.999f) return name + "@" + numStr(args.get(3));
+            }
+            return name;
+        }
         float[] v = new float[args.size()];
         for (int i = 0; i < args.size(); i++) v[i] = num(args.get(i));
         int r8 = Math.round(v[0] * 255), g8 = Math.round(v[1] * 255), b8 = Math.round(v[2] * 255);

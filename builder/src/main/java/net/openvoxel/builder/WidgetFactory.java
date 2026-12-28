@@ -169,12 +169,29 @@ public final class WidgetFactory {
                     }
                 };
                 sb.spacing(parseFloat(m.prop("spacing"), 0f) * s);
+                sb.barWidth(parseFloat(m.prop("barWidth"), 6f) * s);
+                sb.barMinThumb(parseFloat(m.prop("thumbMin"), 16f) * s);
+                ColorValue barC = ColorValue.parse(propOr(m, "barColor", "BORDER@0.4"), Theme.BORDER);
+                sb.barColor(barC.r, barC.g, barC.b, barC.a);
+                ColorValue thumbC = ColorValue.parse(propOr(m, "thumbColor", "HOVER@0.9"), Theme.HOVER);
+                sb.thumbColor(thumbC.r, thumbC.g, thumbC.b, thumbC.a);
                 // children stack vertically (own heights); no slot data
                 for (WidgetModel c : m.children) {
                     if (!c.visible) continue;
                     sb.addChild(create(c, 0, 0, s, boundsMap));
                 }
                 result = sb;
+                break;
+            }
+            case "invgrid": {
+                int count = (int) parseFloat(m.prop("count"), 10f);
+                net.openvoxel.engine.ui.widgets.InventoryGrid g =
+                        new net.openvoxel.engine.ui.widgets.InventoryGrid(x, y, w, h, count);
+                g.direction(m.prop("direction"));
+                g.slotSize(parseFloat(m.prop("slotSize"), 30f) * s);
+                g.spacing(parseFloat(m.prop("spacing"), 4f) * s);
+                g.slotBase(m.prop("slotBase"), (int) parseFloat(m.prop("slotStart"), 0f));
+                result = g;
                 break;
             }
             case "pingbars": {
@@ -253,6 +270,12 @@ public final class WidgetFactory {
 
     static float parseFloat(String s, float fallback) {
         try { return Float.parseFloat(s.trim()); } catch (Exception e) { return fallback; }
+    }
+
+    /** Prop value, or the default when the key is absent/blank (older projects). */
+    private static String propOr(WidgetModel m, String key, String dflt) {
+        String v = m.prop(key).trim();
+        return v.isEmpty() ? dflt : v;
     }
 
     /** Block name (any case) or numeric id -> BlockType; null when unknown. */

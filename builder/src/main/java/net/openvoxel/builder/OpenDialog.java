@@ -1,8 +1,7 @@
 package net.openvoxel.builder;
 
+import net.openvoxel.engine.ui.GLUIRenderer;
 import net.openvoxel.engine.ui.Theme;
-import net.openvoxel.engine.ui.widgets.Button;
-import net.openvoxel.engine.ui.widgets.Label;
 import net.openvoxel.engine.ui.widgets.Panel;
 import net.openvoxel.engine.ui.widgets.Screen;
 
@@ -25,20 +24,28 @@ public class OpenDialog extends Screen {
     protected void build(float w, float h) {
         add(new Panel(0, 0, w, h, Theme.OVERLAY[0], Theme.OVERLAY[1], Theme.OVERLAY[2], Theme.OVERLAY[3]));
 
-        float pw = 360;
-        float ph = 120 + projects.size() * 36f;
+        float pw = 380f;
+        float rowH = 28f;
+        float ph = BuilderUi.HEADER_H + 10f + projects.size() * rowH + 52f;
         float px = (w - pw) / 2f, py = (h - ph) / 2f;
-        add(new Panel(px, py, pw, ph, Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3])
-                .withBorder(2f, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
-        add(new Label(px + 16, py + 28, "OPEN PROJECT"));
 
+        // card + header (painted by a chrome widget under the rows)
+        add(BuilderUi.painter(px, py, pw, ph, () -> {
+            BuilderUi.card(px, py, pw, ph);
+            BuilderUi.cardHeader(px, py, pw, "OPEN PROJECT", projects.size() + " saved");
+            BuilderUi.dividerH(px + 12f, py + ph - 46f, pw - 24f);
+        }));
+
+        float ry = py + BuilderUi.HEADER_H + 10f;
         for (int i = 0; i < projects.size(); i++) {
             String name = projects.get(i);
-            add(new Button(px + 16, py + 48 + i * 36, pw - 32, 28, name, b -> {
+            add(new UiButton(px + 8f, ry, pw - 16f, rowH, name, UiButton.FLAT, () -> {
                 close();
                 onPick.accept(name);
-            }));
+            }).left(14f));
+            ry += rowH;
         }
-        add(new Button(px + 16, py + ph - 52, pw - 32, 28, "Cancel", b -> close()));
+
+        add(new UiButton(px + pw - 104f, py + ph - 38f, 92f, 28f, "Cancel", UiButton.FLAT, this::close));
     }
 }
