@@ -497,6 +497,9 @@ public final class ChunkMesher {
             }
         }
         float layer = layerOf(tex);
+        float uvRot = (type.isLiquid() && face == 0)
+                ? liquidFlowAngle(ctx, (int) lx0, (int) ly0, (int) lz0, state, type) : 0f;
+        final float rotCos = (float) Math.cos(uvRot), rotSin = (float) Math.sin(uvRot);
 
         boolean dedupe = verts[15] == verts[0] && verts[16] == verts[1] && verts[17] == verts[2]
                 && verts[18] == verts[3] && verts[19] == verts[4]
@@ -514,6 +517,11 @@ public final class ChunkMesher {
             float u = verts[src + 3];
             float vv = verts[src + 4];
             if (swapUv) { float tmp = u; u = vv; vv = tmp; }
+            if (uvRot != 0f) {
+                float du = u - 0.5f, dv = vv - 0.5f;
+                u = 0.5f + du * rotCos - dv * rotSin;
+                vv = 0.5f + du * rotSin + dv * rotCos;
+            }
             float ao = (useAO ? FaceRenderer.vertexAO(ctx, gx, gy, gz, lightFace, lx, y, lz) : 1f) * shade;
             if (face > 1 && y > 0.99f && topOffset != 0f) vv += topOffset;
             int p = b.size;
@@ -638,6 +646,38 @@ public final class ChunkMesher {
             for (int i = 0; i < 6; i++) putU16(b.idx, b.idxSize + i * 2, base + i);
         }
         b.idxSize += 12;
+    }
+	
+    private static float liquidFlowAngle(Ctx ctx, int x, int y, int z, long state, BlockType type) {
+        int level = BlockState.waterLevel(state);
+        int fx = 0, fz = 0, ox = 0, oz = 0, ux = 0, uz = 0;
+        for (int face = 2; face <= 5; face++) {
+            long ns = ctx.neighbor(x, y, z, face);
+            BlockType nt = BlockType.fromId(BlockState.typeId(ns));
+            int[] d = FaceDirection.get(face);
+            if (nt == type) {
+                int nl = BlockState.waterLevel(ns);
+                if (BlockState.waterFalling(ns) || nl > level) {
+                    fx += d[0];
+                    fz += d[2];
+                } else if (nl < level) {
+                    ux += d[0];
+                    uz += d[2];
+                }
+            } else if (!nt.isSolid() && !nt.isLiquid()) {
+                if (level > 0) {
+                    fx += d[0];
+                    fz += d[2];
+                } else {
+                    ox += d[0];
+                    oz += d[2];
+                }
+            }
+        }
+        if (fx == 0 && fz == 0) { fx = ox; fz = oz; }
+        if (fx == 0 && fz == 0) { fx = -ux; fz = -uz; }
+        if (fx == 0 && fz == 0) return 0f;
+        return (float) Math.atan2(fz, -fx);
     }
 
     private static float layerOf(Texture tex) {
