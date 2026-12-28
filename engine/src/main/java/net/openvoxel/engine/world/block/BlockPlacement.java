@@ -50,6 +50,7 @@ public final class BlockPlacement {
 
     public static boolean canReplaceInto(BlockType held, BlockType existing, long existingState) {
         if (existing == BlockType.AIR) return true;
+        if (existing.isLiquid() && held.isLiquid()) return true;
         if (BlockPlacement.replacePolicy(held) == ReplacePolicy.NOTHING) return false;
         return !existing.isSolid()
                 || (existing == BlockType.SLAB
