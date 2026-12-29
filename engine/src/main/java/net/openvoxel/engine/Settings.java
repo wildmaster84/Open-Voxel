@@ -14,6 +14,7 @@ public final class Settings {
         DEFAULT_BINDS.put("pause", 256);         // ESC
         DEFAULT_BINDS.put("inventory", 69);     // E
         DEFAULT_BINDS.put("inventoryMenu", 73); // I
+        DEFAULT_BINDS.put("crafting", 67);      // C
         DEFAULT_BINDS.put("chat", 84);          // T
         DEFAULT_BINDS.put("debug", 290);        // F3
         DEFAULT_BINDS.put("profiler", 295);     // F6

@@ -69,6 +69,7 @@ public class ClientMain {
         engine.setWorldEnterHook(() -> {
             InputHandler input = engine.getCamera().getInputHandler();
             input.setCustomInventory(() -> new InventoryMenuScreen(engine.getCamera()));
+        input.setCustomCrafting(() -> new CraftingBenchScreen(engine.getCamera()));
             input.setCreativeInventory(() -> new CreativeInventoryScreen(engine.getCamera()));
         });
 

@@ -93,6 +93,11 @@ public final class Packets {
         register(Protocol.CREATIVE_SET_HELD, CreativeSetHeldPacket::new);
         register(Protocol.ITEM_REGISTRY,   ItemRegistryPacket::new);
 
+        // ---- crafting ----
+        register(Protocol.RECIPE_SYNC,   RecipeSyncPacket::new);
+        register(Protocol.CRAFT_REQUEST, CraftRequestPacket::new);
+        register(Protocol.CRAFT_RESULT,  CraftResultPacket::new);
+
         // ---- server-driven UI ----
         register(Protocol.UI_OPEN,   UiOpenPacket::new);
         register(Protocol.UI_CLOSE,  UiClosePacket::new);

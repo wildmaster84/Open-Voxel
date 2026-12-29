@@ -39,6 +39,7 @@ public class InputHandler {
     private boolean iWasDown = false;
     private java.util.function.Supplier<net.openvoxel.engine.gui.GUI> customInventory;
     private java.util.function.Supplier<net.openvoxel.engine.gui.GUI> creativeInventory;
+    private java.util.function.Supplier<net.openvoxel.engine.gui.GUI> customCrafting;
 
     private static int key(String action) {
         return net.openvoxel.engine.Settings.get().bind(action);
@@ -50,6 +51,10 @@ public class InputHandler {
 
     public void setCreativeInventory(java.util.function.Supplier<net.openvoxel.engine.gui.GUI> factory) {
         this.creativeInventory = factory;
+    }
+
+    public void setCustomCrafting(java.util.function.Supplier<net.openvoxel.engine.gui.GUI> factory) {
+        this.customCrafting = factory;
     }
 
     public void swallowInventoryKeys() {
@@ -75,6 +80,7 @@ public class InputHandler {
     private boolean bWasDown = false;
     private boolean lWasDown = false;
     private boolean kWasDown = false;
+    private boolean cWasDown = false;
     private boolean tWasDown = false;
 
     private Hit hoverHit;
@@ -514,6 +520,7 @@ public class InputHandler {
         boolean f3Down     = GLFW.glfwGetKey(window, key("debug"))       == GLFW.GLFW_PRESS;
         boolean tDown      = GLFW.glfwGetKey(window, key("chat"))        == GLFW.GLFW_PRESS;
         boolean iDown      = GLFW.glfwGetKey(window, key("inventoryMenu")) == GLFW.GLFW_PRESS;
+        boolean cDown      = GLFW.glfwGetKey(window, key("crafting"))      == GLFW.GLFW_PRESS;
 
         if (tDown && !tWasDown && !UIManager.get().hasActiveGUIs()) {
             net.openvoxel.engine.ui.ChatHud.setInputOpen(true);
@@ -652,12 +659,19 @@ public class InputHandler {
             return;
         }
 
+        if (cDown && !cWasDown && !UIManager.get().hasActiveGUIs()) {
+            if (customCrafting != null) UIManager.get().openGUI(customCrafting.get());
+            cWasDown = cDown;
+            return;
+        }
+
         leftWasDown = leftDown;
         middleWasDown = middleDown;
         rightWasDown = rightDown;
         escWasDown = escDown;
         eWasDown = eDown;
         iWasDown = iDown;
+        cWasDown = cDown;
         f3WasDown = f3Down;
 
         hoverHit = pickBlockFromCamera();

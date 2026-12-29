@@ -375,6 +375,20 @@ public class NetClient {
                                 + p.defs.size() + " custom materials");
                         break;
                     }
+                    case Protocol.RECIPE_SYNC: {
+                        RecipeSyncPacket p = (RecipeSyncPacket) Packets.decode(frame);
+                        net.openvoxel.client.ClientRecipes.applySync(p.recipes);
+                        System.out.println("[crafting] recipe book applied: "
+                                + p.recipes.size() + " recipes");
+                        break;
+                    }
+                    case Protocol.CRAFT_RESULT: {
+                        CraftResultPacket p = (CraftResultPacket) Packets.decode(frame);
+                        ClientMain.runOnMainThread(() ->
+                                net.openvoxel.client.ClientRecipes.fireCraftResult(
+                                        p.recipeId, p.ok, p.message));
+                        break;
+                    }
                     case Protocol.INVENTORY_SYNC: {
                         InventorySyncPacket p = (InventorySyncPacket) Packets.decode(frame);
                         int windowId = p.windowId;
@@ -532,6 +546,12 @@ public class NetClient {
         send(p);
     }
 
+    public void sendCraftRequest(String recipeId) {
+        CraftRequestPacket p = new CraftRequestPacket();
+        p.recipeId = recipeId == null ? "" : recipeId;
+        send(p);
+    }
+
     private void send(Packet p) {
         try {
             send(Packets.encode(p));
@@ -567,6 +587,7 @@ public class NetClient {
         remotePlayers.detachWorld();
         debugEntities.detachWorld();
         clientInventory.reset();
+        net.openvoxel.client.ClientRecipes.reset();
         if (debugProvider != null) {
             DebugInfo.unregister(debugProvider);
             debugProvider = null;
