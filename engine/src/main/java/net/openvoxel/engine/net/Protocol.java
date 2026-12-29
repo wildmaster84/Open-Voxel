@@ -99,10 +99,21 @@ public final class Protocol {
 
     private Protocol() {}
 
+    public static final int CHUNK_SIZE = 1024;
+    private static final int CHUNK_MORE = 0x01;
+
     public static void writeFrame(DataOutputStream out, byte[] payload) throws IOException {
         synchronized (out) {
-            out.writeInt(payload.length);
-            out.write(payload);
+            int total = payload.length;
+            int off = 0;
+            do {
+                int n = Math.min(CHUNK_SIZE, total - off);
+                boolean more = off + n < total;
+                out.writeInt(n);
+                out.writeByte(more ? CHUNK_MORE : 0);
+                out.write(payload, off, n);
+                off += n;
+            } while (off < total);
             out.flush();
         }
     }
@@ -114,10 +125,29 @@ public final class Protocol {
         } catch (EOFException e) {
             return null;
         }
-        if (len <= 0 || len > MAX_FRAME) throw new IOException("bad frame length " + len);
-        byte[] payload = new byte[len];
-        in.readFully(payload);
-        return payload;
+        if (len < 0 || len > CHUNK_SIZE) throw new IOException("bad chunk length " + len);
+        int flags = in.readUnsignedByte();
+        byte[] first = new byte[len];
+        in.readFully(first);
+        if ((flags & CHUNK_MORE) == 0) return first;
+
+        java.io.ByteArrayOutputStream acc = new java.io.ByteArrayOutputStream(Math.max(len * 2, 64));
+        acc.write(first);
+        while (true) {
+            int clen;
+            try {
+                clen = in.readInt();
+            } catch (EOFException e) {
+                throw new IOException("truncated chunked frame", e);
+            }
+            if (clen < 0 || clen > CHUNK_SIZE) throw new IOException("bad chunk length " + clen);
+            int cflags = in.readUnsignedByte();
+            if (acc.size() + clen > MAX_FRAME) throw new IOException("frame exceeds MAX_FRAME");
+            byte[] chunk = new byte[clen];
+            in.readFully(chunk);
+            acc.write(chunk);
+            if ((cflags & CHUNK_MORE) == 0) return acc.toByteArray();
+        }
     }
 
     public static final class PayloadWriter {
