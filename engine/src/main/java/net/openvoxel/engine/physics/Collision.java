@@ -3,14 +3,13 @@ package net.openvoxel.engine.physics;
 import net.openvoxel.engine.entity.Entity;
 import net.openvoxel.engine.world.Chunk;
 import net.openvoxel.engine.world.World;
-import net.openvoxel.engine.world.block.BlockShape;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
-import net.openvoxel.engine.world.block.StairCorners;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;
 import java.util.List;
+import net.openvoxel.engine.world.block.Block;
 
 public final class Collision {
     private Collision() {}
@@ -54,7 +53,7 @@ public final class Collision {
                     long state = world.getState((int) x, (int) y, (int) z);
                     if (state == 0) continue;
 
-                    BlockType type = BlockType.fromId(BlockState.typeId(state));
+                    Block type = BlockRegistry.byId(BlockState.typeId(state));
                     if (!type.isSolid()) continue;
 
                     collisionBoxesForState(world, state, out, (int) x, (int) y, (int) z);
@@ -337,14 +336,8 @@ public final class Collision {
 
     private static void collisionBoxesForState(World world, long state, List<AABB> out,
                                                int bx, int by, int bz) {
-        BlockType type = BlockType.fromId(BlockState.typeId(state));
-        if (type.getShape() == BlockShape.STAIRS) {
-            for (AABB local : StairCorners.collisionBoxes(world, bx, by, bz, state)) {
-                out.add(local.offset(bx, by, bz));
-            }
-            return;
-        }
-        for (AABB local : type.getShape().collisionBoxes(state)) {
+        Block type = BlockRegistry.byId(BlockState.typeId(state));
+        for (AABB local : type.collisionBoxes(Block.around(world, bx, by, bz), state)) {
             out.add(local.offset(bx, by, bz));
         }
     }

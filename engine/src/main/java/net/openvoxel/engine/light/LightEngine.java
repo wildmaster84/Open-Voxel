@@ -3,7 +3,8 @@ package net.openvoxel.engine.light;
 import net.openvoxel.engine.world.Chunk;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
+import net.openvoxel.engine.world.block.Block;
 
 public final class LightEngine {
     public static final int MAX_LIGHT = 15;
@@ -46,7 +47,7 @@ public final class LightEngine {
             for (int lz = 0; lz < Chunk.SIZE; lz++) {
                 int level = MAX_LIGHT;
                 for (int y = Chunk.HEIGHT - 1; y >= 0; y--) {
-                    BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
+                    Block t = BlockRegistry.byId(BlockState.typeId(chunk.getState(lx, y, lz)));
                     int opacity = t.lightOpacity();
                     if (opacity >= MAX_LIGHT) break;
                     level = Math.max(0, level - opacity);
@@ -96,7 +97,7 @@ public final class LightEngine {
             for (int y = sy; y < sy + Chunk.SIZE; y++) {
                 for (int z = 0; z < Chunk.SIZE; z++) {
                     for (int x = 0; x < Chunk.SIZE; x++) {
-                        BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(x, y, z)));
+                        Block t = BlockRegistry.byId(BlockState.typeId(chunk.getState(x, y, z)));
                         int emission = t.lightEmission();
                         if (emission <= 0) continue;
                         data[idx(x, y, z)] = (byte) emission;
@@ -147,7 +148,7 @@ public final class LightEngine {
                 int old = sky ? (nb.getSkyLight(nlx, y, nlz) & 0xFF)
                               : (nb.getBlockLight(nlx, y, nlz) & 0xFF);
                 if (newLevel - 1 <= old) return;
-                BlockType t = BlockType.fromId(BlockState.typeId(nb.getState(nlx, y, nlz)));
+                Block t = BlockRegistry.byId(BlockState.typeId(nb.getState(nlx, y, nlz)));
                 int opacity = t.lightOpacity();
                 if (opacity >= MAX_LIGHT) return;
                 int level = newLevel - 1 - opacity;
@@ -161,7 +162,7 @@ public final class LightEngine {
         int index = idx(lx, y, lz);
         int old = data[index] & 0xFF;
         if (newLevel <= old) return;
-        BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
+        Block t = BlockRegistry.byId(BlockState.typeId(chunk.getState(lx, y, lz)));
         int opacity = t.lightOpacity();
         if (opacity >= MAX_LIGHT) return;
         newLevel -= opacity;
@@ -230,7 +231,7 @@ public final class LightEngine {
                     if (nLevel <= 1) continue;
                     int index = idx(lx, y, lz);
                     if (nLevel - 1 <= (data[index] & 0xFF)) continue;
-                    BlockType t = BlockType.fromId(BlockState.typeId(chunk.getState(lx, y, lz)));
+                    Block t = BlockRegistry.byId(BlockState.typeId(chunk.getState(lx, y, lz)));
                     int opacity = t.lightOpacity();
                     if (opacity >= MAX_LIGHT) continue;
                     int level = nLevel - 1 - opacity;
@@ -287,8 +288,8 @@ public final class LightEngine {
         c.bumpLightVersion();
     }
 
-    private static BlockType blockTypeAt(World world, int x, int y, int z) {
-        return BlockType.fromId(BlockState.typeId(world.getState(x, y, z)));
+    private static Block blockTypeAt(World world, int x, int y, int z) {
+        return BlockRegistry.byId(BlockState.typeId(world.getState(x, y, z)));
     }
 
     private void propagateBlockLight(World world, int sx, int sy, int sz) {
@@ -302,7 +303,7 @@ public final class LightEngine {
             for (int i = 0; i < 6; i++) {
                 int nx = p[0] + DX[i], ny = p[1] + DY[i], nz = p[2] + DZ[i];
                 if (ny < 0 || ny >= Chunk.HEIGHT) continue;
-                BlockType nt = blockTypeAt(world, nx, ny, nz);
+                Block nt = blockTypeAt(world, nx, ny, nz);
                 int opacity = nt != null ? nt.lightOpacity() : 0;
                 if (opacity >= MAX_LIGHT) continue;
                 int level = next - opacity;
@@ -315,7 +316,7 @@ public final class LightEngine {
     }
 
     public void onBlockChanged(World world, int x, int y, int z,
-                               BlockType oldType, BlockType newType) {
+                               Block oldType, Block newType) {
         if (y < 0 || y >= Chunk.HEIGHT) return;
         int oldEmission = oldType != null ? oldType.lightEmission() : 0;
         int newEmission = newType != null ? newType.lightEmission() : 0;
@@ -342,7 +343,7 @@ public final class LightEngine {
                 if (nl == 0) continue;
                 if (nl < e[3]) {
                     setBlockLightAt(world, nx, ny, nz, 0);
-                    BlockType nt = blockTypeAt(world, nx, ny, nz);
+                    Block nt = blockTypeAt(world, nx, ny, nz);
                     if (nt != null && nt.lightEmission() > 0) {
                         reprop.add(new int[]{nx, ny, nz});
                     } else {
@@ -362,7 +363,7 @@ public final class LightEngine {
         }
         for (int[] p : reprop) {
             int lvl = blockLightAt(world, p[0], p[1], p[2]);
-            BlockType t = blockTypeAt(world, p[0], p[1], p[2]);
+            Block t = blockTypeAt(world, p[0], p[1], p[2]);
             if (t != null) lvl = Math.max(lvl, t.lightEmission());
             if (lvl > 0) {
                 if (blockLightAt(world, p[0], p[1], p[2]) < lvl) {

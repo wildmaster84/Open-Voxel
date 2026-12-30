@@ -4,7 +4,7 @@ import net.openvoxel.engine.entity.FallingBlockEntity;
 import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.rendering.WorldQuads;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import org.joml.Matrix4f;
 import org.joml.Vector3d;
 
@@ -14,6 +14,7 @@ import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.light.LightEngine;
 import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.world.World;
+import net.openvoxel.engine.world.block.Block;
 
 public final class FallingBlocks {
     private final Map<Integer, Tracked> entities = new ConcurrentHashMap<>();
@@ -89,7 +90,7 @@ public final class FallingBlocks {
     }
 
     private void drawCube(long state, float x, float y, float z, float brightness) {
-        BlockType type = BlockType.fromId(BlockState.typeId(state));
+        Block type = BlockRegistry.byId(BlockState.typeId(state));
         Texture tex = type.getTextureForFace(0, state);
         if (tex == null) return;
 

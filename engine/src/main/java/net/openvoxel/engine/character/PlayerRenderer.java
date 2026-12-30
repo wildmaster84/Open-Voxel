@@ -7,6 +7,7 @@ import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.FloatBuffer;
+import net.openvoxel.engine.world.block.Block;
 
 public final class PlayerRenderer {
     private net.openvoxel.engine.gfx.GfxMesh mesh;

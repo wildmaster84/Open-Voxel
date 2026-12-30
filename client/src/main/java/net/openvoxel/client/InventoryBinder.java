@@ -14,6 +14,7 @@ import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
+import net.openvoxel.engine.world.block.Block;
 
 public final class InventoryBinder {
     public static int wireSlot(String slotId, int openWindowId, int containerSize) {
@@ -270,7 +271,7 @@ public final class InventoryBinder {
             lore = hovered.getStack().lore();
             rawId = hovered.getStack().material().itemName();
         } else if (hovered.getItem() != null) { // legacy block-item path
-            String raw = hovered.getItem().name().toLowerCase();
+            String raw = hovered.getItem().getName().toLowerCase();
             StringBuilder sb = new StringBuilder(raw.length());
             for (String word : raw.split("_")) {
                 if (word.isEmpty()) continue;

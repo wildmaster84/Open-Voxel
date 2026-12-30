@@ -1,22 +1,17 @@
 package net.openvoxel.engine.world;
 
-import net.openvoxel.engine.world.block.BlockPlacement;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockTick;
+import net.openvoxel.engine.world.block.BlockRegistry;
+import net.openvoxel.engine.world.block.blocks.FireBlock;
 
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import net.openvoxel.engine.world.block.Block;
 
-public class FireSimulator {
+public class FireSimulator implements BlockTick.Host {
     private static final int MAX_PER_TICK = 256;
     private static final int BUCKETS = 256;
-    private static final int SPREAD_DELAY_TICKS = 20;
-    private static final int MIN_BURN_TICKS = 10;
-    private static final int MAX_BURN_TICKS = 30;
-    private static final int[][] HORIZONTAL = {{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
-    private static final int[][] NEIGHBOURS = {
-            {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}
-    };
 
     public interface BlockChangeListener {
         void onBlockChanged(int x, int y, int z);
@@ -30,11 +25,8 @@ public class FireSimulator {
     private final BlockChangeListener listener;
     private volatile ChangeApprover approver = (x, y, z, o, n) -> true;
     private final Map<Cell, Integer> index = new java.util.concurrent.ConcurrentHashMap<>();
-    private final Map<Cell, Burn> burns = new java.util.concurrent.ConcurrentHashMap<>();
-    private final BlockPlacement.BlockEditSink sink = new BlockPlacement.BlockEditSink() {
-        @Override public long getStateAt(int x, int y, int z) { return world.getState(x, y, z); }
-        @Override public void setBlock(int x, int y, int z, long state) { setState(x, y, z, state); }
-    };
+    /** Per-cell burn state, handed to FireBlock through the tick. */
+    private final Map<Cell, Object> data = new java.util.concurrent.ConcurrentHashMap<>();
 
     @SuppressWarnings("unchecked")
     private final java.util.ArrayDeque<Cell>[] ring =
@@ -55,9 +47,10 @@ public class FireSimulator {
 
     public void schedule(int x, int y, int z) {
         if (y < 0 || y >= Chunk.HEIGHT) return;
-        long state = world.getState(x, y, z);
-        if (BlockType.fromId(BlockState.typeId(state)) != BlockType.FIRE) return;
-        int due = tickCount + SPREAD_DELAY_TICKS;
+        Block t = BlockRegistry.byId(BlockState.typeId(world.getState(x, y, z)));
+        int delay = t.tickDelay();
+        if (delay <= 0) return;
+        int due = tickCount + delay;
         Cell cell = new Cell(x, y, z);
         if (index.putIfAbsent(cell, due) != null) return;
         java.util.ArrayDeque<Cell> bucket = ring[due & (BUCKETS - 1)];
@@ -99,97 +92,28 @@ public class FireSimulator {
     private void process(int x, int y, int z) {
         Cell cell = new Cell(x, y, z);
         long state = world.getState(x, y, z);
-        if (BlockType.fromId(BlockState.typeId(state)) != BlockType.FIRE) {
-            burns.remove(cell);
+        Block type = BlockRegistry.byId(BlockState.typeId(state));
+        if (type != BlockRegistry.FIRE) {
+            data.remove(cell);
             return;
         }
-        Burn burn = burns.get(cell);
+        Object burn = data.get(cell);
         if (burn == null) {
-            burn = new Burn(ThreadLocalRandom.current()
-                    .nextInt(MIN_BURN_TICKS, MAX_BURN_TICKS + 1), true);
-            burns.put(cell, burn);
+            burn = new FireBlock.Burn(ThreadLocalRandom.current()
+                    .nextInt(FireBlock.MIN_BURN_TICKS, FireBlock.MAX_BURN_TICKS + 1), true);
+            data.put(cell, burn);
         }
-
-        if (touchesLiquid(x, y, z) || !hasSupport(x, y, z) || --burn.life <= 0) {
-            extinguish(x, y, z);
-            return;
+        type.onScheduledTick(new BlockTick(this, x, y, z, state, burn));
+        if (BlockRegistry.byId(BlockState.typeId(world.getState(x, y, z))) != BlockRegistry.FIRE) {
+            data.remove(cell);
         }
-        if (burn.spreads) trySpread(x, y, z);
-        schedule(x, y, z);
     }
 
-    private void trySpread(int x, int y, int z) {
-        ThreadLocalRandom rnd = ThreadLocalRandom.current();
-        int count = 0;
-        for (int[] d : NEIGHBOURS) if (isBurnableAt(x + d[0], y + d[1], z + d[2])) count++;
-        if (count > 0 && rnd.nextInt(3) != 0) {
-            int pick = rnd.nextInt(count);
-            for (int[] d : NEIGHBOURS) {
-                int nx = x + d[0], ny = y + d[1], nz = z + d[2];
-                if (!isBurnableAt(nx, ny, nz)) continue;
-                if (pick-- > 0) continue;
-                BlockType nt = BlockType.fromId(BlockState.typeId(world.getState(nx, ny, nz)));
-                if (setState(nx, ny, nz, BlockState.make(BlockType.FIRE.getId()))) {
-                    burns.put(new Cell(nx, ny, nz), new Burn(
-                            rnd.nextInt(MIN_BURN_TICKS, MAX_BURN_TICKS + 1), nt.spreadsFire()));
-                    schedule(nx, ny, nz);
-                }
-                break;
-            }
-            return;
-        }
-        int[] d = NEIGHBOURS[rnd.nextInt(NEIGHBOURS.length)];
-        int nx = x + d[0], ny = y + d[1], nz = z + d[2];
-        if (ny < 0 || ny >= Chunk.HEIGHT) return;
-        if (BlockType.fromId(BlockState.typeId(world.getState(nx, ny, nz))) != BlockType.AIR) return;
-        if (!hasBurnableNeighbour(nx, ny, nz)) return;
-        if (!BlockType.FIRE.canPlaceAt(sink, nx, ny, nz)) return;
-        if (setState(nx, ny, nz, BlockState.make(BlockType.FIRE.getId()))) schedule(nx, ny, nz);
-    }
+    // ---- BlockTick.Host ----
 
-    private void extinguish(int x, int y, int z) {
-        setState(x, y, z, BlockState.make(BlockType.AIR.getId()));
-        burns.remove(new Cell(x, y, z));
-        scheduleAround(x, y, z);
-    }
+    @Override public long stateAt(int x, int y, int z) { return world.getState(x, y, z); }
 
-    private boolean hasSupport(int x, int y, int z) {
-        if (isSolid(x, y - 1, z)) return true;
-        if (isSolid(x, y + 1, z)) return true;
-        for (int[] d : HORIZONTAL) if (isSolid(x + d[0], y, z + d[2])) return true;
-        return false;
-    }
-
-    private boolean touchesLiquid(int x, int y, int z) {
-        for (int[] d : NEIGHBOURS) {
-            int ny = y + d[1];
-            if (ny < 0 || ny >= Chunk.HEIGHT) continue;
-            if (BlockType.fromId(BlockState.typeId(
-                    world.getState(x + d[0], ny, z + d[2]))).isLiquid()) return true;
-        }
-        return false;
-    }
-
-    private boolean hasBurnableNeighbour(int x, int y, int z) {
-        for (int[] d : NEIGHBOURS) {
-            int ny = y + d[1];
-            if (ny < 0 || ny >= Chunk.HEIGHT) continue;
-            if (BlockType.fromId(BlockState.typeId(
-                    world.getState(x + d[0], ny, z + d[2]))).isBurnable()) return true;
-        }
-        return false;
-    }
-
-    private boolean isBurnableAt(int x, int y, int z) {
-        if (y < 0 || y >= Chunk.HEIGHT) return false;
-        return BlockType.fromId(BlockState.typeId(world.getState(x, y, z))).isBurnable();
-    }
-
-    private boolean isSolid(int x, int y, int z) {
-        return BlockType.fromId(BlockState.typeId(world.getState(x, y, z))).isSolid();
-    }
-
-    private boolean setState(int x, int y, int z, long state) {
+    @Override public boolean setState(int x, int y, int z, long state) {
         if (y < 0 || y >= Chunk.HEIGHT) return false;
         long old = world.getState(x, y, z);
         if (old == state) return false;
@@ -199,10 +123,10 @@ public class FireSimulator {
         return true;
     }
 
-    private static final class Burn {
-        int life;
-        final boolean spreads;
-        Burn(int life, boolean spreads) { this.life = life; this.spreads = spreads; }
+    @Override public void setData(int x, int y, int z, Object d) {
+        Cell cell = new Cell(x, y, z);
+        if (d == null) data.remove(cell);
+        else data.put(cell, d);
     }
 
     private static final class Cell {

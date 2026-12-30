@@ -3,9 +3,10 @@ package net.openvoxel.engine.particles;
 import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 
 import java.util.Random;
+import net.openvoxel.engine.world.block.Block;
 
 public final class BlockAmbience {
     private static final Random rand = new Random();
@@ -49,7 +50,7 @@ public final class BlockAmbience {
         int cx = (int) Math.floor(cam.getPosition().x);
         int cy = (int) Math.floor(cam.getPosition().y);
         int cz = (int) Math.floor(cam.getPosition().z);
-        int fireId = BlockType.FIRE.getId();
+        int fireId = BlockRegistry.FIRE.getId();
         for (int y = cy - DOWN; y <= cy + UP; y++) {
             for (int z = cz - RADIUS; z <= cz + RADIUS; z++) {
                 for (int x = cx - RADIUS; x <= cx + RADIUS; x++) {

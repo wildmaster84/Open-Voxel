@@ -19,6 +19,7 @@ import net.openvoxel.engine.light.LightEngine;
 import net.openvoxel.engine.net.Protocol;
 import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.world.World;
+import net.openvoxel.engine.world.block.Block;
 
 public final class RemotePlayers {
     private static final Matrix4f HELD_MAT = new Matrix4f();

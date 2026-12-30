@@ -6,11 +6,12 @@ import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.BlockIconRenderer;
 import net.openvoxel.engine.ui.GLUIRenderer;
 import net.openvoxel.engine.ui.Theme;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
+import net.openvoxel.engine.world.block.Block;
 
 /**
  * Inventory slot: dark well, border, isometric block icon, stack count in
@@ -29,7 +30,7 @@ public class ItemSlot extends Widget {
     private static final float[] HOVER_BG = {
             FILLED_BG[0] + 0.06f, FILLED_BG[1] + 0.06f, FILLED_BG[2] + 0.06f, 1f};
 
-    private BlockType item;
+    private Block item;
     private int count;
     /** The real contents when driven by the item system; takes precedence
      *  over the legacy item/count pair when set. */
@@ -86,7 +87,7 @@ public class ItemSlot extends Widget {
 
     /** Sets the slot contents (legacy block-item path); count <= 1 hides
      *  the count label. Clears any bound stack. */
-    public ItemSlot item(BlockType type, int count) {
+    public ItemSlot item(Block type, int count) {
         this.item = type;
         this.count = Math.max(0, count);
         this.stack = null;
@@ -100,7 +101,7 @@ public class ItemSlot extends Widget {
         return this;
     }
 
-    public BlockType getItem() { return item; }
+    public Block getItem() { return item; }
     public int getCount() { return count; }
     public ItemStack getStack() { return stack; }
 

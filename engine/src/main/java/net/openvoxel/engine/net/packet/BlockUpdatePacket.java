@@ -3,6 +3,7 @@ package net.openvoxel.engine.net.packet;
 import java.io.IOException;
 
 import net.openvoxel.engine.net.Protocol;
+import net.openvoxel.engine.world.block.Block;
 
 /** S to C: authoritative block state at a world position. */
 public final class BlockUpdatePacket extends Packet {

@@ -2,7 +2,7 @@ package net.openvoxel.engine.world;
 
 import net.openvoxel.engine.util.Json;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import java.util.List;
 import java.util.Map;
 
@@ -66,7 +66,7 @@ public final class StructureDefinition {
         List<Object> g = Json.arr(wg.get("ground"));
         if (g != null) {
             for (Object o : g) {
-                BlockType t = byName(String.valueOf(o));
+                net.openvoxel.engine.world.block.Block t = byName(String.valueOf(o));
                 if (t == null) throw new IllegalArgumentException(fileName + ": unknown ground block '" + o + "'");
                 ground.add(t.getId());
             }
@@ -156,7 +156,7 @@ public final class StructureDefinition {
     }
 
     private static long buildState(String fileName, String blockName, Map<String, Object> props) {
-        BlockType type = byName(blockName);
+        net.openvoxel.engine.world.block.Block type = byName(blockName);
         if (type == null)
             throw new IllegalArgumentException(fileName + ": unknown block '" + blockName + "'");
         long s = BlockState.make(type.getId());
@@ -224,9 +224,9 @@ public final class StructureDefinition {
         }
     }
 
-    private static BlockType byName(String name) {
-        for (BlockType t : BlockType.values())
-            if (t.name().equalsIgnoreCase(name)) return t;
+    private static net.openvoxel.engine.world.block.Block byName(String name) {
+        for (net.openvoxel.engine.world.block.Block t : BlockRegistry.all())
+            if (t.getName().equalsIgnoreCase(name)) return t;
         return null;
     }
 

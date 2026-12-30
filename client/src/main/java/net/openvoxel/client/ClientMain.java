@@ -8,7 +8,7 @@ import net.openvoxel.engine.item.Material;
 import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.UIManager;
 import net.openvoxel.engine.world.AbstractBlock;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.client.net.AppearanceLoader;
 import net.openvoxel.client.net.ClientInventory;
 import net.openvoxel.engine.net.Protocol;
@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
 import org.joml.Vector3d;
 import net.openvoxel.engine.entity.Entity;
 import net.openvoxel.engine.entity.PlayerEntity;
+import net.openvoxel.engine.world.block.Block;
 
 public class ClientMain {
     private static SessionInfo session;
@@ -244,7 +245,7 @@ public class ClientMain {
                             && stack.material().block() != null) {
                         engine.getCamera().setBlockInHand(new AbstractBlock(stack.material().block()));
                     } else {
-                        engine.getCamera().setBlockInHand(new AbstractBlock(BlockType.AIR));
+                        engine.getCamera().setBlockInHand(new AbstractBlock(BlockRegistry.AIR));
                     }
                 };
                 engine.setPickBlockHook(type -> {

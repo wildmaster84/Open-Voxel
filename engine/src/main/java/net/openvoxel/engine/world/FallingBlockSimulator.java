@@ -1,12 +1,14 @@
 package net.openvoxel.engine.world;
 
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
+import net.openvoxel.engine.world.block.blocks.FallingBlock;
 
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import net.openvoxel.engine.world.block.Block;
 
 public class FallingBlockSimulator {
 	private static final int MAX_PER_TICK = 512;
@@ -53,8 +55,9 @@ public class FallingBlockSimulator {
     public void schedule(int x, int y, int z) {
         if (y < 1 || y >= Chunk.HEIGHT) return;
         long state = world.getState(x, y, z);
-        if (!BlockType.fromId(BlockState.typeId(state)).isFallingBlock()) return;
-        pending.putIfAbsent(new Cell(x, y, z), tickCount + 1);
+        int delay = BlockRegistry.byId(BlockState.typeId(state)).tickDelay();
+        if (delay <= 0) return;
+        pending.putIfAbsent(new Cell(x, y, z), tickCount + delay);
     }
 
     public void scheduleAround(int x, int y, int z) {
@@ -85,17 +88,11 @@ public class FallingBlockSimulator {
 
     private void process(int x, int y, int z) {
         long state = world.getState(x, y, z);
-        BlockType self = BlockType.fromId(BlockState.typeId(state));
+        Block self = BlockRegistry.byId(BlockState.typeId(state));
         if (!self.isFallingBlock()) return;
         if (y < 1) return;
 
-        int landY = y;
-        for (int dy = y - 1; dy >= 0; dy--) {
-            long belowState = world.getState(x, dy, z);
-            BlockType below = BlockType.fromId(BlockState.typeId(belowState));
-            if (below.isSolid()) break;
-            landY = dy;
-        }
+        int landY = ((FallingBlock) self).landingY(world, x, y, z);
         if (landY == y) return;
 
         pendingFalls.add(new PendingFall(x, y, z, landY, state));

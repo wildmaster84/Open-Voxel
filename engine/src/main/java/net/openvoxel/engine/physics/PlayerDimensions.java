@@ -1,5 +1,7 @@
 package net.openvoxel.engine.physics;
 
+import net.openvoxel.engine.world.block.Block;
+
 public final class PlayerDimensions {
     private PlayerDimensions() {}
 

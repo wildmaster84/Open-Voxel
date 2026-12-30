@@ -3,6 +3,7 @@ package net.openvoxel.engine.net.packet;
 import java.io.IOException;
 
 import net.openvoxel.engine.net.Protocol;
+import net.openvoxel.engine.world.block.Block;
 
 // C to S: open the container block at this world position.
 public final class OpenContainerPacket extends Packet {

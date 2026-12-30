@@ -7,7 +7,7 @@ import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.rendering.WorldQuads;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.world.block.model.BlockModel;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -20,6 +20,7 @@ import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.light.LightEngine;
 import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.world.World;
+import net.openvoxel.engine.world.block.Block;
 
 public final class ItemDrops {
     private final Map<Integer, Tracked> drops = new ConcurrentHashMap<>();
@@ -105,9 +106,9 @@ public final class ItemDrops {
 
     static void drawStack(ItemStack stack, float cubeHalf, float quadHalf, float brightness,
                           Matrix4f m) {
-        BlockType block = stack.material().block();
+        Block block = stack.material().block();
         if (block != null) {
-            BlockModel model = block.getModel(0L);
+            BlockModel model = block.model(0L);
             if (model != null) drawModel(model, cubeHalf, brightness, m);
             else drawMiniCube(block, cubeHalf, brightness, m);
         } else {
@@ -141,7 +142,7 @@ public final class ItemDrops {
         }
     }
 
-    static void drawMiniCube(BlockType type, float half, float brightness, Matrix4f m) {
+    static void drawMiniCube(Block type, float half, float brightness, Matrix4f m) {
         float h = half;
         face(type, 0, brightness, 1.0f, m, // Top (+Y)
                 -h,  h, -h,   h,  h, -h,   h,  h,  h,  -h,  h,  h);
@@ -157,7 +158,7 @@ public final class ItemDrops {
                  h, -h,  h,   h,  h,  h,   h,  h, -h,   h, -h, -h);
     }
 
-    private static void face(BlockType type, int faceIdx, float brightness, float shade, Matrix4f m,
+    private static void face(Block type, int faceIdx, float brightness, float shade, Matrix4f m,
                              float x1, float y1, float z1,
                              float x2, float y2, float z2,
                              float x3, float y3, float z3,

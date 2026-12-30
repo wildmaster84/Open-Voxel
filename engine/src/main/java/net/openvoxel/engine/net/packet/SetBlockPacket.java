@@ -3,6 +3,7 @@ package net.openvoxel.engine.net.packet;
 import java.io.IOException;
 
 import net.openvoxel.engine.net.Protocol;
+import net.openvoxel.engine.world.block.Block;
 
 /** C to S: request a block change at a world position. */
 public final class SetBlockPacket extends Packet {

@@ -10,8 +10,9 @@ import net.openvoxel.engine.world.AbstractBlock;
 import net.openvoxel.engine.world.AbstractBlock.Facing;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.Chunk;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.world.block.BlockState;
+import net.openvoxel.engine.world.block.Block;
 
 public class Camera {
     private final Vector3d position;
@@ -29,7 +30,7 @@ public class Camera {
     private World world;
     private InputHandler input;
 
-    private AbstractBlock block = new AbstractBlock(BlockType.AIR);
+    private AbstractBlock block = new AbstractBlock(BlockRegistry.AIR);
 
     public Camera(int width, int height, int levelY, int renderDistance, World world) {
         this.world = world;
@@ -128,7 +129,7 @@ public class Camera {
 
     /** Middle-click pick: returns the block type the player picked (with
      *  pickResult applied), or null when nothing valid is under the crosshair. */
-    public net.openvoxel.engine.world.block.BlockType pickBlock() {
+    public net.openvoxel.engine.world.block.Block pickBlock() {
         Hit h = input.pickBlockFromCamera();
         if (h == null) return null;
 
@@ -143,9 +144,9 @@ public class Camera {
         final int lz = Math.floorMod(h.z, Chunk.SIZE);
         
         AbstractBlock picked = c.getBlock(lx, h.y, lz);
-        if (picked == null || picked.getType() == null) return null;
-        net.openvoxel.engine.world.block.BlockType type = picked.getType();
-        net.openvoxel.engine.world.block.BlockType result =
+        if (picked == null || picked.getBlock() == null) return null;
+        net.openvoxel.engine.world.block.Block type = picked.getBlock();
+        net.openvoxel.engine.world.block.Block result =
                 type.pickResult() != type ? type.pickResult() : type;
         // The hand visual is NOT set here: the server owns the hand, and the
         // inventory sync that answers the pick drives setBlockInHand.

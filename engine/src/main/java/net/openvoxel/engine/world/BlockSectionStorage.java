@@ -3,7 +3,8 @@ package net.openvoxel.engine.world;
 import java.util.*;
 
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
+import net.openvoxel.engine.world.block.Block;
 
 final class BlockSectionStorage {
     static final int SX = 16, SY = 16, SZ = 16, COUNT = SX * SY * SZ;
@@ -68,7 +69,7 @@ final class BlockSectionStorage {
         View v = view;
         if (v.direct) return true;
         for (int i = 0; i < v.inverse.length; i++) {
-            if (BlockType.fromId(BlockState.typeId(v.inverse[i])).lightEmission() > 0)
+            if (BlockRegistry.byId(BlockState.typeId(v.inverse[i])).lightEmission() > 0)
                 return true;
         }
         return false;

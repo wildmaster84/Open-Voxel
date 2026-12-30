@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import net.openvoxel.engine.world.block.Block;
 
 public final class SoundDefinition {
     public String id;

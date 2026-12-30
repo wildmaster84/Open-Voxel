@@ -9,7 +9,7 @@ import net.openvoxel.engine.rendering.ShaderSources;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.AbstractBlock;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import org.joml.Matrix4f;
 import org.lwjgl.system.MemoryUtil;
 
@@ -17,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.util.Random;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import net.openvoxel.engine.world.block.Block;
 
 public final class ParticleEngine {
     private static final int MAX = 4096;
@@ -146,8 +147,8 @@ public final class ParticleEngine {
             if (world != null && vy[i] < 0 && (bounce[i] > 0 || dieG[i])) {
                 AbstractBlock ab = world.getBlock(
                         (int) Math.floor(nx), (int) Math.floor(ny), (int) Math.floor(nz));
-                BlockType t = ab == null ? null
-                        : BlockType.fromId(BlockState.typeId(ab.getState()));
+                Block t = ab == null ? null
+                        : BlockRegistry.byId(BlockState.typeId(ab.getState()));
                 if (t != null && t.isSolid()) {
                     if (dieG[i]) {
                         age[i] = 0;

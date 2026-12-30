@@ -1,8 +1,5 @@
 package net.openvoxel.engine.world.block;
 
-import java.util.HashMap;
-import java.util.Map;
-
 public final class LiquidProperties {
 
     public final float tintR, tintG, tintB;
@@ -35,41 +32,13 @@ public final class LiquidProperties {
 
     public static final LiquidProperties DEFAULT = builder().build();
 
-    private static final Map<Integer, LiquidProperties> BY_ID = new HashMap<>();
-
-    public static void register(int blockId, LiquidProperties props) {
-        BY_ID.put(blockId, props);
-    }
-
+    /** The liquid properties of that block type, or {@link #DEFAULT} if it is not a liquid. */
     public static LiquidProperties of(int blockId) {
-        LiquidProperties p = BY_ID.get(blockId);
+        LiquidProperties p = BlockRegistry.byId(blockId).liquidProperties();
         return p != null ? p : DEFAULT;
     }
 
     public boolean doesDamage() { return damagePerTick > 0f; }
-
-    static {
-        register(BlockType.WATER.getId(), builder()
-            .tint(0.12f, 0.38f, 0.65f).tintStrength(0.45f)
-            .moveFactor(0.5f)
-            .damagePerTick(0f)
-            .gravity(-2.0f).swimUpAccel(6.0f)
-            .vyClamps(3.0f, -1.3f)
-            .flowDelayTicks(4).spreadRange(7)
-            .flowSpeed(2.0f)
-            .formsSources(true)
-            .build());
-        register(BlockType.LAVA.getId(), builder()
-            .tint(0.75f, 0.25f, 0.05f).tintStrength(0.7f)
-            .moveFactor(0.3f)
-            .damagePerTick(1.0f)
-            .gravity(-1.0f).swimUpAccel(2.5f)
-            .vyClamps(1.5f, -0.8f)
-            .flowDelayTicks(30).spreadRange(3)
-            .flowSpeed(0.6f)
-            .formsSources(false)
-            .build());
-    }
 
     public static final class Builder {
         private float tintR = 0.2f, tintG = 0.3f, tintB = 0.5f;

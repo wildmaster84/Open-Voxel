@@ -1,8 +1,9 @@
 package net.openvoxel.engine.world;
 
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 
 import java.util.List;
+import net.openvoxel.engine.world.block.Block;
 
 public final class BiomeRegistry {
 
@@ -21,30 +22,30 @@ public final class BiomeRegistry {
     public static final int BEACH_TOP = SEA + 3;
 
     public static final Biome DEEP_OCEAN = new Biome("deep_ocean", -2, 2, -2, 2,
-            1, SEA - 20, BlockType.GRAVEL, BlockType.GRAVEL, false);
+            1, SEA - 20, BlockRegistry.GRAVEL, BlockRegistry.GRAVEL, false);
     public static final Biome OCEAN = new Biome("ocean", -2, 2, -2, 2,
-            SEA - 19, SEA - 1, BlockType.SAND, BlockType.SAND, false);
+            SEA - 19, SEA - 1, BlockRegistry.SAND, BlockRegistry.SAND, false);
     public static final Biome BEACH = new Biome("beach", -2, 2, -2, 2,
-            SEA, BEACH_TOP, BlockType.SAND, BlockType.SAND, false);
+            SEA, BEACH_TOP, BlockRegistry.SAND, BlockRegistry.SAND, false);
     public static final Biome SNOWY_BEACH = new Biome("snowy_beach", -2, 2, -2, 2,
-            SEA, BEACH_TOP, BlockType.SNOW, BlockType.SAND, false);
+            SEA, BEACH_TOP, BlockRegistry.SNOW, BlockRegistry.SAND, false);
     public static final Biome SNOWY_PEAKS = new Biome("snowy_peaks", -2, 2, -2, 2,
-            PEAK_Y, Chunk.HEIGHT - 1, BlockType.SNOW, BlockType.DIRT, false);
+            PEAK_Y, Chunk.HEIGHT - 1, BlockRegistry.SNOW, BlockRegistry.DIRT, false);
 
     public static final Biome SNOWY = new Biome("snowy", -2, SNOW_TEMP, -2, 2,
-            1, Chunk.HEIGHT - 1, BlockType.SNOWY_GRASS, BlockType.DIRT, false);
+            1, Chunk.HEIGHT - 1, BlockRegistry.SNOWY_GRASS, BlockRegistry.DIRT, false);
     public static final Biome SNOWY_HILLS = new Biome("snowy_hills", -2, SNOW_TEMP, -2, 2,
-            1, Chunk.HEIGHT - 1, BlockType.SNOWY_GRASS, BlockType.DIRT, false, true);
+            1, Chunk.HEIGHT - 1, BlockRegistry.SNOWY_GRASS, BlockRegistry.DIRT, false, true);
 
     public static final Biome DESERT = new Biome("desert", DESERT_TEMP, 2, -2, DESERT_HUMIDITY,
-            1, Chunk.HEIGHT - 1, BlockType.SAND, BlockType.SAND, false);
+            1, Chunk.HEIGHT - 1, BlockRegistry.SAND, BlockRegistry.SAND, false);
     public static final Biome DESERT_HILLS = new Biome("desert_hills", DESERT_TEMP, 2, -2, DESERT_HUMIDITY,
-            1, Chunk.HEIGHT - 1, BlockType.SAND, BlockType.SAND, false, true);
+            1, Chunk.HEIGHT - 1, BlockRegistry.SAND, BlockRegistry.SAND, false, true);
 
     public static final Biome PLAINS = new Biome("plains", -2, 2, -2, 2,
-            1, Chunk.HEIGHT - 1, BlockType.GRASS, BlockType.DIRT, true);
+            1, Chunk.HEIGHT - 1, BlockRegistry.GRASS, BlockRegistry.DIRT, true);
     public static final Biome PLAINS_HILLS = new Biome("plains_hills", -2, 2, -2, 2,
-            1, Chunk.HEIGHT - 1, BlockType.GRASS, BlockType.DIRT, false, true);
+            1, Chunk.HEIGHT - 1, BlockRegistry.GRASS, BlockRegistry.DIRT, false, true);
 
     private static final List<Biome> BIOMES = List.of(
             DEEP_OCEAN, OCEAN, BEACH, SNOWY_BEACH, SNOWY_PEAKS,

@@ -116,11 +116,11 @@ public final class BlockState {
     public static long migrateV1(int old) {
         final int type = old & (int) TYPE_MASK;
         if (type == 0) return 0L;
-        final BlockType t = BlockType.fromId(type);
-        if (t == BlockType.SLAB) {
+        final Block t = BlockRegistry.byId(type);
+        if (t == BlockRegistry.SLAB) {
             return asSlab(type, (old >> 12) & 0b111);
         }
-        if (t == BlockType.DOOR) {
+        if (t == BlockRegistry.DOOR) {
             return asDoor(type,
                     (old >> 12) & 0b11,
                     ((old >> 14) & 1) != 0,

@@ -2,8 +2,9 @@ package net.openvoxel.engine.ui;
 
 import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.world.block.model.BlockModel;
+import net.openvoxel.engine.world.block.Block;
 
 public final class BlockIconRenderer {
     private static final float COS30 = 0.8660254f;
@@ -13,17 +14,12 @@ public final class BlockIconRenderer {
 
     private BlockIconRenderer() {}
 
-    public static boolean drawBlockIcon(BlockType type, float cx, float cy, float size) {
+    public static boolean drawBlockIcon(Block type, float cx, float cy, float size) {
         long state = BlockState.make(type.getId());
-        BlockModel model = type.getModel(state);
-        float[][] quads;
-        Texture[] quadTextures = null;
-        if (model != null) {
-            quads = model.quads;
-            quadTextures = model.textures;
-        } else {
-            quads = type.getShape().quads(state);
-        }
+        BlockModel model = type.model(state);
+        if (model == null) return false;
+        float[][] quads = model.quads;
+        Texture[] quadTextures = model.textures;
         if (quads.length == 0) return false;
 
         Integer[] order = new Integer[quads.length];
@@ -31,7 +27,7 @@ public final class BlockIconRenderer {
         java.util.Arrays.sort(order, (a, b2) -> Float.compare(nearness(quads[a]), nearness(quads[b2])));
 
         float s = size / 2f;
-        float yMax = (model != null) ? (float) model.bounds.maxY : 1f;
+        float yMax = (float) model.bounds.maxY;
         float fit = yMax > 1f ? 1f / yMax : 1f;
         float shift = (yMax - 1f) * fit * 0.5f;
         int[] cornerIdx = {0, 1, 2, 5};
@@ -43,7 +39,9 @@ public final class BlockIconRenderer {
                         : type.getTextureForFace(qi < 6 ? qi : 2);
             if (tex == null) tex = type.getTextureForFace(0);
             if (tex == null) continue;
-            float shade = qi < FACE_SHADE.length ? FACE_SHADE[qi] : INTERIOR_SHADE;
+            int face = model.quadFaces.length > qi ? model.quadFaces[qi] : -1;
+            float shade = (face >= 0 && face < FACE_SHADE.length)
+                    ? FACE_SHADE[face] : INTERIOR_SHADE;
             for (int c = 0; c < 4; c++) {
                 int src = cornerIdx[c] * 5;
                 float x = q[src], y = q[src + 1], z = q[src + 2];

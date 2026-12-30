@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import net.openvoxel.engine.world.block.Block;
 
 final class VulkanShaders {
     private VulkanShaders() {}

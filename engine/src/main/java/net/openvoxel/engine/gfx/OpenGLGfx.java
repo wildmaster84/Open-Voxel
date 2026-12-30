@@ -17,6 +17,7 @@ import org.lwjgl.opengl.GL44;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryUtil;
+import net.openvoxel.engine.world.block.Block;
 
 public final class OpenGLGfx implements Gfx {
 

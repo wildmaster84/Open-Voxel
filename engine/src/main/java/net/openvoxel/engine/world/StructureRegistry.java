@@ -1,6 +1,6 @@
 package net.openvoxel.engine.world;
 
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import net.openvoxel.engine.world.block.Block;
 
 public final class StructureRegistry {
 
@@ -31,7 +32,7 @@ public final class StructureRegistry {
         }
 
         public void paste(Chunk chunk, int ax, int az) {
-            final long air = BlockType.AIR.getId();
+            final long air = BlockRegistry.AIR.getId();
             for (StructureDefinition.Block b : def.blocks) {
                 int[] r = StructureDefinition.rotOffset(b.dx, b.dz, rotation);
                 int lx = ax + r[0], lz = az + r[1];

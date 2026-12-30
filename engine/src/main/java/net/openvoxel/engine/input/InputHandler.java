@@ -7,7 +7,7 @@ import net.openvoxel.engine.world.AbstractBlock;
 import net.openvoxel.engine.world.Chunk;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.events.player.ClickEvent;
 import net.openvoxel.engine.events.player.ClickEvent.ClickType;
@@ -18,6 +18,7 @@ import net.openvoxel.engine.entity.Entity;
 
 import org.lwjgl.glfw.GLFW;
 import org.joml.Vector3f;
+import net.openvoxel.engine.world.block.Block;
 
 public class InputHandler {
     private long window;
@@ -165,7 +166,7 @@ public class InputHandler {
     }
 
     public boolean intersectsPlayer(int bx, int by, int bz, long state) {
-        BlockType type = BlockType.fromId(BlockState.typeId(state));
+        Block type = BlockRegistry.byId(BlockState.typeId(state));
         org.joml.Vector3d p = camera.getPosition();
         net.openvoxel.engine.entity.PlayerEntity lp =
                 voxelEngine != null ? voxelEngine.getLocalPlayer() : null;
@@ -178,10 +179,7 @@ public class InputHandler {
         double offsetY = lp != null ? lp.hitboxOffsetY : 0.0;
         double pMinY = p.y + offsetY, pMaxY = pMinY + height;
         java.util.List<AABB> boxes =
-                (type.getShape() == net.openvoxel.engine.world.block.BlockShape.STAIRS)
-                        ? net.openvoxel.engine.world.block.StairCorners.collisionBoxes(
-                                camera.getWorld(), bx, by, bz, state)
-                        : type.getShape().collisionBoxes(state);
+                type.collisionBoxes(Block.around(camera.getWorld(), bx, by, bz), state);
         for (AABB box : boxes) {
             if (aabbIntersects(pMinX, pMinY, pMinZ, pMaxX, pMaxY, pMaxZ,
                     bx + box.minX, by + box.minY, bz + box.minZ,
@@ -191,7 +189,7 @@ public class InputHandler {
     }
 
     private static long getStateAt(World world, int x, int y, int z) {
-        if (y < 0 || y >= Chunk.HEIGHT) return BlockState.make(BlockType.AIR.getId());
+        if (y < 0 || y >= Chunk.HEIGHT) return BlockRegistry.AIR_STATE;
         return world.getState(x, y, z);
     }
 
@@ -316,12 +314,10 @@ public class InputHandler {
                     for (int dz = -1; dz <= 1; dz++) {
                         int bx = vx + dx, by = vy + dy, bz = vz + dz;
                         long bs = getStateAt(w, bx, by, bz);
-                        BlockType bt = BlockType.fromId(BlockState.typeId(bs));
-                        if (bt == BlockType.AIR || bt.isLiquid()) continue;
+                        Block bt = BlockRegistry.byId(BlockState.typeId(bs));
+                        if (bt == BlockRegistry.AIR || bt.isLiquid()) continue;
                         java.util.List<AABB> boxes =
-                            (bt.getShape() == net.openvoxel.engine.world.block.BlockShape.STAIRS)
-                                ? net.openvoxel.engine.world.block.StairCorners.collisionBoxes(w, bx, by, bz, bs)
-                                : bt.getShape().collisionBoxes(bs);
+                                bt.collisionBoxes(Block.around(w, bx, by, bz), bs);
                         for (AABB localBox : boxes) {
                             double minX = bx + localBox.minX;
                             double minY = by + localBox.minY;
@@ -479,7 +475,7 @@ public class InputHandler {
         float moveSpeed = 5.0f;
         if (sprintPressed) moveSpeed = 7.0f;
         if (crouchPressed) moveSpeed = 1.4f;
-        net.openvoxel.engine.world.block.BlockType liquid = physics.getSubmergedLiquid();
+        net.openvoxel.engine.world.block.Block liquid = physics.getSubmergedLiquid();
         if (liquid != null) {
             moveSpeed *= net.openvoxel.engine.world.block.LiquidProperties.of(liquid.getId()).moveFactor;
         }

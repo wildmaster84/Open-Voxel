@@ -100,6 +100,7 @@ import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.EXTDebugUtils.*;
 import org.lwjgl.vulkan.VkDebugUtilsMessengerCreateInfoEXT;
 import org.lwjgl.vulkan.VkDebugUtilsMessengerCallbackDataEXT;
+import net.openvoxel.engine.world.block.Block;
 
 /**
  * Vulkan implementation of {@link Gfx}. Honors the createProgram contract:

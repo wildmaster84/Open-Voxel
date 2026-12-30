@@ -1,21 +1,21 @@
 package net.openvoxel.engine.world;
 
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
-import net.openvoxel.engine.world.block.LiquidProperties;
+import net.openvoxel.engine.world.block.BlockTick;
+import net.openvoxel.engine.world.block.BlockRegistry;
 
 import java.util.Map;
+import net.openvoxel.engine.world.block.Block;
 
-public class LiquidSimulator {
+public class LiquidSimulator implements BlockTick.Host {
     private static final int MAX_PER_TICK = 512; // work bound per world tick
     private static final int BUCKETS = 256;
-    private static final int[][] HORIZONTAL = {{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
     private final World world;
     private final BlockChangeListener listener;
     private volatile ChangeApprover approver = (x, y, z, o, n) -> true;
     private final Map<Cell, Integer> index = new java.util.concurrent.ConcurrentHashMap<>();
-	
-	public interface BlockChangeListener {
+
+    public interface BlockChangeListener {
         void onBlockChanged(int x, int y, int z);
     }
 
@@ -43,9 +43,10 @@ public class LiquidSimulator {
     public void schedule(int x, int y, int z) {
         if (y < 1 || y >= Chunk.HEIGHT) return;
 
-        BlockType t = BlockType.fromId(BlockState.typeId(world.getState(x, y, z)));
-        if (!t.isLiquid()) return;
-        int due = tickCount + LiquidProperties.of(t.getId()).flowDelayTicks;
+        Block t = BlockRegistry.byId(BlockState.typeId(world.getState(x, y, z)));
+        int delay = t.tickDelay();
+        if (delay <= 0) return;
+        int due = tickCount + delay;
         Cell cell = new Cell(x, y, z);
         if (index.putIfAbsent(cell, due) != null) return;
         java.util.ArrayDeque<Cell> bucket = ring[due & (BUCKETS - 1)];
@@ -86,111 +87,26 @@ public class LiquidSimulator {
 
     private void process(int x, int y, int z) {
         long state = world.getState(x, y, z);
-        BlockType self = BlockType.fromId(BlockState.typeId(state));
-		
+        Block self = BlockRegistry.byId(BlockState.typeId(state));
         if (!self.isLiquid()) return;
-		
-        LiquidProperties props = LiquidProperties.of(self.getId());
-        int maxLevel = props.spreadRange;
-        if (maxLevel < 1) maxLevel = 1;
-		
-        long liquidBase = BlockState.make(self.getId());
-        int level = BlockState.waterLevel(state);
-        boolean falling = BlockState.waterFalling(state);
-
-        if (!falling && level > 0 && props.formsSources && canFormSource(x, y, z, self)) {
-            setState(x, y, z, liquidBase);
-            level = 0;
-            scheduleAround(x, y, z);
-        }
-
-        if (level > 0 || falling) {
-            int support = supportLevel(x, y, z, self, maxLevel);
-            if (support < 0) {
-                setState(x, y, z, BlockState.make(BlockType.AIR.getId()));
-                scheduleAround(x, y, z);
-                return;
-            }
-            int nL = support & 0xFF;
-            boolean nF = (support & 0x100) != 0;
-            if (nL != level || nF != falling) {
-                setState(x, y, z, BlockState.asWater(state, nL, nF));
-                level = nL;
-                falling = nF;
-                scheduleAround(x, y, z);
-            }
-        }
-
-        if (y > 1) {
-            long below = world.getState(x, y - 1, z);
-            if (canFlowInto(below, level, self)) {
-                setState(x, y - 1, z, BlockState.asWater(liquidBase, level, true));
-                schedule(x, y - 1, z);
-            }
-        }
-        if (level < maxLevel) {
-            for (int[] d : HORIZONTAL) {
-                int nx = x + d[0], nz = z + d[2];
-                long ns = world.getState(nx, y, nz);
-                if (canFlowInto(ns, level + 1, self)) {
-                    setState(nx, y, nz, BlockState.asWater(liquidBase, level + 1, false));
-                    schedule(nx, y, nz);
-                }
-            }
-        }
+        self.onScheduledTick(new BlockTick(this, x, y, z, state, null));
     }
 
-    private int supportLevel(int x, int y, int z, BlockType self, int maxLevel) {
-        int best = Integer.MAX_VALUE;
-        boolean bestFalling = false;
+    // ---- BlockTick.Host ----
 
-        long above = world.getState(x, y + 1, z);
-        if (isLiquid(above, self)) {
-            best = BlockState.waterLevel(above);
-            bestFalling = true;
-        }
-        for (int[] d : HORIZONTAL) {
-            long ns = world.getState(x + d[0], y, z + d[2]);
-            if (!isLiquid(ns, self) || BlockState.waterFalling(ns)) continue;
-            int offer = BlockState.waterLevel(ns) + 1;
-            if (offer < best) { best = offer; bestFalling = false; }
-        }
-        if (best > maxLevel) return -1;
-        return best | (bestFalling ? 0x100 : 0);
-    }
+    @Override public long stateAt(int x, int y, int z) { return world.getState(x, y, z); }
 
-    private boolean canFormSource(int x, int y, int z, BlockType self) {
-        long below = world.getState(x, y - 1, z);
-        BlockType bt = BlockType.fromId(BlockState.typeId(below));
-        if (!bt.isSolid() || bt.isLiquid()) return false;
-        int sources = 0;
-        for (int[] d : HORIZONTAL) {
-            long ns = world.getState(x + d[0], y, z + d[2]);
-            if (isLiquid(ns, self) && !BlockState.waterFalling(ns) && BlockState.waterLevel(ns) == 0) {
-                if (++sources >= 2) return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean canFlowInto(long state, int newLevel, BlockType self) {
-        BlockType t = BlockType.fromId(BlockState.typeId(state));
-        if (t == self) return BlockState.waterLevel(state) > newLevel;
-        return !t.isSolid() && !t.isLiquid();
-    }
-
-    private static boolean isLiquid(long state, BlockType self) {
-        return BlockType.fromId(BlockState.typeId(state)) == self;
-    }
-
-    private void setState(int x, int y, int z, long state) {
-        if (y < 0 || y >= Chunk.HEIGHT) return;
+    @Override public boolean setState(int x, int y, int z, long state) {
+        if (y < 0 || y >= Chunk.HEIGHT) return false;
         long old = world.getState(x, y, z);
-        if (old == state) return;
-        if (!approver.allow(x, y, z, old, state)) return;
+        if (old == state) return false;
+        if (!approver.allow(x, y, z, old, state)) return false;
         world.setBlock(x, y, z, new AbstractBlock(state));
         listener.onBlockChanged(x, y, z);
+        return true;
     }
+
+    @Override public void setData(int x, int y, int z, Object data) {}
 
     private static final class Cell {
         final int x, y, z;

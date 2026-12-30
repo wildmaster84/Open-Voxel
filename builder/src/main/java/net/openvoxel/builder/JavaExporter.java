@@ -3,6 +3,7 @@ package net.openvoxel.builder;
 import net.openvoxel.engine.ui.Theme;
 
 import java.util.Locale;
+import net.openvoxel.engine.world.block.Block;
 
 /**
  * Generates a compilable Screen subclass from a ScreenModel. Root widgets
@@ -281,7 +282,7 @@ public final class JavaExporter {
                 if (!itemName.isEmpty()) {
                     int count = (int) WidgetFactory.parseFloat(m.prop("count"), 0f);
                     if (count <= 0) count = 1;
-                    b.append(".item(net.openvoxel.engine.world.block.BlockType.")
+                    b.append(".item(net.openvoxel.engine.world.block.BlockRegistry.")
                      .append(itemName.toUpperCase(Locale.ROOT)).append(", ").append(count).append(")");
                 }
                 String slotId = m.prop("slotId").trim();

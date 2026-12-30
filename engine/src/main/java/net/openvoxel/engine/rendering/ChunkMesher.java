@@ -2,14 +2,12 @@ package net.openvoxel.engine.rendering;
 
 import net.openvoxel.engine.light.LightEngine;
 import net.openvoxel.engine.physics.AABB;
-import net.openvoxel.engine.world.block.BlockType.RenderLayer;
+import net.openvoxel.engine.world.block.RenderLayer;
 import net.openvoxel.engine.rendering.FaceRenderer.FaceDirection;
 import net.openvoxel.engine.world.Chunk;
 import net.openvoxel.engine.world.World;
-import net.openvoxel.engine.world.block.BlockShape;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
-import net.openvoxel.engine.world.block.StairCorners;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.world.block.model.BlockModel;
 
 import java.util.Arrays;
@@ -17,6 +15,7 @@ import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import net.openvoxel.engine.world.block.Block;
 
 public final class ChunkMesher {
     static final int BYTES_PER_VERTEX = 20;
@@ -177,11 +176,12 @@ public final class ChunkMesher {
     private final World world;
     private final LightEngine lightEngine;
 
-    private static final long AIR_STATE = BlockState.make(BlockType.AIR.getId());
+    private static final long AIR_STATE = BlockRegistry.AIR_STATE;
 
-    private final class Ctx implements FaceRenderer.StateProbe {
+    private final class Ctx implements FaceRenderer.StateProbe, Block.Neighbors {
         final int cx, cz, baseX, baseZ;
         final Chunk[] n9 = new Chunk[9];
+        int qx, qy, qz;
         Ctx(int cx, int cz, Chunk self) {
             this.cx = cx; this.cz = cz;
             this.baseX = cx * Chunk.SIZE; this.baseZ = cz * Chunk.SIZE;
@@ -209,7 +209,11 @@ public final class ChunkMesher {
             return at(baseX + x + dir[0], ny, baseZ + z + dir[2]);
         }
         boolean isLiquidAt(int wx, int wy, int wz) {
-            return BlockType.fromId(BlockState.typeId(at(wx, wy, wz))).isLiquid();
+            return BlockRegistry.byId(BlockState.typeId(at(wx, wy, wz))).isLiquid();
+        }
+
+        @Override public long state(int face) {
+            return neighbor(qx, qy, qz, face);
         }
 
         float sky01(int wx, int wy, int wz) {
@@ -226,36 +230,10 @@ public final class ChunkMesher {
             int level = c.getBlockLight(wx & 15, wy, wz & 15) & 0xFF;
             return level <= 0 ? 0f : level / 15f;
         }
-        float[][] cornerStairQuads(int x, int y, int z, long state) {
-            return ChunkMesher.cornerStairQuads(face -> neighbor(x, y, z, (int) face), state);
-        }
-    }
-
-    static float[][] cornerStairQuads(java.util.function.LongUnaryOperator nbr, long state) {
-        int[] ks = StairCorners.resolve(nbr, state);
-        List<float[]> quads = FaceRenderer.stairQuadsState(
-                BlockState.stairsFacing(state), BlockState.stairsUpside(state), ks[0], ks[1]);
-        float[][] out = new float[quads.size()][];
-        for (int i = 0; i < quads.size(); i++) out[i] = quads.get(i);
-        return out;
-    }
-
-    static float[][] cornerStairQuads(World world, int cx, int cz, Chunk chunk,
-                                      int x, int y, int z, long state) {
-        int baseX = cx * Chunk.SIZE, baseZ = cz * Chunk.SIZE;
-        return cornerStairQuads(face -> {
-            int[] dir = FaceDirection.get((int) face);
-            int ny = y + dir[1];
-            if (ny < 0 || ny >= Chunk.HEIGHT) return AIR_STATE;
-            int nx = x + dir[0], nz = z + dir[2];
-            if (nx >= 0 && nx < Chunk.SIZE && nz >= 0 && nz < Chunk.SIZE)
-                return chunk.getState(nx, ny, nz);
-            return world.getState(baseX + nx, ny, baseZ + nz);
-        }, state);
     }
 
     private static boolean isSolidState(long state) {
-        return BlockType.fromId(BlockState.typeId(state)).isSolid();
+        return BlockRegistry.byId(BlockState.typeId(state)).isSolid();
     }
 
     static int flatQuadFace(float[] q) {
@@ -343,11 +321,11 @@ public final class ChunkMesher {
                 for (int x = 0; x < Chunk.SIZE; x++) {
                     long state = chunk.getState(x, y, z);
                     int tid = BlockState.typeId(state);
-                    if (tid == BlockType.AIR.getId()) continue;
+                    if (tid == BlockRegistry.AIR.getId()) continue;
             solidCount++;
 
-                    BlockType type = BlockType.fromId(tid);
-                    if (type == BlockType.AIR) continue;
+                    Block type = BlockRegistry.byId(tid);
+                    if (type == BlockRegistry.AIR) continue;
 
                     final int wx = baseX + x, wy = y, wz = baseZ + z;
 
@@ -360,9 +338,10 @@ public final class ChunkMesher {
             // The draw pass comes from the TEXTURE's alpha, not the block type:
             // semi-transparent pixels need blending, holes (alpha 0) need alpha
             // testing, fully opaque needs neither. Nothing is opted in by hand.
-            BlockModel model = type.getModel(state);
+            ctx.qx = x; ctx.qy = y; ctx.qz = z;
+            BlockModel model = type.model(ctx, state);
                     if (model != null) {
-                        boolean fireWallOnly = type == BlockType.FIRE
+                        boolean fireWallOnly = type == BlockRegistry.FIRE
                                 && !isSolidState(ctx.neighbor(x, y, z, 1));
                         for (int q = 0; q < model.quads.length; q++) {
                             Texture tex = model.textures.length > q ? model.textures[q] : null;
@@ -383,38 +362,8 @@ public final class ChunkMesher {
                                     : (pass == 1 ? cutoutOverflow : opaqueOverflow);
                             Batch b = roomFor(batchMap, overflowList,
                                     tex, batchMap.get(tex.batchKey()));
-                            emitModelQuad(ctx, b, model.quads[q], x, y, z, wx, wy, wz, cullFace, topOffset, type, tex);
-                        }
-                    } else {
-
-                        BlockShape shape = type.getShape();
-                        float[][] quads;
-                        int[] quadFaces;
-                        if (shape == BlockShape.STAIRS) {
-                            quads = ctx.cornerStairQuads(x, y, z, state);
-                            quadFaces = null;
-                        } else {
-                            quads = shape.quads(state);
-                            quadFaces = shape.faceIndices(state);
-                        }
-                        for (int q = 0; q < quads.length; q++) {
-                            int face = (quadFaces != null) ? quadFaces[q] : faceForQuad(quads[q]);
-                            if (face >= 0) {
-                                long nState = ctx.neighbor(x, y, z, face);
-                                if (!shouldDrawFace(type, state, face, nState, missingMask)) continue;
-                            }
-                            Texture tex = type.getTextureForFace(face >= 0 ? face : 0, state);
-                            if (tex == null) continue;
-                            int pass = passOf(tex);
-                            if (pass == 2) anyTranslucent = true;
-                            else if (pass == 1) anyCutout = true;
-                            Map<Texture, Batch> batchMap = pass == 2 ? trans
-                                    : (pass == 1 ? cutout : opaque);
-                            List<Batch> overflowList = pass == 2 ? transOverflow
-                                    : (pass == 1 ? cutoutOverflow : opaqueOverflow);
-                            Batch b = roomFor(batchMap, overflowList,
-                                    tex, batchMap.get(tex.batchKey()));
-                            emitQuad(ctx, b, type, state, quads[q], face, x, y, z, wx, wy, wz, topOffset, tex);
+                            emitModelQuad(ctx, b, model.quads[q], x, y, z, wx, wy, wz,
+                                    cullFace, topOffset, type, state, tex);
                         }
                     }
                 }
@@ -478,16 +427,12 @@ public final class ChunkMesher {
         return 0;
     }
 
-    private static int faceForQuad(float[] v) {
-        return FaceRenderer.faceOfQuad(v);
-    }
-
-    private static boolean shouldDrawFace(BlockType type, long state, int face, long nState, int missingMask) {
+    private static boolean shouldDrawFace(Block type, long state, int face, long nState, int missingMask) {
         if (type.isLiquid() && face >= 2
                 && (missingMask & (1 << ((face >= 4) ? face - 4 : face))) != 0) {
             return false;
         }
-        BlockType nT = BlockType.fromId(BlockState.typeId(nState));
+        Block nT = BlockRegistry.byId(BlockState.typeId(nState));
         if (type.isLiquid() && face > 1 && nT == type) {
             float nh = BlockState.liquidSurfaceHeight(nState);
             if (nh >= BlockState.LIQUID_SOURCE_SURFACE) return false;
@@ -496,11 +441,11 @@ public final class ChunkMesher {
         return shouldDrawFace(type, state, face, nState);
     }
 
-    private static boolean shouldDrawFace(BlockType type, long state, int face, long nState) {
+    private static boolean shouldDrawFace(Block type, long state, int face, long nState) {
         int nTid = BlockState.typeId(nState);
-        if (nTid == BlockType.AIR.getId()) return true;
+        if (nTid == BlockRegistry.AIR.getId()) return true;
 
-        BlockType nType = BlockType.fromId(nTid);
+        Block nType = BlockRegistry.byId(nTid);
 
         if (type.isFoliage()) {
             if (nType.isFoliage()) return face == 0 || face == 3 || face == 5;
@@ -525,31 +470,22 @@ public final class ChunkMesher {
         return !nType.occludes(nState);
     }
 
-    private void emitQuad(Ctx ctx, Batch b, BlockType type, long state, float[] verts, int face,
-                          float lx0, float ly0, float lz0, int wx, int wy, int wz, float topOffset,
-                          Texture tex) {
-        int lightFace = face >= 0 ? face : interiorFace(verts, type, state);
-        if (lightFace < 0) lightFace = 0;
-
-        int[] nrm = FaceDirection.get(lightFace);
-        int gx = wx + nrm[0], gy = wy + nrm[1], gz = wz + nrm[2];
-
+    private void emitModelQuad(Ctx ctx, Batch b, float[] verts, float lx0, float ly0, float lz0,
+                               int wx, int wy, int wz,
+                               int cullFace, float topOffset, Block type, long state, Texture tex) {
+        int gx = wx, gy = wy, gz = wz;
+        if (cullFace >= 0) {
+            int[] nrm = FaceDirection.get(cullFace);
+            gx += nrm[0]; gy += nrm[1]; gz += nrm[2];
+        }
         float skylight = ctx.sky01(gx, gy, gz);
         float blockLight = ctx.block01(gx, gy, gz);
 
-        float shade = faceShade(lightFace);
-        boolean useAO = type.renderLayer() != RenderLayer.TRANSLUCENT && !type.isFoliage();
-        boolean swapUv = false;
-        if (type.hasAxis() && face >= 0) {
-            int axis = BlockState.logAxis(state);
-            if (axis == BlockState.AXIS_X && (face == 0 || face == 1 || face == 4 || face == 5)) {
-                swapUv = true;
-            } else if (axis == BlockState.AXIS_Z && (face == 0 || face == 1 || face == 2 || face == 3)) {
-                swapUv = true;
-            }
-        }
+        boolean useAO = cullFace >= 0 && type.renderLayer() != RenderLayer.TRANSLUCENT
+                && !type.isFoliage();
+        float shade = faceShade(cullFace);
         float layer = layerOf(tex);
-        float uvRot = (type.isLiquid() && face == 0)
+        float uvRot = (type.isLiquid() && cullFace == 0)
                 ? liquidFlowAngle(ctx, (int) lx0, (int) ly0, (int) lz0, state, type) : 0f;
         final float rotCos = (float) Math.cos(uvRot), rotSin = (float) Math.sin(uvRot);
 
@@ -564,114 +500,14 @@ public final class ChunkMesher {
         for (int i = 0; i < vCount; i++) {
             int v = dedupe ? DEDUP_VERTS[i] : i;
             int src = v * 5;
-            float lx = verts[src], lz = verts[src + 2];
-            float y = verts[src + 1];
-            float u = verts[src + 3];
-            float vv = verts[src + 4];
-            if (swapUv) { float tmp = u; u = vv; vv = tmp; }
+            float lx = verts[src], ly = verts[src + 1], lz = verts[src + 2];
+            float u = verts[src + 3], vv = verts[src + 4];
             if (uvRot != 0f) {
                 float du = u - 0.5f, dv = vv - 0.5f;
                 u = 0.5f + du * rotCos - dv * rotSin;
                 vv = 0.5f + du * rotSin + dv * rotCos;
             }
-            float ao = (useAO ? FaceRenderer.vertexAO(ctx, gx, gy, gz, lightFace, lx, y, lz) : 1f) * shade;
-            if (face > 1 && y > 0.99f && topOffset != 0f) vv += topOffset;
-            int p = b.size;
-            float py = y + ly0 + (y > 0.99f ? topOffset : 0f);
-            if (py < b.minY) b.minY = py;
-            if (py > b.maxY) b.maxY = py;
-            putU16(b.data, p,      quant16((verts[src] + lx0) * (1f / 16f)));
-            putU16(b.data, p + 2,  quant16(py * (1f / 512f)));
-            putU16(b.data, p + 4,  quant16((verts[src + 2] + lz0) * (1f / 16f)));
-            putU16(b.data, p + 6,  quant16(u));
-            putU16(b.data, p + 8,  quant16(vv));
-            putU16(b.data, p + 10, (int) layer);
-            b.data[p + 12] = (byte) quant8(ao);
-            b.data[p + 13] = (byte) quant8(skylight);
-            b.data[p + 14] = (byte) quant8(blockLight);
-            b.data[p + 15] = 0;
-        putU16(b.data, p + 16, ctx.cx + 32768);
-        putU16(b.data, p + 18, ctx.cz + 32768);
-            b.size += BYTES_PER_VERTEX;
-        }
-        if (dedupe) {
-            putU16(b.idx, b.idxSize,      base);
-            putU16(b.idx, b.idxSize + 2,  base + 1);
-            putU16(b.idx, b.idxSize + 4,  base + 2);
-            putU16(b.idx, b.idxSize + 6,  base);
-            putU16(b.idx, b.idxSize + 8,  base + 2);
-            putU16(b.idx, b.idxSize + 10, base + 3);
-        } else {
-            for (int i = 0; i < 6; i++) putU16(b.idx, b.idxSize + i * 2, base + i);
-        }
-        b.idxSize += 12;
-    }
-
-    private static int interiorFace(float[] verts, BlockType type, long state) {
-        float x0 = verts[0], y0 = verts[1], z0 = verts[2];
-        boolean constX = true, constY = true, constZ = true;
-        float cx = 0f, cy = 0f, cz = 0f;
-        for (int v = 0; v < 6; v++) {
-            int s = v * 5;
-            float x = verts[s], y = verts[s + 1], z = verts[s + 2];
-            if (x != x0) constX = false;
-            if (y != y0) constY = false;
-            if (z != z0) constZ = false;
-            cx += x; cy += y; cz += z;
-        }
-        cx /= 6f; cy /= 6f; cz /= 6f;
-        int axis = constX ? 0 : constY ? 1 : constZ ? 2 : -1;
-        if (axis < 0) return -1;
-
-        final float EPS = 0.02f;
-        float[] lo = { cx, cy, cz }, hi = { cx, cy, cz };
-        lo[axis] -= EPS;
-        hi[axis] += EPS;
-        boolean loSolid = false, hiSolid = false;
-        for (AABB box : type.getShape().collisionBoxes(state)) {
-            if (box.minX < lo[0] && lo[0] < box.maxX
-                    && box.minY < lo[1] && lo[1] < box.maxY
-                    && box.minZ < lo[2] && lo[2] < box.maxZ) loSolid = true;
-            if (box.minX < hi[0] && hi[0] < box.maxX
-                    && box.minY < hi[1] && hi[1] < box.maxY
-                    && box.minZ < hi[2] && hi[2] < box.maxZ) hiSolid = true;
-        }
-        boolean towardLo = (loSolid == hiSolid) || !loSolid;
-        switch (axis) {
-            case 0:  return towardLo ? 2 : 3; // LEFT  / RIGHT
-            case 1:  return towardLo ? 1 : 0; // BOTTOM / TOP
-            default: return towardLo ? 4 : 5; // FRONT / BACK
-        }
-    }
-
-    private void emitModelQuad(Ctx ctx, Batch b, float[] verts, float lx0, float ly0, float lz0,
-                               int wx, int wy, int wz,
-                               int cullFace, float topOffset, BlockType type, Texture tex) {
-        int gx = wx, gy = wy, gz = wz;
-        if (cullFace >= 0) {
-            int[] nrm = FaceDirection.get(cullFace);
-            gx += nrm[0]; gy += nrm[1]; gz += nrm[2];
-        }
-        float skylight = ctx.sky01(gx, gy, gz);
-        float blockLight = ctx.block01(gx, gy, gz);
-
-        boolean useAO = cullFace >= 0 && type.renderLayer() != RenderLayer.TRANSLUCENT
-                && !type.isFoliage();
-        float shade = faceShade(cullFace);
-        float layer = layerOf(tex);
-
-        boolean dedupe = verts[15] == verts[0] && verts[16] == verts[1] && verts[17] == verts[2]
-                && verts[18] == verts[3] && verts[19] == verts[4]
-                && verts[20] == verts[10] && verts[21] == verts[11] && verts[22] == verts[12]
-                && verts[23] == verts[13] && verts[24] == verts[14];
-        int vCount = dedupe ? 4 : 6;
-        b.ensure(vCount * BYTES_PER_VERTEX);
-        b.ensureIdx(12);
-        int base = b.size / BYTES_PER_VERTEX;
-        for (int i = 0; i < vCount; i++) {
-            int v = dedupe ? DEDUP_VERTS[i] : i;
-            int src = v * 5;
-            float lx = verts[src], ly = verts[src + 1], lz = verts[src + 2];
+            if (cullFace > 1 && ly > 0.99f && topOffset != 0f) vv += topOffset;
             float ao = (useAO ? FaceRenderer.vertexAO(ctx, gx, gy, gz, cullFace, lx, ly, lz) : 1f) * shade;
             int p = b.size;
             float py = ly + ly0 + (ly > 0.99f ? topOffset : 0f);
@@ -680,8 +516,8 @@ public final class ChunkMesher {
             putU16(b.data, p,      quant16((verts[src] + lx0) * (1f / 16f)));
             putU16(b.data, p + 2,  quant16(py * (1f / 512f)));
             putU16(b.data, p + 4,  quant16((verts[src + 2] + lz0) * (1f / 16f)));
-            putU16(b.data, p + 6,  quant16(verts[src + 3]));
-            putU16(b.data, p + 8,  quant16(verts[src + 4]));
+            putU16(b.data, p + 6,  quant16(u));
+            putU16(b.data, p + 8,  quant16(vv));
             putU16(b.data, p + 10, (int) layer); // raw array-layer index
             b.data[p + 12] = (byte) quant8(ao);
             b.data[p + 13] = (byte) quant8(skylight);
@@ -704,12 +540,12 @@ public final class ChunkMesher {
         b.idxSize += 12;
     }
 	
-    private static float liquidFlowAngle(Ctx ctx, int x, int y, int z, long state, BlockType type) {
+    private static float liquidFlowAngle(Ctx ctx, int x, int y, int z, long state, Block type) {
         int level = BlockState.waterLevel(state);
         int fx = 0, fz = 0, ox = 0, oz = 0, ux = 0, uz = 0;
         for (int face = 2; face <= 5; face++) {
             long ns = ctx.neighbor(x, y, z, face);
-            BlockType nt = BlockType.fromId(BlockState.typeId(ns));
+            Block nt = BlockRegistry.byId(BlockState.typeId(ns));
             int[] d = FaceDirection.get(face);
             if (nt == type) {
                 int nl = BlockState.waterLevel(ns);

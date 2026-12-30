@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.function.DoubleSupplier;
+import net.openvoxel.engine.world.block.Block;
 
 public final class SoundEngine {
     private static final int MAX_SOURCES = 32;

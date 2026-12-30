@@ -1,6 +1,7 @@
 package net.openvoxel.engine.gfx;
 
 import java.nio.ByteBuffer;
+import net.openvoxel.engine.world.block.Block;
 
 public interface Gfx {
 

@@ -7,7 +7,7 @@ import net.openvoxel.engine.world.Chunk;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.AbstractBlock;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 
 import org.joml.Matrix4f;
 import org.joml.FrustumIntersection;
@@ -17,6 +17,7 @@ import java.nio.FloatBuffer;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import net.openvoxel.engine.world.block.Block;
 
 public class Renderer {
     private final World world;
@@ -56,7 +57,7 @@ public class Renderer {
     private final FrustumIntersection tmpFrustum = new FrustumIntersection();
     private static final int[][] NB = {{0,-1},{0,1},{-1,0},{1,0}};
     private static final int[] OPP = {1, 0, 3, 2};
-    private static final BlockType[] VALUES = BlockType.values();
+    private static final Block[] VALUES = BlockRegistry.all().toArray(new Block[0]);
     private final java.util.Set<Texture> seenAnimatedTextures =
             java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
@@ -213,7 +214,7 @@ public class Renderer {
         this.world = world;
         this.camera = camera;
         this.mesher = new ChunkMesher(world, VoxelEngine.getLightEngine());
-        net.openvoxel.engine.world.block.BlockType.reloadTextures();
+        net.openvoxel.engine.world.block.BlockRegistry.reloadTextures();
 
         setupGL();
         setupShaders();
@@ -301,10 +302,10 @@ public class Renderer {
                         world.getBlock((int) Math.floor(pos.x),
                                 (int) Math.floor(pos.y - Camera.EYE_OFFSET - 0.01),
                                 (int) Math.floor(pos.z));
-                if (under != null && under.getType() != null
-                        && under.getType() != BlockType.AIR) {
+                if (under != null && under.getBlock() != null
+                        && under.getBlock() != BlockRegistry.AIR) {
                     net.openvoxel.engine.audio.SoundEngine.play(
-                            "block." + under.getType().soundGroup() + ".step",
+                            "block." + under.getBlock().soundGroup() + ".step",
                             pos.x, pos.y, pos.z);
                 }
             }
@@ -324,7 +325,7 @@ public class Renderer {
 
         java.util.Set<Texture> seen = seenAnimatedTextures;
         seen.clear();
-        for (BlockType type : VALUES) {
+        for (Block type : VALUES) {
             type.forEachTexture(tex -> {
                 if (tex instanceof AnimatedTexture && seen.add(tex)) {
                     ((AnimatedTexture) tex).update(dt);
@@ -745,7 +746,7 @@ public class Renderer {
             removeMesh(cameraChunkX, cameraChunkZ, renderRadius + 2);
         }
         if (isCameraInLiquid()) {
-            net.openvoxel.engine.world.block.BlockType liquid = cameraLiquid();
+            net.openvoxel.engine.world.block.Block liquid = cameraLiquid();
             net.openvoxel.engine.world.block.LiquidProperties props =
                 net.openvoxel.engine.world.block.LiquidProperties.of(liquid.getId());
             float strength = props.tintStrength * underwaterDepthFactor();
@@ -1018,7 +1019,7 @@ private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgr
         shader.delete();
         if (cutoutShader != null) cutoutShader.delete();
 
-        for (BlockType block : BlockType.values()) {
+        for (Block block : BlockRegistry.all()) {
             block.forEachTexture(Texture::cleanup);
         }
 
@@ -1144,14 +1145,10 @@ private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgr
 
     private void drawHoverOutline(InputHandler.Hit h) {
         long state = world.getState(h.x, h.y, h.z);
-        BlockType type = BlockType.fromId(BlockState.typeId(state));
-        if (type == BlockType.AIR) return;
-        if (type.getShape() == net.openvoxel.engine.world.block.BlockShape.STAIRS) {
-            drawStairOutline(h, state);
-            return;
-        }
+        Block type = BlockRegistry.byId(BlockState.typeId(state));
+        if (type == BlockRegistry.AIR) return;
         java.util.List<net.openvoxel.engine.physics.AABB> boxes =
-            type.getShape().collisionBoxes(state);
+            type.collisionBoxes(Block.around(world, h.x, h.y, h.z), state);
         if (boxes.isEmpty()) return;
 
         final float EPS = 0.002f;
@@ -1174,131 +1171,6 @@ private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgr
             i = edge(verts, i, x1,y0,z1, x1,y1,z1); i = edge(verts, i, x0,y0,z1, x0,y1,z1);
         }
         outline.draw(verts, i / 3, camera.getProjectionMatrix(), camera.getViewMatrix());
-    }
-
-    private void drawStairOutline(InputHandler.Hit h, long state) {
-        int[] ks = net.openvoxel.engine.world.block.StairCorners.resolve(world, h.x, h.y, h.z, state);
-        java.util.List<float[]> quads = FaceRenderer.stairQuadsState(
-            BlockState.stairsFacing(state), BlockState.stairsUpside(state), ks[0], ks[1]);
-        java.util.List<net.openvoxel.engine.physics.AABB> boxes =
-            net.openvoxel.engine.world.block.StairCorners.collisionBoxes(world, h.x, h.y, h.z, state);
-
-        final float EPS = 0.002f;
-        final int[] cornerIdx = {0, 1, 2, 5};
-
-        java.util.HashMap<Integer, java.util.ArrayList<int[]>> groups = new java.util.HashMap<>();
-        java.util.HashMap<Integer, Integer> groupDir = new java.util.HashMap<>();
-
-        for (float[] q : quads) {
-            float[][] p = new float[4][3];
-            for (int c = 0; c < 4; c++) {
-                int s = cornerIdx[c] * 5;
-                p[c][0] = q[s]; p[c][1] = q[s + 1]; p[c][2] = q[s + 2];
-            }
-            int planeAxis = 0;
-            for (int a = 0; a < 3; a++) {
-                boolean same = true;
-                for (int c = 1; c < 4; c++) if (Math.abs(p[c][a] - p[0][a]) > 1e-4f) { same = false; break; }
-                if (same) { planeAxis = a; break; }
-            }
-            float planeC = p[0][planeAxis];
-
-            float dir;
-            if (planeC < 0.5f - 1e-4f) dir = -1f;
-            else if (planeC > 0.5f + 1e-4f) dir = 1f;
-            else {
-                float cx = (p[0][0] + p[1][0] + p[2][0] + p[3][0]) / 4f;
-                float cy = (p[0][1] + p[1][1] + p[2][1] + p[3][1]) / 4f;
-                float cz = (p[0][2] + p[1][2] + p[2][2] + p[3][2]) / 4f;
-                float d = 4 * EPS;
-                if (planeAxis == 0) cx += d; else if (planeAxis == 1) cy += d; else cz += d;
-                dir = insideAny(boxes, cx, cy, cz) ? -1f : 1f;
-            }
-
-            int planeKey = planeAxis * 1024 + Math.round(planeC * 256f);
-            for (int c = 0; c < 4; c++) {
-                float[] a = p[c], b = p[(c + 1) & 3];
-                int varAxis = -1;
-                for (int ax = 0; ax < 3; ax++) {
-                    if (ax != planeAxis && Math.abs(a[ax] - b[ax]) > 1e-4f) { varAxis = ax; break; }
-                }
-                if (varAxis < 0) continue;
-                int fixedAxis = 3 - planeAxis - varAxis;
-                int qa = Math.round(Math.min(a[varAxis], b[varAxis]) * 256f);
-                int qb = Math.round(Math.max(a[varAxis], b[varAxis]) * 256f);
-                int qf = Math.round(a[fixedAxis] * 256f);
-                int lineKey = planeKey | (varAxis << 16) | (qf << 20);
-                groups.computeIfAbsent(lineKey, k2 -> new java.util.ArrayList<>()).add(new int[]{qa, qb});
-                groupDir.putIfAbsent(lineKey, dir > 0 ? 1 : -1);
-            }
-        }
-
-        java.util.ArrayList<float[]> lines = new java.util.ArrayList<>(32);
-        java.util.HashSet<Long> emitted = new java.util.HashSet<>();
-        for (java.util.Map.Entry<Integer, java.util.ArrayList<int[]>> e : groups.entrySet()) {
-            int key = e.getKey();
-            int planeAxis = (key & 0xFFFF) / 1024;
-            float planeC = ((key & 0xFFFF) % 1024) / 256f;
-            int varAxis = (key >> 16) & 0xF;
-            int fixedAxis = 3 - planeAxis - varAxis;
-            float fixedC = ((key >> 20) & 0x1FF) / 256f;
-            float dir = groupDir.get(key) * EPS;
-
-            java.util.TreeMap<Integer, Integer> delta = new java.util.TreeMap<>();
-            for (int[] iv : e.getValue()) {
-                delta.merge(iv[0], 1, Integer::sum);
-                delta.merge(iv[1], -1, Integer::sum);
-            }
-            int active = 0, open = -1;
-            for (java.util.Map.Entry<Integer, Integer> ev : delta.entrySet()) {
-                int coord = ev.getKey();
-                active += ev.getValue();
-                if ((active & 1) == 1 && open < 0) open = coord;
-                else if ((active & 1) == 0 && open >= 0) {
-                    float[] va = new float[3], vb = new float[3];
-                    va[planeAxis] = planeC; vb[planeAxis] = planeC;
-                    va[fixedAxis] = fixedC; vb[fixedAxis] = fixedC;
-                    va[varAxis] = open / 256f; vb[varAxis] = coord / 256f;
-                    long ka = packLocal(va), kb = packLocal(vb);
-                    long canon = ka < kb ? (ka << 27) | kb : (kb << 27) | ka;
-                    if (emitted.add(canon)) {
-                        va[planeAxis] += dir; vb[planeAxis] += dir;
-                        lines.add(new float[]{h.x + va[0], h.y + va[1], h.z + va[2],
-                                              h.x + vb[0], h.y + vb[1], h.z + vb[2]});
-                    }
-                    open = -1;
-                }
-            }
-        }
-
-        int need = lines.size() * 6;
-        if (hoverVerts == null || hoverVerts.length < need) {
-            hoverVerts = new float[Math.max(need, 512)];
-        }
-        org.joml.Vector3d cam = camera.getPosition();
-        float crx = (float) cam.x, cry = (float) (cam.y + Camera.EYE_OFFSET), crz = (float) cam.z;
-        int i = 0;
-        for (float[] l : lines) {
-            hoverVerts[i++] = l[0] - crx; hoverVerts[i++] = l[1] - cry; hoverVerts[i++] = l[2] - crz;
-            hoverVerts[i++] = l[3] - crx; hoverVerts[i++] = l[4] - cry; hoverVerts[i++] = l[5] - crz;
-        }
-        outline.draw(hoverVerts, i / 3, camera.getProjectionMatrix(), camera.getViewMatrix());
-    }
-
-    private static long packLocal(float[] v) {
-        return ((long) Math.round(v[0] * 256f) << 18)
-             | ((long) Math.round(v[1] * 256f) << 9)
-             | Math.round(v[2] * 256f);
-    }
-
-    private static boolean insideAny(java.util.List<net.openvoxel.engine.physics.AABB> boxes,
-                                     float x, float y, float z) {
-        for (net.openvoxel.engine.physics.AABB b : boxes) {
-            if (x >= b.minX - 1e-4f && x <= b.maxX + 1e-4f
-                && y >= b.minY - 1e-4f && y <= b.maxY + 1e-4f
-                && z >= b.minZ - 1e-4f && z <= b.maxZ + 1e-4f) return true;
-        }
-        return false;
     }
 
     private static int edge(float[] v, int i, float ax, float ay, float az, float bx, float by, float bz) {
@@ -1472,12 +1344,12 @@ private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgr
         return cameraLiquid() != null;
     }
 
-    private net.openvoxel.engine.world.block.BlockType cameraLiquid() {
+    private net.openvoxel.engine.world.block.Block cameraLiquid() {
         int gx = (int)Math.floor(camera.getPosition().x);
         int gy = (int)Math.floor(camera.getPosition().y + 1);
         int gz = (int)Math.floor(camera.getPosition().z);
         AbstractBlock b = world.getBlock(gx, gy, gz);
-        return (b != null && b.getType().isLiquid()) ? b.getType() : null;
+        return (b != null && b.getBlock().isLiquid()) ? b.getBlock() : null;
     }
 
     private float underwaterDepthFactor() {
@@ -1489,7 +1361,7 @@ private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgr
         int y = gy;
         while (y < gy + search) {
             AbstractBlock b = world.getBlock(gx, y, gz);
-            if (b == null || !b.getType().isLiquid()) break;
+            if (b == null || !b.getBlock().isLiquid()) break;
             y++;
         }
         int topNonWaterY = y;

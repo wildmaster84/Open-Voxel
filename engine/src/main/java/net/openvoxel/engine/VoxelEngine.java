@@ -13,8 +13,7 @@ import net.openvoxel.engine.world.AbstractBlock;
 import net.openvoxel.engine.world.Chunk;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockShape;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.world.block.LiquidProperties;
 import net.openvoxel.engine.world.block.BlockPlacement;
 import net.openvoxel.engine.world.block.BlockPlacement.PlacementContext;
@@ -38,6 +37,7 @@ import java.nio.IntBuffer;
 import net.openvoxel.engine.entity.Entity;
 import net.openvoxel.engine.entity.PlayerEntity;
 import net.openvoxel.engine.item.Material;
+import net.openvoxel.engine.world.block.Block;
 
 public class VoxelEngine {
 	private static VoxelEngine engine;
@@ -58,12 +58,12 @@ public class VoxelEngine {
 	}
 	private BlockEditSink blockEditSink;
 	private Runnable worldTickHook;
-	private java.util.function.Consumer<BlockType> pickBlockHook;
+	private java.util.function.Consumer<Block> pickBlockHook;
     private Runnable exitToMenuHandler;
 	private Runnable frameHook;
 
 	public void setBlockEditSink(BlockEditSink sink) { this.blockEditSink = sink; }
-	public void setPickBlockHook(java.util.function.Consumer<BlockType> hook) { this.pickBlockHook = hook; }
+	public void setPickBlockHook(java.util.function.Consumer<Block> hook) { this.pickBlockHook = hook; }
     public void setWorldTickHook(Runnable hook) { this.worldTickHook = hook; }
 
     private Runnable interactHook;
@@ -542,29 +542,29 @@ private static final int MIN_BREAKABLE_Y = 1;
 				case LEFT: {
 					if (y >= MIN_BREAKABLE_Y) {
 						final long broken = getStateAt(x, y, z);
-						applyEdit(x, y, z, new AbstractBlock(BlockType.AIR));
-						final BlockType bt = BlockType.fromId(BlockState.typeId(broken));
+						applyEdit(x, y, z, new AbstractBlock(BlockRegistry.AIR));
+						final Block bt = BlockRegistry.byId(BlockState.typeId(broken));
 						bt.onBroken(editSink(), x, y, z, broken);
 					}
 					return;
 				}
 				case MIDDLE: {
-					BlockType picked = camera.pickBlock();
+					Block picked = camera.pickBlock();
 					if (picked != null && pickBlockHook != null) pickBlockHook.accept(picked);
 					return;
 				}
 				case RIGHT: {
 				final Hit h = camera.getInputHandler().pickBlockFromCamera();
 				final long clickedState = h != null ? getStateAt(h.x, h.y, h.z)
-						: BlockState.make(BlockType.AIR.getId());
+						: BlockRegistry.AIR_STATE;
 				if (h != null) {
-					final BlockType clickedType = BlockType.fromId(BlockState.typeId(clickedState));
+					final Block clickedType = BlockRegistry.byId(BlockState.typeId(clickedState));
 					if (clickedType.onUse(editSink(), h.x, h.y, h.z, clickedState)) return;
 				}
 
 					final AbstractBlock inHand = camera.getBlockInHand();
-				final BlockType t = inHand.getType();
-				if (t == null || t == BlockType.AIR) return;
+				final Block t = inHand.getBlock();
+				if (t == null || t == BlockRegistry.AIR) return;
 				if (h == null) return;
 
 				final PlacementContext ctx = new PlacementContext(
@@ -579,8 +579,8 @@ private static final int MIN_BREAKABLE_Y = 1;
 					final int px = h.x + h.nx, py = h.y + h.ny, pz = h.z + h.nz;
 					if (py < 0 || py >= Chunk.HEIGHT) return;
 					final long target = getStateAt(px, py, pz);
-					final BlockType tt = BlockType.fromId(BlockState.typeId(target));
-					if (tt != BlockType.AIR) {
+					final Block tt = BlockRegistry.byId(BlockState.typeId(target));
+					if (tt != BlockRegistry.AIR) {
 						final long merged = t.placeIntoExisting(editSink(), px, py, pz, target, ctx);
 						if (merged != -1L) {
 							applyEdit(px, py, pz, new AbstractBlock(merged));
@@ -613,8 +613,8 @@ private static final int MIN_BREAKABLE_Y = 1;
 			if (m != null) return m;
 		}
 		final AbstractBlock inHand = camera.getBlockInHand();
-		final BlockType t = inHand != null ? inHand.getType() : null;
-		if (t == null || t == BlockType.AIR) return null;
+		final Block t = inHand != null ? inHand.getBlock() : null;
+		if (t == null || t == BlockRegistry.AIR) return null;
 		return Material.registerBlockItem(t);
 	}
 
@@ -645,9 +645,9 @@ private static final int MIN_BREAKABLE_Y = 1;
 	}
 
 	private long getStateAt(int x, int y, int z) {
-		if (y < 0 || y >= Chunk.HEIGHT) return BlockState.make(BlockType.AIR.getId());
+		if (y < 0 || y >= Chunk.HEIGHT) return BlockRegistry.AIR_STATE;
 		final Chunk c = world.getChunk(Math.floorDiv(x, Chunk.SIZE), Math.floorDiv(z, Chunk.SIZE));
-		if (c == null) return BlockState.make(BlockType.AIR.getId());
+		if (c == null) return BlockRegistry.AIR_STATE;
 		return c.getState(Math.floorMod(x, Chunk.SIZE), y, Math.floorMod(z, Chunk.SIZE));
 	}
 

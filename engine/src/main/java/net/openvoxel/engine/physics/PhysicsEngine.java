@@ -4,12 +4,13 @@ import net.openvoxel.engine.entity.PlayerEntity;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.Chunk;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.rendering.Camera;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;
 import java.util.List;
+import net.openvoxel.engine.world.block.Block;
 
 public class PhysicsEngine {
     private final World world;
@@ -130,7 +131,7 @@ public class PhysicsEngine {
     private static final class Submersion {
         boolean feet, torso, head;
         float ratio;
-        BlockType liquid;
+        Block liquid;
     }
 
     private Submersion computeSubmersion(Vector3d pos) {
@@ -150,7 +151,7 @@ public class PhysicsEngine {
 
     private boolean liquidAt(int x, int y, int z, Submersion s) {
         long state = world.getState(x, y, z);
-        BlockType t = BlockType.fromId(BlockState.typeId(state));
+        Block t = BlockRegistry.byId(BlockState.typeId(state));
         if (t.isLiquid()) {
             if (s.liquid == null) s.liquid = t;
             return true;
@@ -160,7 +161,7 @@ public class PhysicsEngine {
 
     private Submersion lastSubmersion;
 
-    public BlockType getSubmergedLiquid() {
+    public Block getSubmergedLiquid() {
         return lastSubmersion != null ? lastSubmersion.liquid : null;
     }
 }

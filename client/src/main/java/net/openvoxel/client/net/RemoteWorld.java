@@ -6,7 +6,8 @@ import net.openvoxel.engine.world.ChunkKey;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
+import net.openvoxel.engine.world.block.Block;
 
 public class RemoteWorld extends World {
     public RemoteWorld() {
@@ -53,10 +54,10 @@ public class RemoteWorld extends World {
                     net.openvoxel.engine.VoxelEngine.getLightEngine();
             if (le != null) {
                 le.onBlockChanged(this, x, y, z,
-                        BlockType.fromId(oldType), BlockType.fromId(newType));
+                        BlockRegistry.byId(oldType), BlockRegistry.byId(newType));
             }
-            if (oldType != BlockType.AIR.getId() && newType == BlockType.AIR.getId()) {
-                BlockType old = BlockType.fromId(oldType);
+            if (oldType != BlockRegistry.AIR.getId() && newType == BlockRegistry.AIR.getId()) {
+                Block old = BlockRegistry.byId(oldType);
                 int color = 0x808080;
                 if (old != null) {
                     net.openvoxel.engine.rendering.Texture tex = old.getTextureForFace(0);
@@ -68,8 +69,8 @@ public class RemoteWorld extends World {
                 net.openvoxel.engine.audio.SoundEngine.play(
                         "block." + old.soundGroup() + ".break",
                         x + 0.5, y + 0.5, z + 0.5);
-            } else if (oldType == BlockType.AIR.getId() && newType != BlockType.AIR.getId()) {
-                BlockType now = BlockType.fromId(newType);
+            } else if (oldType == BlockRegistry.AIR.getId() && newType != BlockRegistry.AIR.getId()) {
+                Block now = BlockRegistry.byId(newType);
                 if (now != null) {
                     net.openvoxel.engine.audio.SoundEngine.play(
                             "block." + now.soundGroup() + ".place",

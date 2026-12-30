@@ -3,6 +3,7 @@ package net.openvoxel.engine.net.packet;
 import java.io.IOException;
 
 import net.openvoxel.engine.net.Protocol;
+import net.openvoxel.engine.world.block.Block;
 
 // C to S: middle-click pick block. The client only names the block type; the
 // server decides what that means for the player's hand (creative grant, or

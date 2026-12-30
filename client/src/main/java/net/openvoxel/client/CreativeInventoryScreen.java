@@ -19,7 +19,7 @@ import net.openvoxel.engine.ui.widgets.TextField;
 import net.openvoxel.engine.ui.widgets.VBox;
 import net.openvoxel.engine.ui.widgets.Widget;
 import net.openvoxel.engine.world.AbstractBlock;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -27,6 +27,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
+import net.openvoxel.engine.world.block.Block;
 
 /**
  * Creative-mode block palette (854x480 design space, ScaleBox-wrapped).
@@ -36,13 +37,13 @@ import java.util.function.Consumer;
  * equips that block and notifies {@link #selectionHook} (ClientMain turns
  * that into CREATIVE_SET_HELD; the server owns the hand).
  *
- * Only blocks are listed: the grant packet carries a BlockType id, so custom
+ * Only blocks are listed: the grant packet carries a Block id, so custom
  * plugin items cannot be handed out through this path yet.
  */
 public class CreativeInventoryScreen extends Screen {
 
     /** Called with the block the player picked. Wired in ClientMain. */
-    public static volatile Consumer<BlockType> selectionHook;
+    public static volatile Consumer<Block> selectionHook;
 
     private static final float DESIGN_W = 854f, DESIGN_H = 480f;
 
@@ -151,14 +152,14 @@ public class CreativeInventoryScreen extends Screen {
         // tab is highlighted while it is active so the list has one owner.
         boolean searching = !q.isEmpty();
         Category cat = searching ? cats.get(0) : cats.get(activeTab);
-        List<BlockType> list = new ArrayList<>();
-        for (BlockType bt : cat.blocks) {
+        List<Block> list = new ArrayList<>();
+        for (Block bt : cat.blocks) {
             if (q.isEmpty() || matches(bt, q)) list.add(bt);
         }
 
-        BlockType held = heldType();
+        Block held = heldType();
         List<ItemSlot> slots = new ArrayList<>(list.size());
-        for (BlockType bt : list) {
+        for (Block bt : list) {
             ItemSlot slot = new ItemSlot(0f, 0f, SLOT_SIZE, SLOT_SIZE, null);
             slot.item(bt, 1);
             slot.setSelected(bt == held);
@@ -175,10 +176,10 @@ public class CreativeInventoryScreen extends Screen {
         }
     }
 
-    private void pick(BlockType bt) {
+    private void pick(Block bt) {
         if (bt == null) return;
         if (camera != null) camera.setBlockInHand(new AbstractBlock(bt));
-        Consumer<BlockType> hook = selectionHook;
+        Consumer<Block> hook = selectionHook;
         if (hook != null) hook.accept(bt);
         SoundEngine.playGlobal("ui.click");
         if (grid != null) {
@@ -191,20 +192,20 @@ public class CreativeInventoryScreen extends Screen {
         }
     }
 
-    private BlockType heldType() {
+    private Block heldType() {
         if (camera == null) return null;
         AbstractBlock b = camera.getBlockInHand();
-        return b == null ? null : b.getType();
+        return b == null ? null : b.getBlock();
     }
 
-    private static boolean matches(BlockType bt, String q) {
+    private static boolean matches(Block bt, String q) {
         return displayName(bt).toLowerCase(Locale.ROOT).contains(q)
-                || bt.name().toLowerCase(Locale.ROOT).contains(q);
+                || bt.getName().toLowerCase(Locale.ROOT).contains(q);
     }
 
-    private static String displayName(BlockType bt) {
+    private static String displayName(Block bt) {
         StringBuilder sb = new StringBuilder();
-        for (String part : bt.name().toLowerCase(Locale.ROOT).split("_")) {
+        for (String part : bt.getName().toLowerCase(Locale.ROOT).split("_")) {
             if (part.isEmpty()) continue;
             if (sb.length() > 0) sb.append(' ');
             sb.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
@@ -247,10 +248,10 @@ public class CreativeInventoryScreen extends Screen {
 
     private static final class Category {
         final String name;
-        final BlockType icon;
-        final List<BlockType> blocks;
+        final Block icon;
+        final List<Block> blocks;
 
-        Category(String name, BlockType icon, BlockType... blocks) {
+        Category(String name, Block icon, Block... blocks) {
             this.name = name;
             this.icon = icon;
             this.blocks = Arrays.asList(blocks);
@@ -261,28 +262,28 @@ public class CreativeInventoryScreen extends Screen {
 
     private static List<Category> categories() {
         if (cachedCategories != null) return cachedCategories;
-        List<BlockType> all = new ArrayList<>();
-        for (BlockType bt : BlockType.values()) {
-            if (bt == BlockType.AIR || bt.hiddenFromInventory()) continue;
+        List<Block> all = new ArrayList<>();
+        for (Block bt : BlockRegistry.all()) {
+            if (bt == BlockRegistry.AIR || bt.hiddenFromInventory()) continue;
             all.add(bt);
         }
         List<Category> cats = new ArrayList<>();
-        cats.add(new Category("All", BlockType.GRASS, all.toArray(new BlockType[0])));
-        cats.add(new Category("Terrain", BlockType.DIRT,
-                BlockType.DIRT, BlockType.GRASS, BlockType.STONE, BlockType.SAND,
-                BlockType.GRAVEL, BlockType.SNOW, BlockType.SNOWY_GRASS, BlockType.BEDROCK));
-        cats.add(new Category("Ores", BlockType.DIAMOND_ORE,
-                BlockType.COAL_ORE, BlockType.COPPER_ORE, BlockType.IRON_ORE, BlockType.GOLD_ORE,
-                BlockType.REDSTONE_ORE, BlockType.LAPIS_ORE, BlockType.DIAMOND_ORE,
-                BlockType.EMERALD_ORE));
-        cats.add(new Category("Wood", BlockType.OAK_LOG,
-                BlockType.OAK_LOG, BlockType.OAK_LEAVES, BlockType.DOOR));
-        cats.add(new Category("Plants", BlockType.FLOWER,
-                BlockType.FLOWER, BlockType.TALLGRASS, BlockType.PUMPKIN));
-        cats.add(new Category("Building", BlockType.SLAB,
-                BlockType.SLAB, BlockType.STAIR, BlockType.GLASS));
-        cats.add(new Category("Decor", BlockType.TORCH, BlockType.TORCH, BlockType.FIRE));
-        cats.add(new Category("Liquids", BlockType.WATER, BlockType.WATER, BlockType.LAVA));
+        cats.add(new Category("All", BlockRegistry.GRASS, all.toArray(new Block[0])));
+        cats.add(new Category("Terrain", BlockRegistry.DIRT,
+                BlockRegistry.DIRT, BlockRegistry.GRASS, BlockRegistry.STONE, BlockRegistry.SAND,
+                BlockRegistry.GRAVEL, BlockRegistry.SNOW, BlockRegistry.SNOWY_GRASS, BlockRegistry.BEDROCK));
+        cats.add(new Category("Ores", BlockRegistry.DIAMOND_ORE,
+                BlockRegistry.COAL_ORE, BlockRegistry.COPPER_ORE, BlockRegistry.IRON_ORE, BlockRegistry.GOLD_ORE,
+                BlockRegistry.REDSTONE_ORE, BlockRegistry.LAPIS_ORE, BlockRegistry.DIAMOND_ORE,
+                BlockRegistry.EMERALD_ORE));
+        cats.add(new Category("Wood", BlockRegistry.OAK_LOG,
+                BlockRegistry.OAK_LOG, BlockRegistry.OAK_LEAVES, BlockRegistry.DOOR));
+        cats.add(new Category("Plants", BlockRegistry.FLOWER,
+                BlockRegistry.FLOWER, BlockRegistry.TALLGRASS, BlockRegistry.PUMPKIN));
+        cats.add(new Category("Building", BlockRegistry.SLAB,
+                BlockRegistry.SLAB, BlockRegistry.STAIR, BlockRegistry.GLASS));
+        cats.add(new Category("Decor", BlockRegistry.TORCH, BlockRegistry.TORCH, BlockRegistry.FIRE));
+        cats.add(new Category("Liquids", BlockRegistry.WATER, BlockRegistry.WATER, BlockRegistry.LAVA));
         cachedCategories = cats;
         return cats;
     }
@@ -435,7 +436,7 @@ public class CreativeInventoryScreen extends Screen {
         @Override
         protected void renderWidget() {
             if (scroll == null || grid == null || !scroll.contains(mx, my)) return;
-            BlockType hoveredBlock = null;
+            Block hoveredBlock = null;
             for (Widget w : grid.getChildren()) {
                 if (w instanceof ItemSlot && w.isHovered()) {
                     hoveredBlock = ((ItemSlot) w).getItem();

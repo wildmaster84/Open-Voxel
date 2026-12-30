@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.nio.file.Path;
+import net.openvoxel.engine.world.block.Block;
 
 public class Texture {
     private static final int MAX_TEXTURE_DIM = 16384;

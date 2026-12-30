@@ -4,6 +4,7 @@ import net.openvoxel.client.SessionInfo;
 import net.openvoxel.client.net.NetClient;
 import net.openvoxel.client.net.RemoteWorld;
 import net.openvoxel.server.GameServer;
+import net.openvoxel.engine.world.block.Block;
 
 /**
  * Headless protocol harness. Two modes:

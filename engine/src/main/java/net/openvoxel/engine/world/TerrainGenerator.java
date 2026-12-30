@@ -1,7 +1,8 @@
 package net.openvoxel.engine.world;
 
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
+import net.openvoxel.engine.world.block.Block;
 
 public class TerrainGenerator {
 
@@ -230,15 +231,15 @@ public class TerrainGenerator {
         if (s.pondState == 2) {
             c.waterLevel = s.pondLevel;
             c.biome = BiomeRegistry.select(temp, hum, h, s.hill, beachTop(wx, wz));
-            c.surface = BlockType.SAND.getId();
-            c.soil = BlockType.SAND.getId();
+            c.surface = BlockRegistry.SAND.getId();
+            c.soil = BlockRegistry.SAND.getId();
             return c;
         }
 
         if (s.pondState == 1) {
             c.biome = BiomeRegistry.select(temp, hum, h, s.hill, beachTop(wx, wz));
-            c.surface = temp < BiomeRegistry.SNOW_TEMP ? BlockType.SNOW.getId() : BlockType.SAND.getId();
-            c.soil = BlockType.SAND.getId();
+            c.surface = temp < BiomeRegistry.SNOW_TEMP ? BlockRegistry.SNOW.getId() : BlockRegistry.SAND.getId();
+            c.soil = BlockRegistry.SAND.getId();
             return c;
         }
 
@@ -259,7 +260,7 @@ public class TerrainGenerator {
     }
 
     public int waterBlock(double temp) {
-        return BlockType.WATER.getId();
+        return BlockRegistry.WATER.getId();
     }
 
     private Biome landBiome(int wx, int wz, double temp, double hum, double hill) {
@@ -454,14 +455,14 @@ public class TerrainGenerator {
     }
 
     private static final OreSpec[] ORES = {
-        new OreSpec(BlockType.COAL_ORE.getId(), 20, 10,  8, 120),
-        new OreSpec(BlockType.COPPER_ORE.getId(), 10,  8,  8,  80),
-        new OreSpec(BlockType.IRON_ORE.getId(), 12,  6,  8,  64),
-        new OreSpec(BlockType.REDSTONE_ORE.getId(), 6,  5,  8,  22),
-        new OreSpec(BlockType.GOLD_ORE.getId(), 3,  5,  8,  32),
-        new OreSpec(BlockType.LAPIS_ORE.getId(), 2,  4,  8,  32),
-        new OreSpec(BlockType.DIAMOND_ORE.getId(), 1,  5,  8,  18),
-        new OreSpec(BlockType.EMERALD_ORE.getId(), 1,  2, 60, 140),
+        new OreSpec(BlockRegistry.COAL_ORE.getId(), 20, 10,  8, 120),
+        new OreSpec(BlockRegistry.COPPER_ORE.getId(), 10,  8,  8,  80),
+        new OreSpec(BlockRegistry.IRON_ORE.getId(), 12,  6,  8,  64),
+        new OreSpec(BlockRegistry.REDSTONE_ORE.getId(), 6,  5,  8,  22),
+        new OreSpec(BlockRegistry.GOLD_ORE.getId(), 3,  5,  8,  32),
+        new OreSpec(BlockRegistry.LAPIS_ORE.getId(), 2,  4,  8,  32),
+        new OreSpec(BlockRegistry.DIAMOND_ORE.getId(), 1,  5,  8,  18),
+        new OreSpec(BlockRegistry.EMERALD_ORE.getId(), 1,  2, 60, 140),
     };
 
     public void placeOres(Chunk chunk, int cx, int cz) {
@@ -480,7 +481,7 @@ public class TerrainGenerator {
         int y = spec.minY + rng.nextInt(spec.maxY - spec.minY + 1);
         int blocks = 2 + rng.nextInt(spec.size);
         for (int i = 0; i < blocks; i++) {
-            if (BlockState.typeId(chunk.getState(x, y, z)) == BlockType.STONE.getId()) {
+            if (BlockState.typeId(chunk.getState(x, y, z)) == BlockRegistry.STONE.getId()) {
                 chunk.setState(x, y, z, BlockState.make(spec.blockId));
             }
             x += rng.nextInt(3) - 1;
@@ -517,9 +518,9 @@ public class TerrainGenerator {
                     double dy = (yy - y) / 0.8;
                     if (dSq2 + dy * dy > r * r) continue;
                     long cur = chunk.getState(lx, yy, lz);
-                    if (cur == BlockType.WATER.getId() || cur == BlockType.LAVA.getId()) continue;
+                    if (cur == BlockRegistry.WATER.getId() || cur == BlockRegistry.LAVA.getId()) continue;
                     chunk.setState(lx, yy, lz,
-                            yy <= LAVA_LEVEL ? BlockType.LAVA.getId() : 0);
+                            yy <= LAVA_LEVEL ? BlockRegistry.LAVA.getId() : 0);
                 }
             }
         }

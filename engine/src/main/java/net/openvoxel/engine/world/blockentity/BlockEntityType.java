@@ -1,10 +1,11 @@
 package net.openvoxel.engine.world.blockentity;
 
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import net.openvoxel.engine.world.block.Block;
 
 public final class BlockEntityType {
     public interface Factory {
@@ -44,7 +45,7 @@ public final class BlockEntityType {
                 (typeId, x, y, z) -> new ContainerBlockEntity(typeId, x, y, z, size, acceptedTags, containerTag));
     }
 
-    public static synchronized void bindBlock(BlockType block, String typeName) {
+    public static synchronized void bindBlock(Block block, String typeName) {
         BlockEntityType t = BY_NAME.get(typeName);
         if (t == null) throw new IllegalArgumentException("unknown block entity type: " + typeName);
         BY_BLOCK_ID.put(block.getId(), t);

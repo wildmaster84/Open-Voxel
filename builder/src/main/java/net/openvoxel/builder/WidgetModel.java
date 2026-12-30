@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import net.openvoxel.engine.world.block.Block;
 
 /**
  * Design-time description of one widget: identity, rect, anchor, slot data

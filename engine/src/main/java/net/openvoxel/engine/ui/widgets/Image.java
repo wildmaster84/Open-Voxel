@@ -5,6 +5,7 @@ import net.openvoxel.engine.ui.GLUIRenderer;
 
 import java.util.HashMap;
 import java.util.Map;
+import net.openvoxel.engine.world.block.Block;
 
 /**
  * Static image stretched to the widget rect. Path resolves like block

@@ -1,6 +1,7 @@
 package net.openvoxel.engine.world;
 
 import java.io.IOException;
+import net.openvoxel.engine.world.block.Block;
 
 public class Chunk {
     public static final int SIZE = 16;

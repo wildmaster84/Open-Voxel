@@ -4,6 +4,7 @@ import java.io.IOException;
 
 import net.openvoxel.engine.entity.EntityType;
 import net.openvoxel.engine.net.Protocol;
+import net.openvoxel.engine.world.block.Block;
 
 // ENTITY_SPAWN tail for FALLING_BLOCK: the block state that is falling.
 public final class FallingBlockSpawn extends SpawnPayload {

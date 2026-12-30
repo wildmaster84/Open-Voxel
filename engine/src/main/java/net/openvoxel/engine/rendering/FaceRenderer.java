@@ -1,13 +1,8 @@
 package net.openvoxel.engine.rendering;
 
-import java.util.ArrayList;
-import java.util.List;
-
-import net.openvoxel.engine.world.AbstractBlock;
-import net.openvoxel.engine.world.World;
-import net.openvoxel.engine.world.AbstractBlock.Facing;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
+import net.openvoxel.engine.world.block.Block;
 
 public class FaceRenderer {
 	public static final int[][] UAX = {
@@ -71,205 +66,6 @@ public class FaceRenderer {
         }
     }
 
-    private static float[] writeQuad(
-            float x0,float y0,float z0, float u0,float v0,
-            float x1,float y1,float z1, float u1,float v1,
-            float x2,float y2,float z2, float u2,float v2,
-            float x3,float y3,float z3, float u3,float v3
-    ) {
-        float[] o = new float[30];
-        int i=0;
-        o[i++]=x0; o[i++]=y0; o[i++]=z0; o[i++]=u0; o[i++]=v0;
-        o[i++]=x1; o[i++]=y1; o[i++]=z1; o[i++]=u1; o[i++]=v1;
-        o[i++]=x2; o[i++]=y2; o[i++]=z2; o[i++]=u2; o[i++]=v2;
-        o[i++]=x0; o[i++]=y0; o[i++]=z0; o[i++]=u0; o[i++]=v0;
-        o[i++]=x2; o[i++]=y2; o[i++]=z2; o[i++]=u2; o[i++]=v2;
-        o[i++]=x3; o[i++]=y3; o[i++]=z3; o[i++]=u3; o[i++]=v3;
-        return o;
-    }
-
-    public static List<float[]> slabQuads(boolean topHalf) {
-        float y0 = topHalf ? 0.5f : 0.0f;
-        float y1 = y0 + 0.5f;
-
-        ArrayList<float[]> quads = new ArrayList<>(6);
-
-        // Top
-        quads.add(writeQuad(
-            0f, y1, 1f,  0f, 1f,
-            1f, y1, 1f,  1f, 1f,
-            1f, y1, 0f,  1f, 0f,
-            0f, y1, 0f,  0f, 0f
-        ));
-
-        // Bottom
-        quads.add(writeQuad(
-            0f, y0, 0f,  0f, 0f,
-            1f, y0, 0f,  1f, 0f,
-            1f, y0, 1f,  1f, 1f,
-            0f, y0, 1f,  0f, 1f
-        ));
-
-        // -X side
-        quads.add(writeQuad(
-            0f, y0, 0f,  0f, y0,
-            0f, y0, 1f,  1f, y0,
-            0f, y1, 1f,  1f, y1,
-            0f, y1, 0f,  0f, y1
-        ));
-        // +X side
-        quads.add(writeQuad(
-            1f, y0, 1f,  1f, y0,
-            1f, y0, 0f,  0f, y0,
-            1f, y1, 0f,  0f, y1,
-            1f, y1, 1f,  1f, y1
-        ));
-        // -Z side
-        quads.add(writeQuad(
-            1f, y0, 0f,  1f, y0,
-            0f, y0, 0f,  0f, y0,
-            0f, y1, 0f,  0f, y1,
-            1f, y1, 0f,  1f, y1
-        ));
-        // +Z side
-        quads.add(writeQuad(
-            0f, y0, 1f,  0f, y0,
-            1f, y0, 1f,  1f, y0,
-            1f, y1, 1f,  1f, y1,
-            0f, y1, 1f,  0f, y1
-        ));
-
-        return quads;
-    }
-
-    // ---- stairs ----
-
-    /** Corner shape kinds for stairQuadsState. */
-    public static final int STAIR_STRAIGHT = 0, STAIR_INNER = 1, STAIR_OUTER = 2;
-
-    private static final java.util.Map<Integer, List<float[]>> STAIR_VARIANT_CACHE =
-        new java.util.concurrent.ConcurrentHashMap<>();
-
-    public static List<float[]> stairQuads(Facing facing, boolean upsideDown) {
-        int dir;
-        switch (facing) {
-            case SOUTH: dir = 1; break;
-            case NORTH: dir = 0; break;
-            case EAST:  dir = 2; break;
-            default:    dir = 3; break; // WEST
-        }
-        return stairQuadsFromBoxes(upsideDown, List.of(halfBox(dir)));
-    }
-
-    public static List<float[]> stairQuadsState(int facing, boolean upsideDown, int kind, int side) {
-        int key = (facing & 3) | (upsideDown ? 4 : 0) | (kind << 3) | ((side & 3) << 5);
-        return STAIR_VARIANT_CACHE.computeIfAbsent(key,
-            k -> buildStairQuadsState(facing, upsideDown, kind, side));
-    }
-
-    private static List<float[]> buildStairQuadsState(int facing, boolean upsideDown, int kind, int side) {
-        return stairQuadsFromBoxes(upsideDown, stairStepBoxes(facing, kind, side));
-    }
-
-    public static List<float[]> stairStepBoxes(int facing, int kind, int side) {
-        int back = facing ^ 1;
-        List<float[]> steps = new ArrayList<>(2);
-        switch (kind) {
-            case STAIR_INNER:
-                steps.add(halfBox(back));
-                steps.add(intersect(halfBox(facing), halfBox(side)));
-                break;
-            case STAIR_OUTER:
-                steps.add(intersect(halfBox(back), halfBox(side)));
-                break;
-            default: // STAIR_STRAIGHT
-                steps.add(halfBox(back));
-        }
-        return steps;
-    }
-
-    private static float[] halfBox(int dir) {
-        switch (dir & 3) {
-            case 0:  return new float[]{0f,   0f,   1f,   0.5f}; // N: z 0..0.5
-            case 1:  return new float[]{0f,   0.5f, 1f,   1f  }; // S: z 0.5..1
-            case 2:  return new float[]{0.5f, 0f,   1f,   1f  }; // E: x 0.5..1
-            default: return new float[]{0f,   0f,   0.5f, 1f  }; // W: x 0..0.5
-        }
-    }
-
-    private static float[] intersect(float[] a, float[] b) {
-        return new float[]{Math.max(a[0], b[0]), Math.max(a[1], b[1]),
-                           Math.min(a[2], b[2]), Math.min(a[3], b[3])};
-    }
-
-    public static List<float[]> stairQuadsFromBoxes(boolean upsideDown, List<float[]> stepBoxes) {
-        final float y0a = upsideDown ? 0.5f : 0.0f;
-        final float y1a = upsideDown ? 1.0f : 0.5f;
-        final float y0b = upsideDown ? 0.0f : 0.5f;
-        final float y1b = upsideDown ? 0.5f : 1.0f;
-        ArrayList<float[]> quads = new ArrayList<>(6 + 6 * stepBoxes.size());
-        appendBoxQuads(quads, 0f, y0a, 0f, 1f, y1a, 1f, true);
-        for (float[] b : stepBoxes) {
-            appendBoxQuads(quads, b[0], y0b, b[1], b[2], y1b, b[3], upsideDown);
-        }
-        return quads;
-    }
-
-    private static void appendBoxQuads(List<float[]> quads,
-                                       float x0, float y0, float z0,
-                                       float x1, float y1, float z1,
-                                       boolean includeBottom) {
-        // Top
-        quads.add(writeQuad(
-            x0,y1,z1, x0,z1,
-            x1,y1,z1, x1,z1,
-            x1,y1,z0, x1,z0,
-            x0,y1,z0, x0,z0
-        ));
-        // Bottom
-        if (includeBottom) {
-            quads.add(writeQuad(
-                x0,y0,z0, x0,z0,
-                x1,y0,z0, x1,z0,
-                x1,y0,z1, x1,z1,
-                x0,y0,z1, x0,z1
-            ));
-        }
-        // -X
-        quads.add(writeQuad(
-            x0,y0,z0, z0,y0,
-            x0,y0,z1, z1,y0,
-            x0,y1,z1, z1,y1,
-            x0,y1,z0, z0,y1
-        ));
-        // +X
-        quads.add(writeQuad(
-            x1,y0,z1, z1,y0,
-            x1,y0,z0, z0,y0,
-            x1,y1,z0, z0,y1,
-            x1,y1,z1, z1,y1
-        ));
-        // -Z
-        quads.add(writeQuad(
-            x1,y0,z0, x1,y0,
-            x0,y0,z0, x0,y0,
-            x0,y1,z0, x0,y1,
-            x1,y1,z0, x1,y1
-        ));
-        // +Z
-        quads.add(writeQuad(
-            x0,y0,z1, x0,y0,
-            x1,y0,z1, x1,y0,
-            x1,y1,z1, x1,y1,
-            x0,y1,z1, x0,y1
-        ));
-    }
-    
-    private static boolean isSolidState(long state) {
-        BlockType t = BlockType.fromId(BlockState.typeId(state));
-        return t.isSolid() && !t.isFoliage(); // leaves don't cast AO
-    }
-
     public static final float DOOR_T = 3f / 16f;
 
     public static int doorPanelEdge(int facing, boolean open, boolean hingeRight) {
@@ -318,87 +114,27 @@ public class FaceRenderer {
         return 1.00f;
     }
 
+    private static boolean isSolidState(long state) {
+        net.openvoxel.engine.world.block.Block t =
+                BlockRegistry.byId(BlockState.typeId(state));
+        return t.isSolid() && !t.isFoliage(); // leaves don't cast AO
+    }
+
+    /**
+     * Outward face of a quad, from its winding: the cross product of the first
+     * two edges points out of the block, so a quad cut down to a half slab
+     * still reports its true face instead of only matching a full cube side.
+     */
     public static int faceOfQuad(float[] v) {
-        final float e = 1e-4f;
-        boolean x0 = true, x1 = true, y0 = true, y1 = true, z0 = true, z1 = true;
-        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
-        for (int i = 0; i < 6; i++) {
-            float x = v[i * 5], y = v[i * 5 + 1], z = v[i * 5 + 2];
-            if (Math.abs(x) > e)     x0 = false;
-            if (Math.abs(x - 1) > e) x1 = false;
-            if (Math.abs(y) > e)     y0 = false;
-            if (Math.abs(z) > e)     z0 = false;
-            if (Math.abs(z - 1) > e) z1 = false;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-        }
-        if (maxY - minY > e || (Math.abs(minY - 1) > e && Math.abs(minY - 2) > e)) y1 = false;
-        if (y1) return 0; // top
-        if (y0) return 1; // bottom
-        if (x0) return 2; // left
-        if (x1) return 3; // right
-        if (z0) return 4; // front
-        if (z1) return 5; // back
-        return -1;
+        float ax = v[5] - v[0], ay = v[6] - v[1], az = v[7] - v[2];
+        float bx = v[10] - v[0], by = v[11] - v[1], bz = v[12] - v[2];
+        float nx = ay * bz - az * by;
+        float ny = az * bx - ax * bz;
+        float nz = ax * by - ay * bx;
+        float anx = Math.abs(nx), any = Math.abs(ny), anz = Math.abs(nz);
+        if (anx < 1e-7f && any < 1e-7f && anz < 1e-7f) return -1;
+        if (any >= anx && any >= anz) return ny > 0 ? 0 : 1;
+        if (anx >= anz) return nx > 0 ? 3 : 2;
+        return nz > 0 ? 5 : 4;
     }
-
-    public static List<float[]> verticalSlabQuads(int facing) {
-        float x0, x1, z0, z1;
-        switch (facing) {
-            case 0: // NORTH: front half (z=0..0.5)
-                x0 = 0f; x1 = 1f; z0 = 0f; z1 = 0.5f; break;
-            case 1: // SOUTH: back half (z=0.5..1)
-                x0 = 0f; x1 = 1f; z0 = 0.5f; z1 = 1f; break;
-            case 2: // EAST: right half (x=0.5..1)
-                x0 = 0.5f; x1 = 1f; z0 = 0f; z1 = 1f; break;
-            case 3: // WEST: left half (x=0..0.5)
-            default:
-                x0 = 0f; x1 = 0.5f; z0 = 0f; z1 = 1f; break;
-        }
-        List<float[]> quads = new ArrayList<>(6);
-        // Top face (full-width)
-        quads.add(writeQuad(
-            x0, 1f, z0,  x0, z0,
-            x0, 1f, z1,  x0, z1,
-            x1, 1f, z1,  x1, z1,
-            x1, 1f, z0,  x1, z0
-        ));
-        // Bottom face (full-width)
-        quads.add(writeQuad(
-            x0, 0f, z1,  x0, z1,
-            x0, 0f, z0,  x0, z0,
-            x1, 0f, z0,  x1, z0,
-            x1, 0f, z1,  x1, z1
-        ));
-        // Front face (the slab's outward face) - full height
-        quads.add(writeQuad(
-            x0, 0f, z0,  x0, 0f,
-            x0, 1f, z0,  x0, 1f,
-            x1, 1f, z0,  x1, 1f,
-            x1, 0f, z0,  x1, 0f
-        ));
-        // Back face (the slab's inward face) - full height
-        quads.add(writeQuad(
-            x1, 0f, z1,  x1, 0f,
-            x1, 1f, z1,  x1, 1f,
-            x0, 1f, z1,  x0, 1f,
-            x0, 0f, z1,  x0, 0f
-        ));
-        // Left side face
-        quads.add(writeQuad(
-            x0, 0f, z1,  z1, 0f,
-            x0, 1f, z1,  z1, 1f,
-            x0, 1f, z0,  z0, 1f,
-            x0, 0f, z0,  z0, 0f
-        ));
-        // Right side face
-        quads.add(writeQuad(
-            x1, 0f, z0,  z0, 0f,
-            x1, 1f, z0,  z0, 1f,
-            x1, 1f, z1,  z1, 1f,
-            x1, 0f, z1,  z1, 0f
-        ));
-        return quads;
-    }
-
 }

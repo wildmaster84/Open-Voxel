@@ -3,9 +3,10 @@ package net.openvoxel.engine.entity;
 import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.world.block.model.BlockModel;
 import net.openvoxel.engine.physics.AABB;
+import net.openvoxel.engine.world.block.Block;
 
 public class FallingBlockEntity extends Entity {
     public final long blockState;
@@ -16,8 +17,8 @@ public class FallingBlockEntity extends Entity {
         super(EntityType.FALLING_BLOCK, 0);
         this.blockState = blockState;
         this.floatOnWater = false;
-        BlockType type = BlockType.fromId(BlockState.typeId(blockState));
-        BlockModel model = type.getModel(blockState);
+        Block type = BlockRegistry.byId(BlockState.typeId(blockState));
+        BlockModel model = type.model(blockState);
         if (model != null) {
             AABB b = model.bounds;
             this.width  = Math.max(0.05, b.maxX - b.minX);

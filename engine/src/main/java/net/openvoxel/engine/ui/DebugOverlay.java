@@ -6,12 +6,13 @@ import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.world.Chunk;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 
 import java.lang.management.ManagementFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import net.openvoxel.engine.world.block.Block;
 
 public final class DebugOverlay {
 
@@ -188,10 +189,10 @@ public final class DebugOverlay {
                 var hit = cam.getInputHandler().pickBlockFromCamera();
                 if (hit != null) {
                     long state = world.getState(hit.x, hit.y, hit.z);
-                    BlockType t = BlockType.fromId(BlockState.typeId(state));
-                    int boxes = t.isSolid() ? t.getShape().collisionBoxes(state).size() : 0;
+                    Block t = BlockRegistry.byId(BlockState.typeId(state));
+                    int boxes = t.isSolid() ? t.collisionBoxes(state).size() : 0;
                     lines.add(String.format("Target: %s @ %d %d %d  state=0x%X  solid=%b  colBoxes=%d",
-                            t.name(), hit.x, hit.y, hit.z, state, t.isSolid(), boxes));
+                            t.getName(), hit.x, hit.y, hit.z, state, t.isSolid(), boxes));
                 } else {
                     lines.add("Target: none");
                 }

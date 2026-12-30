@@ -17,6 +17,7 @@ import net.openvoxel.engine.ui.widgets.Window;
 import net.openvoxel.engine.ui.widgets.Widget;
 
 import java.util.Map;
+import net.openvoxel.engine.world.block.Block;
 
 /**
  * Instantiates the REAL engine widgets from design models, so the canvas
@@ -206,7 +207,7 @@ public final class WidgetFactory {
             case "itemslot": {
                 net.openvoxel.engine.ui.widgets.ItemSlot slot =
                         new net.openvoxel.engine.ui.widgets.ItemSlot(x, y, w, h, s2 -> {});
-                net.openvoxel.engine.world.block.BlockType bt = resolveBlock(m.prop("item"));
+                net.openvoxel.engine.world.block.Block bt = resolveBlock(m.prop("item"));
                 int count = (int) parseFloat(m.prop("count"), 0f);
                 if (bt != null && count <= 0) count = 1;
                 if (bt != null) slot.item(bt, count);
@@ -278,18 +279,17 @@ public final class WidgetFactory {
         return v.isEmpty() ? dflt : v;
     }
 
-    /** Block name (any case) or numeric id -> BlockType; null when unknown. */
-    static net.openvoxel.engine.world.block.BlockType resolveBlock(String name) {
+    /** Block name (any case) or numeric id -> Block; null when unknown. */
+    static net.openvoxel.engine.world.block.Block resolveBlock(String name) {
         if (name == null || name.trim().isEmpty()) return null;
         String n = name.trim();
+        net.openvoxel.engine.world.block.Block b =
+                net.openvoxel.engine.world.block.BlockRegistry.byName(n);
+        if (b != null) return b;
         try {
-            return net.openvoxel.engine.world.block.BlockType.valueOf(n.toUpperCase());
-        } catch (IllegalArgumentException e) {
-            try {
-                return net.openvoxel.engine.world.block.BlockType.fromId(Integer.parseInt(n));
-            } catch (Exception e2) {
-                return null;
-            }
+            return net.openvoxel.engine.world.block.BlockRegistry.byId(Integer.parseInt(n));
+        } catch (Exception e) {
+            return null;
         }
     }
 }

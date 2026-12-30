@@ -12,10 +12,11 @@ import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.entity.Entity;
 import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.world.block.LiquidProperties;
 import net.openvoxel.engine.world.saving.SaveManager;
 import org.joml.Vector3d;
+import net.openvoxel.engine.world.block.Block;
 
 
 public class World {
@@ -133,7 +134,7 @@ public class World {
         final int bx = (int) Math.floor(e.position.x);
         final int by = (int) Math.floor(e.position.y - 1e-3);
         final int bz = (int) Math.floor(e.position.z);
-        return BlockType.fromId(BlockState.typeId(getState(bx, by, bz))).isSolid();
+        return BlockRegistry.byId(BlockState.typeId(getState(bx, by, bz))).isSolid();
     }
 
     public int applyBuoyancy(Entity e, double dt) {
@@ -193,7 +194,7 @@ public class World {
             cellY = feet - 1;
         }
         long state = getState(x, cellY, z);
-        BlockType self = BlockType.fromId(BlockState.typeId(state));
+        Block self = BlockRegistry.byId(BlockState.typeId(state));
         final float speed = LiquidProperties.of(self.getId()).flowSpeed;
         final boolean falling = BlockState.waterFalling(state);
         final float own = BlockState.liquidSurfaceHeight(state);
@@ -203,7 +204,7 @@ public class World {
         if (!falling || isSolidCell(x, cellY - 1, z)) {
             for (int[] d : FLOW_DIRS) {
                 long ns = getState(x + d[0], cellY, z + d[1]);
-                BlockType nt = BlockType.fromId(BlockState.typeId(ns));
+                Block nt = BlockRegistry.byId(BlockState.typeId(ns));
                 if (nt == self) {
                     float diff = own - BlockState.liquidSurfaceHeight(ns);
                     fx += d[0] * diff;
@@ -241,11 +242,11 @@ public class World {
 
     private boolean isSolidCell(int x, int y, int z) {
         if (y < 0) return true;
-        return BlockType.fromId(BlockState.typeId(getState(x, y, z))).isSolid();
+        return BlockRegistry.byId(BlockState.typeId(getState(x, y, z))).isSolid();
     }
 
     private boolean isLiquid(int x, int y, int z) {
-        return BlockType.fromId(BlockState.typeId(getState(x, y, z))).isLiquid();
+        return BlockRegistry.byId(BlockState.typeId(getState(x, y, z))).isLiquid();
     }
 
     public long getSeed() { return seed; }
@@ -336,11 +337,11 @@ public class World {
     }
 
     public long getState(int x, int y, int z) {
-        if (y < 0 || y >= Chunk.HEIGHT) return BlockState.make(BlockType.AIR.getId());
+        if (y < 0 || y >= Chunk.HEIGHT) return BlockRegistry.AIR_STATE;
         int chunkX = x >> 4;
         int chunkZ = z >> 4;
         Chunk chunk = chunks.get(getChunkKey(chunkX, chunkZ));
-        if (chunk == null) return BlockState.make(BlockType.AIR.getId());
+        if (chunk == null) return BlockRegistry.AIR_STATE;
         return chunk.getState(x & 15, y, z & 15);
     }
 
@@ -408,11 +409,11 @@ public class World {
                 int h = col.height;
                 heights[x * size + z] = h;
 
-                chunk.setState(x, 0, z, BlockType.BEDROCK.getId());
+                chunk.setState(x, 0, z, BlockRegistry.BEDROCK.getId());
 
                 int bodyEnd = h - 1 - soilDepth;
                 for (int y = 1; y <= bodyEnd; y++) {
-                    chunk.setState(x, y, z, BlockType.STONE.getId());
+                    chunk.setState(x, y, z, BlockRegistry.STONE.getId());
                 }
 
                 for (int y = Math.max(1, bodyEnd + 1); y <= h - 2; y++) {
@@ -432,7 +433,7 @@ public class World {
                 for (int y = 6; y < h; y++) {
                     if (terrain.isCave(caveCol, wx, y, wz, h)) {
                         chunk.setState(x, y, z,
-                            terrain.isCaveLava(y) ? BlockType.LAVA.getId() : 0);
+                            terrain.isCaveLava(y) ? BlockRegistry.LAVA.getId() : 0);
                     }
                 }
             }

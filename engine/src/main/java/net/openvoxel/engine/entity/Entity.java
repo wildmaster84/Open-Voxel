@@ -7,8 +7,9 @@ import net.openvoxel.engine.physics.Collision;
 import net.openvoxel.engine.world.Chunk;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.BlockState;
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 import net.openvoxel.engine.world.block.LiquidProperties;
+import net.openvoxel.engine.world.block.Block;
 
 public abstract class Entity {
 
@@ -268,7 +269,7 @@ public abstract class Entity {
         int y = (int) Math.floor(position.y);
         int z = (int) Math.floor(position.z);
         if (y < 0 || y >= Chunk.HEIGHT) return null;
-        BlockType type = BlockType.fromId(BlockState.typeId(world.getState(x, y, z)));
+        Block type = BlockRegistry.byId(BlockState.typeId(world.getState(x, y, z)));
         return type.isLiquid() ? LiquidProperties.of(type.getId()) : null;
     }
 
@@ -277,7 +278,7 @@ public abstract class Entity {
         return landed && velocity.y <= 1e-4;
     }
 
-    /** Moves horizontally with the entity's hitbox, stopping at solid blocks. */
+    /** Moves horizontally with the entity's hitbox, stopping at solid BlockRegistry. */
     private void moveHorizontal(World world, double dx, double dz) {
         if (dx == 0 && dz == 0) return;
         if (world == null) {

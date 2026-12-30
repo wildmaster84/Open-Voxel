@@ -1,6 +1,6 @@
 package net.openvoxel.engine.item;
 
-import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.BlockRegistry;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -10,6 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import net.openvoxel.engine.world.block.Block;
 
 public final class Material {
     public enum Behavior { NONE, PLACE_BLOCK, PLACE_ENTITY, OPEN_INVENTORY }
@@ -30,12 +31,12 @@ public final class Material {
     private final Behavior behavior;
     private final String behaviorTarget;
     private final boolean animated;
-    private final BlockType block;
+    private final Block block;
     private boolean syncedFromServer;
 
     private Material(int id, String name, String modelPath, String texturePath, int maxStack,
                      Set<String> tags, Behavior behavior, String behaviorTarget,
-                     boolean animated, BlockType block) {
+                     boolean animated, Block block) {
         this.id = id;
         this.name = name;
         this.modelPath = modelPath;
@@ -67,13 +68,13 @@ public final class Material {
         return m;
     }
 
-    public static synchronized Material registerBlockItem(BlockType b) {
-        String name = "block:" + b.name().toLowerCase(Locale.ROOT);
+    public static synchronized Material registerBlockItem(Block b) {
+        String name = "block:" + b.getName();
         Material existing = BY_NAME.get(name);
         if (existing != null) return existing;
         int id = BLOCK_ITEM_BASE + b.getId();
         Material m = new Material(id, name, null, null, 64, Set.of(),
-                Behavior.PLACE_BLOCK, b.name(), false, b);
+                Behavior.PLACE_BLOCK, b.getName(), false, b);
         BY_ID.put(id, m);
         BY_NAME.put(name, m);
         return m;
@@ -171,6 +172,6 @@ public final class Material {
     public Behavior behavior()      { return behavior; }
     public String behaviorTarget()  { return behaviorTarget; }
     public boolean animated()       { return animated; }
-    public BlockType block()        { return block; }
+    public Block block()        { return block; }
     public boolean isBlockItem()    { return block != null; }
 }

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import net.openvoxel.engine.world.block.Block;
 
 /**
  * Reverse of {@link JavaExporter}: parses a generated Screen subclass back
@@ -423,8 +424,8 @@ public final class JavaImporter {
                         w.props.put("align", "center");
                     break;
                 case "item": {
-                    // .item(net.openvoxel.engine.world.block.BlockType.NAME, count)
-                    Matcher im = Pattern.compile("BlockType\\.(\\w+)").matcher(argsStr);
+                    // .item(net.openvoxel.engine.world.block.BlockRegistry.NAME, count)
+                    Matcher im = Pattern.compile("Block\\.(\\w+)").matcher(argsStr);
                     if (im.find()) w.props.put("item", im.group(1));
                     if (args.size() >= 2) w.props.put("count", numStr(args.get(1)));
                     break;
