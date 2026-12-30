@@ -23,6 +23,8 @@ public class Renderer {
     private final Camera camera;
 
     private ShaderProgram shader;
+    /** Discard-enabled variant for the cutout (foliage) and translucent passes. */
+    private ShaderProgram cutoutShader;
     private ShaderProgram skyShader;
     private ShaderProgram overlayShader;
 
@@ -33,9 +35,21 @@ public class Renderer {
     private final FloatBuffer matBuffer = MemoryUtil.memAllocFloat(16);
     private final Matrix4f tmpModel = new Matrix4f();
 
-    private static final class TransItem { ChunkMesh mesh; float relX, relY, relZ; }
-    private final java.util.ArrayList<TransItem> transQueue = new java.util.ArrayList<>(64);
-    private int transQueueLen;
+    /** Visible chunks collected during the scan, drawn grouped by texture. */
+    private final java.util.ArrayList<ChunkMesh> visibleOpaque = new java.util.ArrayList<>(1024);
+    private final java.util.ArrayList<ChunkMesh> visibleTrans = new java.util.ArrayList<>(256);
+    private final java.util.ArrayList<ChunkMesh> visibleCutout = new java.util.ArrayList<>(256);
+    /** Flood-fill scratch: visit stamps and the BFS queue (relative chunk
+     *  offsets within the render radius). Grown on demand. */
+    private int[] fillVisit = new int[0];
+    private int[] fillQx = new int[0];
+    private int[] fillQz = new int[0];
+    private int fillStamp = 0;
+    private static final int[] FILL_DX = {0, 0, -1, 1};
+    private static final int[] FILL_DZ = {-1, 1, 0, 0};
+    private final java.util.ArrayList<Texture> groupTex = new java.util.ArrayList<>(4);
+    private final java.util.ArrayList<java.util.ArrayList<net.openvoxel.engine.gfx.GfxMesh>> groupMesh =
+            new java.util.ArrayList<>(4);
     private final Matrix4f tmpProjView = new Matrix4f();
     private static final org.joml.Vector3f REL_PLAYER_POS =
             new org.joml.Vector3f(0f, (float) -Camera.EYE_OFFSET, 0f);
@@ -47,6 +61,53 @@ public class Renderer {
             java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
     private final LongObjectHashMap<ChunkMesh> meshCache = new LongObjectHashMap<>(2048);
+
+    // Dense mirror of meshCache for the per-frame scan. The scan visits
+    // ~16.6k chunks in distance order, and a hash probe per chunk cost
+    // 3.2ms/frame (measured scnSplit mesh=3.2) - random access into a
+    // 13k-entry table. A 256x256 array indexed by (cx&255, cz&255) is
+    // 512KB and sequential-ish; the loaded world at rd 64 spans 129
+    // chunks, so two live chunks can never collide in it. The key
+    // array guards against a stale slot from an evicted chunk.
+    private static final int GRID = 256;
+    private static final int GRID_MASK = GRID - 1;
+    private final ChunkMesh[] meshGrid = new ChunkMesh[GRID * GRID];
+    private final long[] meshGridKey = new long[GRID * GRID];
+    // Dense copies of the mesh vertical bounds so the frustum test never
+    // has to touch the (scattered) ChunkMesh objects for culled chunks.
+    private final float[] gridMinY = new float[GRID * GRID];
+    private final float[] gridMaxY = new float[GRID * GRID];
+
+    // Build candidates collected by the scan (loaded but unmeshed), sorted
+    // by squared distance so the nearest get built first.
+    private static final int MAX_SCAN_CELLS = (GRID * GRID);
+    private final Chunk[] candChunk = new Chunk[MAX_SCAN_CELLS];
+    private final int[] candCx = new int[MAX_SCAN_CELLS];
+    private final int[] candCz = new int[MAX_SCAN_CELLS];
+    private final long[] candSort = new long[MAX_SCAN_CELLS];
+
+    private static int gridIndex(int cx, int cz) {
+        return ((cx & GRID_MASK) << 8) | (cz & GRID_MASK);
+    }
+    private void gridPut(long key, ChunkMesh m) {
+        int i = gridIndex((int) (key >> 32), (int) (key & 0xFFFFFFFFL));
+        meshGrid[i] = m;
+        meshGridKey[i] = key;
+        gridMinY[i] = m.minY();
+        gridMaxY[i] = m.maxY();
+    }
+    private void gridRemove(long key) {
+        int i = gridIndex((int) (key >> 32), (int) (key & 0xFFFFFFFFL));
+        if (meshGridKey[i] == key) {
+            meshGrid[i] = null;
+            meshGridKey[i] = GRID_EMPTY_KEY;
+        }
+    }
+    private static final long GRID_EMPTY_KEY = Long.MIN_VALUE;
+    private ChunkMesh gridGet(int cx, int cz, long key) {
+        int i = gridIndex(cx, cz);
+        return meshGridKey[i] == key ? meshGrid[i] : null;
+    }
     private final ConcurrentLinkedQueue<PendingMesh> pendingUpdates = new ConcurrentLinkedQueue<>();
 
     public int getMeshCount() { return meshCache.size(); }
@@ -179,12 +240,15 @@ public class Renderer {
 
     private void setupShaders() {
         shader = new ShaderProgram(ShaderSources.CHUNK_VERT, ShaderSources.CHUNK_FRAG);
+        cutoutShader = new ShaderProgram(ShaderSources.CHUNK_VERT, ShaderSources.CHUNK_FRAG_CUTOUT);
         cloudShader = new ShaderProgram(ShaderSources.CLOUD_VERT, ShaderSources.CLOUD_FRAG);
     }
 
     private void cacheUniforms() {
         shader.use();
         shader.uniform1i("blockTexture", 0);
+        cutoutShader.use();
+        cutoutShader.uniform1i("blockTexture", 0);
         net.openvoxel.engine.gfx.Gfx.get().useProgram(null);
     }
 
@@ -307,6 +371,16 @@ public class Renderer {
         float effDay = day * (1f - 0.35f * overcast);
         currentDayFactor = effDay;
         shader.uniform1f("uDayFactor", effDay);
+
+        // glUniform* writes to the CURRENTLY BOUND program, so the cutout
+        // shader's uniforms must be set while it is bound.
+        cutoutShader.use();
+        matBuffer.clear(); projection.get(matBuffer);
+        cutoutShader.uniformMatrix4("projection", matBuffer);
+        matBuffer.clear(); view.get(matBuffer);
+        cutoutShader.uniformMatrix4("view", matBuffer);
+        cutoutShader.uniform1f("uDayFactor", effDay);
+        shader.use();
         RenderStats.ms[RenderStats.SKY] = (System.nanoTime() - t0) / 1_000_000f;
 
         long tDrain0 = System.nanoTime();
@@ -336,6 +410,7 @@ public class Renderer {
             net.openvoxel.engine.gfx.OpenGLGfx.uploadDeferred = false;
 
             ChunkMesh oldMesh = meshCache.remove(pm.key);
+            gridRemove(pm.key);
             long tDel0 = System.nanoTime();
             if (oldMesh != null) oldMesh.delete();
             float delMs = (System.nanoTime() - tDel0) / 1_000_000f;
@@ -349,6 +424,10 @@ public class Renderer {
             float allocPre = RenderStats.drainAllocMs;
             float attribPre = RenderStats.drainAttribMs;
             float subPre = RenderStats.drainSubMs;
+        float flushPre = RenderStats.drainFlushMs;
+        long bytesPre = RenderStats.drainBytes;
+        float legAPre = RenderStats.drainLegAllocMs;
+        float legSPre = RenderStats.drainLegSubMs;
             long tCtor0 = System.nanoTime();
             mesh = new ChunkMesh();
             float ctorMs = (System.nanoTime() - tCtor0) / 1_000_000f;
@@ -359,6 +438,9 @@ public class Renderer {
         }
         for (ChunkMesher.Piece p : pm.result.translucent) {
             mesh.addTranslucent(p.texture, p.verts);
+        }
+        for (ChunkMesher.Piece p : pm.result.cutout) {
+            mesh.addCutout(p.texture, p.verts);
         }
             long tAddsEnd = System.nanoTime();
 
@@ -379,6 +461,7 @@ public class Renderer {
                 break;
             }
             mesh.setBounds(pm.result.minY, pm.result.maxY);
+        mesh.setSolid(pm.result.solid);
 
             ChunkMesher.releaseMeshArrays(pm.result);
             arraysReleased = true;
@@ -392,6 +475,7 @@ public class Renderer {
             if (upMs > RenderStats.drainUpMaxMs) RenderStats.drainUpMaxMs = upMs;
             RenderStats.drainUploads++;
             meshCache.put(pm.key, mesh);
+        gridPut(pm.key, mesh);
             mesh.blockVersionAtBuild = pm.result.blockVersionAtBuild;
             meshStates.remove(pm.key);
             consumeDirtyAgain(pm.key, pm.cx, pm.cz);
@@ -407,8 +491,8 @@ public class Renderer {
                 System.err.println(String.format(
                         "[renderer] slow drain iter %.1fms: delete=%.1f upload=%.1f"
                         + " [create=%.1f copy=%.1f upW=%.1f alloc=%.1f"
-                        + " attrib=%.1f sub=%.1f mid=%.1f tail=%.1f midcpu=%.1f"
-                        + " ctor=%.1f glue=%.1f]"
+            + " attrib=%.1f sub=%.1f flush=%.1f mid=%.1f tail=%.1f midcpu=%.1f"
+            + " ctor=%.1f glue=%.1f bytes=%d legA=%.1f legS=%.1f]"
                         + " gcDelta=%d chunk=%d,%d",
                         delMs + upMs, delMs, upMs,
                         RenderStats.drainCreateMs - createPre,
@@ -417,7 +501,11 @@ public class Renderer {
                         RenderStats.drainAllocMs - allocPre,
                         RenderStats.drainAttribMs - attribPre,
                         RenderStats.drainSubMs - subPre,
-                        midMs, tailMs, midCpuMs, ctorMs, iterResid,
+            RenderStats.drainFlushMs - flushPre,
+            midMs, tailMs, midCpuMs, ctorMs, iterResid,
+            RenderStats.drainBytes - bytesPre,
+            RenderStats.drainLegAllocMs - legAPre,
+            RenderStats.drainLegSubMs - legSPre,
                         gcNow - lastGcCountSeen, pm.cx, pm.cz));
                 lastGcCountSeen = gcNow;
             }
@@ -495,6 +583,10 @@ public class Renderer {
             }
             deferredInvalidationSet.remove(k);
         }
+        // One flush for every store write this drain, instead of one per
+        // mesh: each glFlushMappedBufferRange syncs with the in-flight
+        // frame (20-44ms measured per write).
+        net.openvoxel.engine.gfx.OpenGLGfx.flushPersistPending();
         tDrain1 = System.nanoTime();
         RenderStats.ms[RenderStats.DRAIN] = (tDrain1 - tDrain0) / 1_000_000f;
         RenderStats.genInvalidated = invalidated;
@@ -503,45 +595,126 @@ public class Renderer {
         int pendingNow = pendingUpdates.size() + pendingEditUpdates.size();
         RenderStats.genQueue = pendingNow;
         int buildsThisFrame = 0;
-        int[][] offsets = getOffsetsSortedByDistance(renderRadius);
         long tDrawAccum = 0;
 
         boolean profileDrawSplit = net.openvoxel.engine.ui.DebugOverlay.isVisible();
         org.joml.Vector3d camPos = camera.getPosition();
         double camX = camPos.x, camY = camPos.y, camZ = camPos.z;
-        transQueueLen = 0;
+        visibleOpaque.clear();
+        visibleTrans.clear();
+        visibleCutout.clear();
+        // Chunk offsets now live in the vertex (chunkXZ); the uniform carries
+        // only the camera's chunk index + eye-relative Y, set once per frame.
+        shader.uniform3f("uChunkOffset", cameraChunkX,
+                (float) -(camY + Camera.EYE_OFFSET), cameraChunkZ);
+        shader.uniform4f("uCamFrac",
+                (float) (camX - cameraChunkX * (double) Chunk.SIZE),
+                (float) (camZ - cameraChunkZ * (double) Chunk.SIZE), 0f, 0f);
+        cutoutShader.use();
+        cutoutShader.uniform3f("uChunkOffset", cameraChunkX,
+            (float) -(camY + Camera.EYE_OFFSET), cameraChunkZ);
+        cutoutShader.uniform4f("uCamFrac",
+            (float) (camX - cameraChunkX * (double) Chunk.SIZE),
+            (float) (camZ - cameraChunkZ * (double) Chunk.SIZE), 0f, 0f);
+        shader.use();
 
-        for (int i = 0; i < offsets.length; i++) {
-            int dx = offsets[i][0], dz = offsets[i][1];
-            int cx = cameraChunkX + dx, cz = cameraChunkZ + dz;
-
-            Chunk chunk = world.getChunkIfLoaded(cx, cz);
-            if (chunk == null) continue;
-
+        // Pass 1 - visibility, in grid-sequential order.
+        // The distance-sorted walk scattered every probe across the 1MB
+        // grid arrays (a cache miss per chunk, ~185ns/iteration).
+        // Iterating cz innermost makes the grid index step by 1, so the
+        // whole pass streams.
+        int candCount = 0;
+        // No permit free => nothing can be submitted this frame, so don't
+        // even probe the world for build candidates (~6k chunk-table
+        // lookups per frame during the load).
+        boolean canBuild = genMeshPermits.availablePermits() > 0;
+        long tP1a = System.nanoTime();
+        // Flood fill from the camera chunk. A fully-opaque chunk is an
+        // occluder: it is drawn, but we do not expand past it, so everything
+        // hidden behind it is never tested or drawn. Non-occluders expand to
+        // all four neighbours (the frustum is convex, but a chunk outside it
+        // can still be the only path to one inside it).
+        int R = renderRadius;
+        int W = 2 * R + 1;
+        int cells = W * W;
+        if (fillVisit.length < cells) {
+            fillVisit = new int[cells];
+            fillQx = new int[cells];
+            fillQz = new int[cells];
+        }
+        int stamp = ++fillStamp;
+        int head = 0, tail = 0;
+        fillQx[tail] = 0; fillQz[tail] = 0; tail++;
+        fillVisit[R * W + R] = stamp;
+        while (head < tail) {
+            int dx = fillQx[head], dz = fillQz[head]; head++;
+            int cx = cameraChunkX + dx;
+            int cz = cameraChunkZ + dz;
             long key = pack(cx, cz);
-            ChunkMesh mesh = meshCache.get(key);
-
-            if (mesh == null && !meshStates.contains(key)
-                    && buildsThisFrame < MAX_BUILDS_PER_FRAME
-                    && neighborsReady(cx, cz)
-                    && meshStates.add(key)) {
-                if (submitMeshBuild(cx, cz, chunk, false)) {
-                    buildsThisFrame++;
-                } else {
-                    meshStates.remove(key);
+            int gi = gridIndex(cx, cz);
+            ChunkMesh gm = meshGrid[gi];
+            boolean occluder = false;
+            if (gm != null && meshGridKey[gi] == key) {
+                collectIfVisible(gm, cx, cz, camX, camY, camZ, frustum,
+                    gridMinY[gi], gridMaxY[gi]);
+                occluder = gm.isSolid();
+            } else if (canBuild) {
+                // Not meshed. Only a loaded chunk is a build candidate.
+                Chunk c = world.getChunkIfLoaded(cx, cz);
+                if (c != null) {
+                    candChunk[candCount] = c;
+                    candCx[candCount] = cx;
+                    candCz[candCount] = cz;
+                    candSort[candCount] = ((long) (dx * dx + dz * dz) << 32) | candCount;
+                    candCount++;
                 }
             }
-
-            if (mesh != null) {
-                long tD0 = profileDrawSplit ? System.nanoTime() : 0L;
-                drawMeshIfVisible(mesh, cx, cz, camX, camY, camZ, frustum,
-                        ChunkMesh::drawOpaque);
-                if (profileDrawSplit) tDrawAccum += System.nanoTime() - tD0;
+            if (occluder) continue;
+            for (int n = 0; n < 4; n++) {
+                int nx = dx + FILL_DX[n], nz = dz + FILL_DZ[n];
+                if (nx < -R || nx > R || nz < -R || nz > R) continue;
+                int vi = (nx + R) * W + (nz + R);
+                if (fillVisit[vi] == stamp) continue;
+                fillVisit[vi] = stamp;
+                fillQx[tail] = nx; fillQz[tail] = nz; tail++;
             }
         }
+        RenderStats.scanCandidates = candCount;
+        long tP1b = System.nanoTime();
+        RenderStats.scanPass1Ms = (tP1b - tP1a) / 1_000_000f;
+
+        // Pass 2 - builds, nearest first, over ONLY the candidates pass 1
+        // collected. Walking the full distance-sorted offset table here
+        // cost a second 16.6k-iteration pass on every frame of the world
+        // load (which is where the profile samples are taken).
+        // If every mesh permit is already in flight, nothing can be
+        // submitted this frame - skip the sort and the whole candidate
+        // walk (it was 1.6-2.4ms/frame while the load was running,
+        // submitting zero builds).
+        if (candCount > 0) {
+            Arrays.sort(candSort, 0, candCount);
+            for (int i = 0; i < candCount && buildsThisFrame < MAX_BUILDS_PER_FRAME; i++) {
+                if (genMeshPermits.availablePermits() <= 0) break;
+                int ci = (int) (candSort[i] & 0xFFFFFFFFL);
+                int cx = candCx[ci], cz = candCz[ci];
+                long key = pack(cx, cz);
+                if (!meshStates.contains(key)
+                    && neighborsReady(cx, cz)
+                    && meshStates.add(key)) {
+                    if (submitMeshBuild(cx, cz, candChunk[ci], false)) {
+                        buildsThisFrame++;
+                    } else {
+                        meshStates.remove(key);
+                    }
+                }
+            }
+        }
+        RenderStats.scanBuildMs = (System.nanoTime() - tP1b) / 1_000_000f;
         long tScan1 = System.nanoTime();
         RenderStats.ms[RenderStats.SCAN] = (tScan1 - tDrain1 - tDrawAccum) / 1_000_000f;
-        RenderStats.ms[RenderStats.DRAW] = tDrawAccum / 1_000_000f;
+    long tDraw0 = System.nanoTime();
+    drawOpaquePass();
+    RenderStats.ms[RenderStats.DRAW] = (System.nanoTime() - tDraw0) / 1_000_000f;
         RenderStats.genBuilt = buildsThisFrame;
         staleMeshWatchdog();
 
@@ -553,10 +726,10 @@ public class Renderer {
         }
         if (extraRenderHook != null) extraRenderHook.accept(projection, view);
 
-        drawPass(ChunkMesh::drawTranslucent);
-        RenderStats.ms[RenderStats.TRANS] = (System.nanoTime() - tScan1) / 1_000_000f;
+    long tTrans0 = System.nanoTime();
+        drawTranslucentPass();
+    RenderStats.ms[RenderStats.TRANS] = (System.nanoTime() - tTrans0) / 1_000_000f;
         long tClouds0 = System.nanoTime();
-        net.openvoxel.engine.gfx.Gfx.get().useProgram(null);
 
         drawClouds(projection, view, effDay, overcast);
         RenderStats.ms[RenderStats.CLOUDS] = (System.nanoTime() - tClouds0) / 1_000_000f;
@@ -611,54 +784,124 @@ public class Renderer {
         net.openvoxel.engine.ui.GLUIRenderer.restore3DRendering();
     }
 
-    private void drawPass(java.util.function.Consumer<ChunkMesh> drawer) {
+    private void drawTranslucentPass() {
         net.openvoxel.engine.gfx.Gfx.get().setBlend(true);
         net.openvoxel.engine.gfx.Gfx.get().setPolygonOffset(-1f, true);
+        net.openvoxel.engine.gfx.Gfx.get().setCullFace(true);
+        // Back-to-front: translucent surfaces must blend far-to-near.
+        visibleTrans.sort((a, b) -> Float.compare(b.sortDistSq, a.sortDistSq));
 
-        shader.use();
+        cutoutShader.use();
         long t0 = System.nanoTime();
-        for (int i = 0; i < transQueueLen; i++) {
-            TransItem ti = transQueue.get(i);
-            uploadChunkOffset(ti.relX, ti.relY, ti.relZ);
-            ti.mesh.setProgram(shader.handle());
-            drawer.accept(ti.mesh);
-        }
+        drawBatched(visibleTrans, 2, cutoutShader);
         net.openvoxel.engine.gfx.Gfx.get().setPolygonOffset(-1f, false);
+        net.openvoxel.engine.gfx.Gfx.get().setCullFace(false);
         net.openvoxel.engine.gfx.Gfx.get().setBlend(false);
         net.openvoxel.engine.gfx.Gfx.get().useProgram(null);
         RenderStats.transDrawMs = (System.nanoTime() - t0) / 1_000_000f;
     }
 
-    private void drawMeshIfVisible(ChunkMesh mesh, int cx, int cz,
-                                   double camX, double camY, double camZ,
-                                   org.joml.FrustumIntersection frustum,
-                                   java.util.function.Consumer<ChunkMesh> drawer) {
+    private void drawOpaquePass() {
+        // Chunk geometry is wound CCW-outward; culling the back faces halves
+        // the rasterised fragments (and the cutout pass has no early-z).
+        net.openvoxel.engine.gfx.Gfx.get().setCullFace(true);
+        // Front-to-back: nearest chunk first so early-z rejects the fragments
+        // of everything hidden behind it. The list is in grid order otherwise.
+        visibleOpaque.sort((a, b) -> Float.compare(a.sortDistSq, b.sortDistSq));
+        // The main opaque shader has no discard, so the GPU can run early-z.
+        drawBatched(visibleOpaque, 0, shader);
+        // Cutout (alpha-tested) foliage: own shader with discard, own pass.
+        if (!visibleCutout.isEmpty()) {
+            // Leaves emit only ONE face per shared leaf-to-leaf plane (faces
+            // 0/3/5), relying on that single quad being visible from both
+            // sides. Culling would hide it from the opposite side.
+            net.openvoxel.engine.gfx.Gfx.get().setCullFace(false);
+            visibleCutout.sort((a, b) -> Float.compare(a.sortDistSq, b.sortDistSq));
+            cutoutShader.use();
+            drawBatched(visibleCutout, 1, cutoutShader);
+            shader.use();
+            net.openvoxel.engine.gfx.Gfx.get().setCullFace(true);
+        }
+        net.openvoxel.engine.gfx.Gfx.get().setCullFace(false);
+    }
+
+    /** Frustum-tests one chunk and, if visible, queues it for the draw passes. */
+    private void collectIfVisible(ChunkMesh mesh, int cx, int cz,
+                                  double camX, double camY, double camZ,
+                                  org.joml.FrustumIntersection frustum,
+                                  float minY, float maxY) {
         RenderStats.chunksTested++;
 
         float relX = (float) (cx * (double) Chunk.SIZE - camX);
         float relY = (float) -(camY + Camera.EYE_OFFSET); // origin = eye
         float relZ = (float) (cz * (double) Chunk.SIZE - camZ);
 
-        float yLo = relY + mesh.minY();
-        float yHi = relY + mesh.maxY();
+        float yLo = relY + minY;
+        float yHi = relY + maxY;
         if (!frustum.testAab(relX, yLo, relZ,
                 relX + Chunk.SIZE, yHi, relZ + Chunk.SIZE)) {
             return;
         }
         RenderStats.chunksDrawn++;
-        uploadChunkOffset(relX, relY, relZ);
+        mesh.sortDistSq = relX * relX + relZ * relZ;
         mesh.setProgram(shader.handle());
-        drawer.accept(mesh);
+        if (!mesh.opaqueBatches().isEmpty()) visibleOpaque.add(mesh);
+        if (mesh.hasCutout()) visibleCutout.add(mesh);
+        if (mesh.hasTranslucent()) visibleTrans.add(mesh);
+    }
 
-        if (mesh.hasTranslucent()) {
-            if (transQueueLen == transQueue.size()) transQueue.add(new TransItem());
-            TransItem ti = transQueue.get(transQueueLen++);
-            ti.mesh = mesh; ti.relX = relX; ti.relY = relY; ti.relZ = relZ;
+    /** Draws the queued chunks grouped by texture, collapsing each group into
+     *  one indirect multi-draw where the backend supports it. */
+private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgram prog) {
+        if (meshes.isEmpty()) return;
+        groupTex.clear();
+        for (int i = 0; i < groupMesh.size(); i++) groupMesh.get(i).clear();
+        for (int mi = 0; mi < meshes.size(); mi++) {
+            java.util.List<ChunkMesh.Batch> bs = kind == 2
+                ? meshes.get(mi).transBatches()
+                : (kind == 1 ? meshes.get(mi).cutoutBatches() : meshes.get(mi).opaqueBatches());
+            for (int bi = 0; bi < bs.size(); bi++) {
+                ChunkMesh.Batch b = bs.get(bi);
+                if (b.vertexCount <= 0) continue;
+                RenderStats.frameVerts += b.vertexCount;
+                if (kind == 2) RenderStats.frameVertsTrans += b.vertexCount;
+                else if (kind == 1) RenderStats.frameVertsCutout += b.vertexCount;
+                else RenderStats.frameVertsOpaque += b.vertexCount;
+                if (kind == 2) RenderStats.transDraws++; else RenderStats.drawCalls++;
+                int gi = groupIndexOf(b.texture);
+                groupMesh.get(gi).add(b.mesh);
+            }
+        }
+        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+        boolean md = gfx.supportsMultiDraw();
+        for (int gi = 0; gi < groupTex.size(); gi++) {
+                ChunkMesh.bindForDraw(groupTex.get(gi), prog.handle());
+            java.util.List<net.openvoxel.engine.gfx.GfxMesh> list = groupMesh.get(gi);
+            if (!md) {
+                for (int i = 0; i < list.size(); i++) gfx.drawMesh(list.get(i), false);
+                continue;
+            }
+            gfx.beginMultiDraw(ChunkMesh.PACKED);
+            for (int i = 0; i < list.size(); i++) {
+                if (!gfx.addMultiDraw(list.get(i))) {
+                    gfx.endMultiDraw();
+                    gfx.drawMesh(list.get(i), false);
+                    gfx.beginMultiDraw(ChunkMesh.PACKED);
+                }
+            }
+            gfx.endMultiDraw();
+            if (!list.isEmpty()) RenderStats.multiDrawCalls++;
         }
     }
 
-    private void uploadChunkOffset(float relX, float relY, float relZ) {
-        shader.uniform3f("uChunkOffset", relX, relY, relZ);
+    private int groupIndexOf(Texture tex) {
+        for (int i = 0; i < groupTex.size(); i++) {
+            if (groupTex.get(i) == tex) return i;
+        }
+        groupTex.add(tex);
+        while (groupMesh.size() < groupTex.size())
+            groupMesh.add(new java.util.ArrayList<>(64));
+        return groupTex.size() - 1;
     }
 
     public void invalidateChunk(int cx, int cz, boolean priority) {
@@ -746,6 +989,8 @@ public class Renderer {
 
     public void clearAllMeshes() {
         meshCache.removeIf((key, m) -> { m.delete(); return true; });
+        java.util.Arrays.fill(meshGrid, null);
+        java.util.Arrays.fill(meshGridKey, GRID_EMPTY_KEY);
         meshStates.clear();
         dirtyAgainGen.clear();
         dirtyAgainEdit.clear();
@@ -769,6 +1014,7 @@ public class Renderer {
         if (overlayMesh != null) net.openvoxel.engine.gfx.Gfx.get().deleteMesh(overlayMesh);
 
         shader.delete();
+        if (cutoutShader != null) cutoutShader.delete();
 
         for (BlockType block : BlockType.values()) {
             block.forEachTexture(Texture::cleanup);
@@ -1210,6 +1456,7 @@ public class Renderer {
             boolean far = Math.abs(cx - centerCx) > radius || Math.abs(cz - centerCz) > radius;
             if (far) {
                 mesh.delete();
+            gridRemove(key);
                 meshStates.remove(key);
                 dirtyAgainGen.remove(key);
                 dirtyAgainEdit.remove(key);
@@ -1217,27 +1464,6 @@ public class Renderer {
             }
             return far;
         });
-    }
-
-    private final Map<Integer, int[][]> radiusOffsetCache = new HashMap<>();
-
-    private int[][] getOffsetsSortedByDistance(int radius) {
-        int[][] cached = radiusOffsetCache.get(radius);
-        if (cached != null) return cached;
-
-        final int size = (radius * 2 + 1) * (radius * 2 + 1);
-        int[][] list = new int[size][2];
-        int idx = 0;
-        for (int dz = -radius; dz <= radius; dz++) {
-            for (int dx = -radius; dx <= radius; dx++) {
-                list[idx][0] = dx;
-                list[idx][1] = dz;
-                idx++;
-            }
-        }
-        Arrays.sort(list, Comparator.comparingInt(a -> a[0]*a[0] + a[1]*a[1]));
-        radiusOffsetCache.put(radius, list);
-        return list;
     }
 
     private boolean isCameraInLiquid() {

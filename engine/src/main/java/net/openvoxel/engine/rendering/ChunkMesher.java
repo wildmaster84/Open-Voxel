@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 public final class ChunkMesher {
-    static final int BYTES_PER_VERTEX = 16;
+    static final int BYTES_PER_VERTEX = 20;
     private static final int MAX_BATCH_VERTS = 65535 - 6;
     private static final float[] FACE_SHADE = { 1.0f, 0.5f, 0.6f, 0.6f, 0.8f, 0.8f };
     private static float faceShade(int face) {
@@ -103,6 +103,7 @@ public final class ChunkMesher {
     public static void releaseMeshArrays(Result r) {
         for (Piece p : r.opaque) { releaseArray(p.verts.data); releaseArray(p.verts.idx); }
         for (Piece p : r.translucent) { releaseArray(p.verts.data); releaseArray(p.verts.idx); }
+        for (Piece p : r.cutout) { releaseArray(p.verts.data); releaseArray(p.verts.idx); }
     }
 
     public static final class Piece {
@@ -147,21 +148,27 @@ public final class ChunkMesher {
     public static final class Result {
         public final List<Piece> opaque;
         public final List<Piece> translucent;
+    public final List<Piece> cutout;
         public final int[] neighborLightVersions = new int[4];
         public final int[] neighborBlockVersions = new int[4];
         public final int blockVersionAtBuild;
         public final float minY;
         public final float maxY;
-        Result(List<Piece> opaque, List<Piece> translucent,
+    /** True when every block in the chunk is an opaque non-air block - the
+     *  chunk is a solid occluder and nothing behind it can be seen through it. */
+    public final boolean solid;
+    Result(List<Piece> opaque, List<Piece> translucent, List<Piece> cutout,
                int[] neighborLightVersions, int[] neighborBlockVersions,
-               int blockVersionAtBuild, float minY, float maxY) {
+    int blockVersionAtBuild, float minY, float maxY, boolean solid) {
             this.opaque = opaque;
             this.translucent = translucent;
+        this.cutout = cutout;
             System.arraycopy(neighborLightVersions, 0, this.neighborLightVersions, 0, 4);
             System.arraycopy(neighborBlockVersions, 0, this.neighborBlockVersions, 0, 4);
             this.blockVersionAtBuild = blockVersionAtBuild;
             this.minY = minY;
             this.maxY = maxY;
+        this.solid = solid;
         }
     }
 
@@ -272,9 +279,13 @@ public final class ChunkMesher {
             ThreadLocal.withInitial(() -> new HashMap<>(16));
     private static final ThreadLocal<Map<Texture, Batch>> TL_TRANS =
             ThreadLocal.withInitial(() -> new HashMap<>(8));
+    private static final ThreadLocal<Map<Texture, Batch>> TL_CUTOUT =
+            ThreadLocal.withInitial(() -> new HashMap<>(8));
     private static final ThreadLocal<List<Batch>> TL_OV_OPAQUE =
             ThreadLocal.withInitial(() -> new ArrayList<>(0));
     private static final ThreadLocal<List<Batch>> TL_OV_TRANS =
+            ThreadLocal.withInitial(() -> new ArrayList<>(0));
+    private static final ThreadLocal<List<Batch>> TL_OV_CUTOUT =
             ThreadLocal.withInitial(() -> new ArrayList<>(0));
 
     public ChunkMesher(World world, LightEngine lightEngine) {
@@ -316,11 +327,16 @@ public final class ChunkMesher {
 
         Map<Texture, Batch> opaque = TL_OPAQUE.get(); opaque.clear();
         Map<Texture, Batch> trans  = TL_TRANS.get();  trans.clear();
+        Map<Texture, Batch> cutout = TL_CUTOUT.get(); cutout.clear();
         List<Batch> opaqueOverflow = TL_OV_OPAQUE.get(); opaqueOverflow.clear();
         List<Batch> transOverflow = TL_OV_TRANS.get();  transOverflow.clear();
+        List<Batch> cutoutOverflow = TL_OV_CUTOUT.get(); cutoutOverflow.clear();
 
         final int baseX = cx * Chunk.SIZE;
         final int baseZ = cz * Chunk.SIZE;
+        int solidCount = 0;
+        boolean anyTranslucent = false;
+        boolean anyCutout = false;
 
         for (int y = 0; y < Chunk.HEIGHT; y++) {
             for (int z = 0; z < Chunk.SIZE; z++) {
@@ -328,12 +344,12 @@ public final class ChunkMesher {
                     long state = chunk.getState(x, y, z);
                     int tid = BlockState.typeId(state);
                     if (tid == BlockType.AIR.getId()) continue;
+            solidCount++;
 
                     BlockType type = BlockType.fromId(tid);
                     if (type == BlockType.AIR) continue;
 
                     final int wx = baseX + x, wy = y, wz = baseZ + z;
-                    boolean translucentBlock = type.renderLayer() == RenderLayer.TRANSLUCENT;
 
                     float topOffset = 0f;
                     if (type.isLiquid() && !ctx.isLiquidAt(wx, y + 1, wz)
@@ -341,9 +357,11 @@ public final class ChunkMesher {
                         topOffset = BlockState.liquidSurfaceHeight(state) - 1f;
                     }
 
+            // The draw pass comes from the TEXTURE's alpha, not the block type:
+            // semi-transparent pixels need blending, holes (alpha 0) need alpha
+            // testing, fully opaque needs neither. Nothing is opted in by hand.
             BlockModel model = type.getModel(state);
                     if (model != null) {
-                        Map<Texture, Batch> batchMap = translucentBlock ? trans : opaque;
                         boolean fireWallOnly = type == BlockType.FIRE
                                 && !isSolidState(ctx.neighbor(x, y, z, 1));
                         for (int q = 0; q < model.quads.length; q++) {
@@ -356,8 +374,14 @@ public final class ChunkMesher {
                             int cullFace = model.noCull ? -1 : model.quadFaces[q];
                             if (cullFace >= 0 && !shouldDrawFace(type, state, cullFace,
                                     ctx.neighbor(x, y, z, cullFace), missingMask)) continue;
-                            Batch b = roomFor(batchMap,
-                                    translucentBlock ? transOverflow : opaqueOverflow,
+                            int pass = passOf(tex);
+                            if (pass == 2) anyTranslucent = true;
+                            else if (pass == 1) anyCutout = true;
+                            Map<Texture, Batch> batchMap = pass == 2 ? trans
+                                    : (pass == 1 ? cutout : opaque);
+                            List<Batch> overflowList = pass == 2 ? transOverflow
+                                    : (pass == 1 ? cutoutOverflow : opaqueOverflow);
+                            Batch b = roomFor(batchMap, overflowList,
                                     tex, batchMap.get(tex.batchKey()));
                             emitModelQuad(ctx, b, model.quads[q], x, y, z, wx, wy, wz, cullFace, topOffset, type, tex);
                         }
@@ -373,7 +397,6 @@ public final class ChunkMesher {
                             quads = shape.quads(state);
                             quadFaces = shape.faceIndices(state);
                         }
-                        Map<Texture, Batch> batchMap = translucentBlock ? trans : opaque;
                         for (int q = 0; q < quads.length; q++) {
                             int face = (quadFaces != null) ? quadFaces[q] : faceForQuad(quads[q]);
                             if (face >= 0) {
@@ -382,8 +405,14 @@ public final class ChunkMesher {
                             }
                             Texture tex = type.getTextureForFace(face >= 0 ? face : 0, state);
                             if (tex == null) continue;
-                            Batch b = roomFor(batchMap,
-                                    translucentBlock ? transOverflow : opaqueOverflow,
+                            int pass = passOf(tex);
+                            if (pass == 2) anyTranslucent = true;
+                            else if (pass == 1) anyCutout = true;
+                            Map<Texture, Batch> batchMap = pass == 2 ? trans
+                                    : (pass == 1 ? cutout : opaque);
+                            List<Batch> overflowList = pass == 2 ? transOverflow
+                                    : (pass == 1 ? cutoutOverflow : opaqueOverflow);
+                            Batch b = roomFor(batchMap, overflowList,
                                     tex, batchMap.get(tex.batchKey()));
                             emitQuad(ctx, b, type, state, quads[q], face, x, y, z, wx, wy, wz, topOffset, tex);
                         }
@@ -400,6 +429,10 @@ public final class ChunkMesher {
         for (Map.Entry<Texture, Batch> e : trans.entrySet())
             t.add(new Piece(e.getKey(), e.getValue().toVerts()));
         for (Batch b : transOverflow) t.add(new Piece(b.texture, b.toVerts()));
+        List<Piece> c = new ArrayList<>(cutout.size() + cutoutOverflow.size());
+        for (Map.Entry<Texture, Batch> e : cutout.entrySet())
+            c.add(new Piece(e.getKey(), e.getValue().toVerts()));
+        for (Batch b : cutoutOverflow) c.add(new Piece(b.texture, b.toVerts()));
         float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         for (Piece pc : o) {
             if (pc.verts.minY < minY) minY = pc.verts.minY;
@@ -409,8 +442,15 @@ public final class ChunkMesher {
             if (pc.verts.minY < minY) minY = pc.verts.minY;
             if (pc.verts.maxY > maxY) maxY = pc.verts.maxY;
         }
+        for (Piece pc : c) {
+            if (pc.verts.minY < minY) minY = pc.verts.minY;
+            if (pc.verts.maxY > maxY) maxY = pc.verts.maxY;
+        }
         if (minY > maxY) { minY = 0f; maxY = 0f; } 
-        return new Result(o, t, neighborLightVersions, neighborBlockVersions, blockVersionAtBuild, minY, maxY);
+        boolean solid = !anyTranslucent && !anyCutout
+            && solidCount == Chunk.SIZE * Chunk.HEIGHT * Chunk.SIZE;
+        return new Result(o, t, c, neighborLightVersions, neighborBlockVersions,
+            blockVersionAtBuild, minY, maxY, solid);
     }
 
     private static Batch roomFor(Map<Texture, Batch> map, List<Batch> overflow,
@@ -424,6 +464,18 @@ public final class ChunkMesher {
             map.put(tex.batchKey(), b);
         }
         return b;
+    }
+
+    /**
+     * Draw pass chosen from the TEXTURE's alpha, not the block type:
+     * 2 = translucent (any semi-transparent pixel, needs blending),
+     * 1 = cutout (holes only, needs alpha testing),
+     * 0 = opaque (fully opaque, no discard so early-z works).
+     */
+    private static int passOf(Texture tex) {
+        if (tex.hasSemiTransparency()) return 2;
+        if (tex.hasTransparency()) return 1;
+        return 0;
     }
 
     private static int faceForQuad(float[] v) {
@@ -538,6 +590,8 @@ public final class ChunkMesher {
             b.data[p + 13] = (byte) quant8(skylight);
             b.data[p + 14] = (byte) quant8(blockLight);
             b.data[p + 15] = 0;
+        putU16(b.data, p + 16, ctx.cx + 32768);
+        putU16(b.data, p + 18, ctx.cz + 32768);
             b.size += BYTES_PER_VERTEX;
         }
         if (dedupe) {
@@ -633,6 +687,8 @@ public final class ChunkMesher {
             b.data[p + 13] = (byte) quant8(skylight);
             b.data[p + 14] = (byte) quant8(blockLight);
             b.data[p + 15] = 0;
+        putU16(b.data, p + 16, ctx.cx + 32768);
+        putU16(b.data, p + 18, ctx.cz + 32768);
             b.size += BYTES_PER_VERTEX;
         }
         if (dedupe) {

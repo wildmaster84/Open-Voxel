@@ -9,6 +9,7 @@ public final class ShaderSources {
         "layout(location = 1) in vec2 texCoord;\n" +
         "layout(location = 2) in float texLayer;\n" +
         "layout(location = 3) in vec4 lightPack;\n" +
+        "layout(location = 4) in vec2 chunkXZ;\n" +
         "out vec2 vTexCoord;\n" +
         "out float vLayer;\n" +
         "out float vAO;\n" +
@@ -17,9 +18,14 @@ public final class ShaderSources {
         "uniform mat4 projection;\n" +
         "uniform mat4 view;\n" +
         "uniform vec3 uChunkOffset;\n" +
+        "uniform vec4 uCamFrac;\n" +
         "void main() {\n" +
+        "  vec2 cc = floor(chunkXZ * 65535.0 + 0.5) - 32768.0;\n" +
         "  vec3 localPos = vec3(position.x * 16.0, position.y * 512.0, position.z * 16.0);\n" +
-        "  gl_Position = projection * view * vec4(localPos + uChunkOffset, 1.0);\n" +
+        "  localPos.x += (cc.x - uChunkOffset.x) * 16.0 - uCamFrac.x;\n" +
+        "  localPos.y += uChunkOffset.y;\n" +
+        "  localPos.z += (cc.y - uChunkOffset.z) * 16.0 - uCamFrac.y;\n" +
+        "  gl_Position = projection * view * vec4(localPos, 1.0);\n" +
         "  vTexCoord = texCoord;\n" +
         "  vLayer = texLayer * 65535.0;\n" +
         "  vAO = lightPack.x;\n" +
@@ -27,6 +33,29 @@ public final class ShaderSources {
         "  vBlockLight = lightPack.z;\n" +
         "}";
     public static final String CHUNK_FRAG =
+        "#version 330 core\n" +
+        "in vec2 vTexCoord;\n" +
+        "in float vLayer;\n" +
+        "in float vAO;\n" +
+        "in float vSkylight;\n" +
+        "in float vBlockLight;\n" +
+        "out vec4 FragColor;\n" +
+        "uniform sampler2DArray blockTexture;\n" +
+        "uniform float uFrameOffset;\n" +
+        "uniform float uDayFactor;\n" +
+        "void main() {\n" +
+        "  vec4 tex = texture(blockTexture, vec3(vTexCoord.xy, vLayer + uFrameOffset));\n" +
+        "  float ao = clamp(vAO, 0.0, 1.0);\n" +
+        "  float brightness = max(vSkylight * (0.2 + 0.8 * uDayFactor), vBlockLight) * ao;\n" +
+        "  brightness = max(brightness, 0.12);\n" +
+        "  FragColor = vec4(tex.rgb * brightness, tex.a);\n" +
+        "}";
+
+    /** Same as CHUNK_FRAG but with the alpha test. Used only by the cutout
+     *  (foliage) and translucent passes - a discard in the shader disables
+     *  early-z for every fragment it shades, so the main opaque pass must
+     *  not use this one. */
+    public static final String CHUNK_FRAG_CUTOUT =
         "#version 330 core\n" +
         "in vec2 vTexCoord;\n" +
         "in float vLayer;\n" +

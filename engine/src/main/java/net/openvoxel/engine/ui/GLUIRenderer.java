@@ -160,6 +160,10 @@ public class GLUIRenderer {
     }
 
     public static void setup2DRendering(int windowWidth, int windowHeight) {
+        // Re-entrant: a nested setup (HUD inside the frame's UI pass) keeps
+        // the outer pass's projection/matrix/batch so everything flushes
+        // once instead of once per HUD.
+        if (passDepth++ > 0) return;
         if (!initialized) initializeFont();
         ensureBatchResources();
         currentWindowW = windowWidth;
@@ -186,11 +190,16 @@ public class GLUIRenderer {
     }
 
     public static void restore3DRendering() {
+        if (--passDepth > 0) return;
+        passDepth = 0;
         flush();
         Gfx gfx = Gfx.get();
         gfx.setBlend(false);
         gfx.setDepthTest(true);
     }
+
+    /** Nesting depth of setup2DRendering/restore3DRendering. */
+    private static int passDepth;
 
     private static final java.util.ArrayDeque<Matrix4f> mvFree = new java.util.ArrayDeque<>();
 

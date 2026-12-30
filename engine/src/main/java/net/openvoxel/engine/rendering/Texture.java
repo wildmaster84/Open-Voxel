@@ -169,19 +169,34 @@ public class Texture {
     }
 
     private int avgColor = 0x808080;
+    private boolean hasTransparency;
+    private boolean hasSemiTransparency;
+
+    /** True if any pixel of the texture is not fully opaque (alpha-tested block). */
+    public boolean hasTransparency() { return hasTransparency; }
+
+    /** True if any pixel is partially transparent (0 < alpha < 255) - needs blending. */
+    public boolean hasSemiTransparency() { return hasSemiTransparency; }
 
     private void computeAverageColor() {
         if (pendingPixels == null || width <= 0 || height <= 0) return;
         long rs = 0, gs = 0, bs = 0, n = 0;
         int pixels = width * height;
+        boolean alpha = false;
+        boolean semi = false;
         for (int i = 0; i < pixels; i++) {
             int off = pendingPixelOffset + i * 4;
-            if ((pendingPixels.get(off + 3) & 0xFF) <= 127) continue;
+            int a = pendingPixels.get(off + 3) & 0xFF;
+            if (a < 255) alpha = true;
+            if (a > 0 && a < 255) semi = true;
+            if (a <= 127) continue;
             rs += pendingPixels.get(off) & 0xFF;
             gs += pendingPixels.get(off + 1) & 0xFF;
             bs += pendingPixels.get(off + 2) & 0xFF;
             n++;
         }
+        hasTransparency = alpha;
+        hasSemiTransparency = semi;
         if (n > 0) avgColor = (int) (((rs / n) << 16) | ((gs / n) << 8) | (bs / n));
     }
 

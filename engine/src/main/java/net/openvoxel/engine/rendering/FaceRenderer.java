@@ -17,11 +17,11 @@ public class FaceRenderer {
 	    { 0, 0, 1}, { 0, 0, 1}, { 0, 1, 0}, { 0, 1, 0}, { 0, 1, 0}, { 0, 1, 0}
 	};
 	public enum FaceVertices {
-        TOP(new float[]{0,1,0,0,0,1,1,0,1,0,1,1,1,1,1,0,1,0,0,0,1,1,1,1,1,0,1,1,0,1}),
+        TOP(new float[]{0,1,0,0,0,0,1,1,0,1,1,1,1,1,1,0,1,0,0,0,1,1,1,1,1,1,1,0,1,0}),
         BOTTOM(new float[]{0,0,0,0,0,1,0,0,1,0,1,0,1,1,1,0,0,0,0,0,1,0,1,1,1,0,0,1,0,1}),
         LEFT(new float[]{0,0,0,0,0,0,0,1,1,0,0,1,1,1,1,0,0,0,0,0,0,1,1,1,1,0,1,0,0,1}),
-        RIGHT(new float[]{1,0,0,0,0,1,0,1,1,0,1,1,1,1,1,1,0,0,0,0,1,1,1,1,1,1,1,0,0,1}),
-        FRONT(new float[]{0,0,0,0,0,1,0,0,1,0,1,1,0,1,1,0,0,0,0,0,1,1,0,1,1,0,1,0,0,1}),
+        RIGHT(new float[]{1,0,0,0,0,1,1,0,0,1,1,1,1,1,1,1,0,0,0,0,1,1,1,1,1,1,0,1,1,0}),
+        FRONT(new float[]{0,0,0,0,0,0,1,0,0,1,1,1,0,1,1,0,0,0,0,0,1,1,0,1,1,1,0,0,1,0}),
         BACK(new float[]{0,0,1,0,0,1,0,1,1,0,1,1,1,1,1,0,0,1,0,0,1,1,1,1,1,0,1,1,0,1});
     	
     	private final float[] vertices;
@@ -359,44 +359,44 @@ public class FaceRenderer {
         // Top face (full-width)
         quads.add(writeQuad(
             x0, 1f, z0,  x0, z0,
-            x1, 1f, z0,  x1, z0,
+            x0, 1f, z1,  x0, z1,
             x1, 1f, z1,  x1, z1,
-            x0, 1f, z1,  x0, z1
+            x1, 1f, z0,  x1, z0
         ));
         // Bottom face (full-width)
         quads.add(writeQuad(
             x0, 0f, z1,  x0, z1,
-            x1, 0f, z1,  x1, z1,
+            x0, 0f, z0,  x0, z0,
             x1, 0f, z0,  x1, z0,
-            x0, 0f, z0,  x0, z0
+            x1, 0f, z1,  x1, z1
         ));
         // Front face (the slab's outward face) - full height
         quads.add(writeQuad(
             x0, 0f, z0,  x0, 0f,
-            x1, 0f, z0,  x1, 0f,
+            x0, 1f, z0,  x0, 1f,
             x1, 1f, z0,  x1, 1f,
-            x0, 1f, z0,  x0, 1f
+            x1, 0f, z0,  x1, 0f
         ));
         // Back face (the slab's inward face) - full height
         quads.add(writeQuad(
             x1, 0f, z1,  x1, 0f,
-            x0, 0f, z1,  x0, 0f,
+            x1, 1f, z1,  x1, 1f,
             x0, 1f, z1,  x0, 1f,
-            x1, 1f, z1,  x1, 1f
+            x0, 0f, z1,  x0, 0f
         ));
         // Left side face
         quads.add(writeQuad(
             x0, 0f, z1,  z1, 0f,
-            x0, 0f, z0,  z0, 0f,
+            x0, 1f, z1,  z1, 1f,
             x0, 1f, z0,  z0, 1f,
-            x0, 1f, z1,  z1, 1f
+            x0, 0f, z0,  z0, 0f
         ));
         // Right side face
         quads.add(writeQuad(
             x1, 0f, z0,  z0, 0f,
-            x1, 0f, z1,  z1, 0f,
+            x1, 1f, z0,  z0, 1f,
             x1, 1f, z1,  z1, 1f,
-            x1, 1f, z0,  z0, 1f
+            x1, 0f, z1,  z1, 0f
         ));
         return quads;
     }

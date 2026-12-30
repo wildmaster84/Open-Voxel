@@ -17,9 +17,18 @@ public final class RenderStats {
     public static float gcMs;
 
     public static int chunksTested, chunksDrawn;
+    /** Vertices submitted this frame (all passes). */
+    public static long frameVerts;
+    /** Vertices per pass: opaque / cutout / translucent. */
+    public static long frameVertsOpaque, frameVertsCutout, frameVertsTrans;
+    public static int scanCandidates;
+    public static float scanPass1Ms, scanBuildMs;
+    public static float scanMeshMs, scanLookupMs, scanFrustumMs;
     public static int drawCalls, texBinds, uniIssued, uniSkipped;
     public static int arrayBinds;
     public static int transDraws;
+    /** Indirect multi-draw calls issued this frame (0 = backend fell back). */
+    public static int multiDrawCalls;
     public static float transDrawMs;
     public static int genQueue, genInvalidated, genBuilt;
     public static int drainUploads;
@@ -43,7 +52,15 @@ public final class RenderStats {
                 ? THREAD_MX.getCurrentThreadCpuTime() : 0L;
     }
     public static float drainAllocMs, drainAttribMs, drainSubMs;
+    public static float drainFenceMs;
+    /** Last measured wall-clock frame time (ms), set by the engine loop. */
+    public static float frameMs;
+    /** Per-frame phase split from the engine loop (ms): render, ui, tick, swap. */
+    public static float phaseRender, phaseUi, phaseTick, phaseSwap;
     public static float drainAllocMaxMs, drainAttribMaxMs, drainSubMaxMs;
+    public static float drainFlushMs, drainFlushMaxMs;
+    public static float drainLegAllocMs, drainLegSubMs;
+    public static long drainBytes;
     public static float drainCreateMs, drainCopyMs;
     public static float drainCreateMaxMs, drainCopyMaxMs;
 
@@ -72,7 +89,11 @@ public final class RenderStats {
         gcTotalAtFrameStart = t;
         java.util.Arrays.fill(ms, 0f);
         chunksTested = 0; chunksDrawn = 0;
+        frameVerts = 0;
+        frameVertsOpaque = 0; frameVertsCutout = 0; frameVertsTrans = 0;
+        scanMeshMs = 0; scanLookupMs = 0; scanFrustumMs = 0;
         drawCalls = 0; texBinds = 0; uniIssued = 0; uniSkipped = 0;
+        multiDrawCalls = 0;
         arrayBinds = 0;
         drainUploads = 0;
         drainUpMs = 0;
@@ -85,7 +106,9 @@ public final class RenderStats {
         drainBAddMs = 0; drainBAddMaxMs = 0;
         drainUpMaxMs = 0; drainDelMaxMs = 0;
         drainAllocMs = 0; drainAttribMs = 0; drainSubMs = 0;
+    drainFenceMs = 0;
         drainAllocMaxMs = 0; drainAttribMaxMs = 0; drainSubMaxMs = 0;
+    drainFlushMs = 0; drainFlushMaxMs = 0;
 drainCreateMs = 0; drainCopyMs = 0;
 drainCreateMaxMs = 0; drainCopyMaxMs = 0;
         transDraws = 0;
@@ -204,8 +227,23 @@ drainCreateMaxMs = 0; drainCopyMaxMs = 0;
             if (emaMs[i] >= 0.02f) sb.append(' ').append(SEC[i])
                     .append('=').append(String.format("%.2f", emaMs[i]));
         }
-        sb.append(" draws=").append(drawCalls).append(" trans=").append(transDraws)
+        sb.append(" draws=").append(drawCalls).append(" md=").append(multiDrawCalls)
+        .append(" trans=").append(transDraws)
           .append(" chunks=").append(chunksDrawn).append('/').append(chunksTested);
+        sb.append(" cand=").append(scanCandidates);
+        sb.append(" p1=").append(String.format("%.2f", scanPass1Ms))
+            .append(" pb=").append(String.format("%.2f", scanBuildMs))
+            .append(" built=").append(genBuilt).append(" up=").append(drainUploads);
+    sb.append(" fps=").append(String.format("%.0f",
+        frameMs > 0.01f ? 1000f / frameMs : 0f));
+    sb.append(" verts=").append(frameVerts / 1000).append('k');
+    sb.append(" vo=").append(frameVertsOpaque / 1000).append('k')
+      .append(" vc=").append(frameVertsCutout / 1000).append('k')
+      .append(" vt=").append(frameVertsTrans / 1000).append('k');
+    sb.append(" phR=").append(String.format("%.2f", phaseRender))
+      .append(" phU=").append(String.format("%.2f", phaseUi))
+      .append(" phT=").append(String.format("%.2f", phaseTick))
+      .append(" phS=").append(String.format("%.2f", phaseSwap));
         log(sb.toString());
     }
 

@@ -63,7 +63,7 @@ public class SettingsScreen extends Screen {
 
         HBox rdRow = box.addChild(new HBox(0, 0, 460, 24), 0);
         rdLabel = rdRow.addChild(new Label(0, 0, ""), 1);
-        rdRow.addChild(new Slider(0, 0, 260, 20, 2, 16, s.renderDistance, v -> {
+        rdRow.addChild(new Slider(0, 0, 260, 20, 2, 64, s.renderDistance, v -> {
             s.renderDistance = Math.round(v);
             updateLabels();
             VoxelEngine.getEngine().applyRenderDistance();

@@ -51,7 +51,7 @@ public final class Settings {
                 System.out.println("[settings] failed to load, using defaults: " + e);
                 return;
             }
-            renderDistance = clampInt(parseInt(p, "renderDistance", renderDistance), 2, 32);
+        renderDistance = clampInt(parseInt(p, "renderDistance", renderDistance), 2, 64);
             volume = clampInt(parseInt(p, "volume", volume), 0, 100);
             String r = p.getProperty("renderer");
             if (r != null && (r.equals("opengl") || r.equals("vulkan"))) renderer = r;
@@ -62,7 +62,7 @@ public final class Settings {
                 binds.put(action, code);
             }
         } else {
-            renderDistance = clampInt(launchRenderDistance, 2, 32);
+        renderDistance = clampInt(launchRenderDistance, 2, 64);
             save();
         }
     }

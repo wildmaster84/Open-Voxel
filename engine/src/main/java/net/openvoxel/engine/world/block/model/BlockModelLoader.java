@@ -488,6 +488,10 @@ public final class BlockModelLoader {
         if (rot != null) {
             for (float[] p : c) rotateCorner(rot, p);
         }
+        // Reverse the winding so the geometric normal points outward (CCW from
+        // outside), matching the slab/stair quads and GL's default front face.
+        float[] tc = c[1]; c[1] = c[3]; c[3] = tc;
+        float[] tt = t[1]; t[1] = t[3]; t[3] = tt;
         return quad(c[0][0],c[0][1],c[0][2], t[0][0],t[0][1],
                     c[1][0],c[1][1],c[1][2], t[1][0],t[1][1],
                     c[2][0],c[2][1],c[2][2], t[2][0],t[2][1],

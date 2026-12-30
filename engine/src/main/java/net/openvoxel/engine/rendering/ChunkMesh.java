@@ -11,12 +11,13 @@ public class ChunkMesh {
     private static final int STRIDE = ChunkMesher.BYTES_PER_VERTEX;
 
     static final Gfx.VertexLayout PACKED = new Gfx.VertexLayout(
-            new int[]{3, 2, 1, 4},
+            new int[]{3, 2, 1, 4, 2},
             new int[]{Gfx.VertexLayout.T_USHORT_NORM, Gfx.VertexLayout.T_USHORT_NORM,
-                    Gfx.VertexLayout.T_USHORT_NORM, Gfx.VertexLayout.T_UBYTE_NORM});
+                    Gfx.VertexLayout.T_USHORT_NORM, Gfx.VertexLayout.T_UBYTE_NORM,
+                    Gfx.VertexLayout.T_USHORT_NORM});
     private static long lastSlowAddNanos;
 
-    private static final class Batch {
+    static final class Batch {
         final Texture texture;
         final GfxMesh mesh;
         final int vertexCount;
@@ -28,10 +29,12 @@ public class ChunkMesh {
     }
 
     private final List<Batch> opaqueBatches = new ArrayList<>(4);
+    private final List<Batch> cutoutBatches = new ArrayList<>(2);
     private final List<Batch> transBatches  = new ArrayList<>(2);
 
     private float minY = 0f;
     private float maxY = net.openvoxel.engine.world.Chunk.HEIGHT;
+    public float sortDistSq;
 
     public int blockVersionAtBuild = -1;
 
@@ -42,8 +45,20 @@ public class ChunkMesh {
 
     public float minY() { return minY; }
     public float maxY() { return maxY; }
+    private boolean solid;
+    public void setSolid(boolean s) { solid = s; }
+    /** True when the chunk is completely opaque - an occluder for the flood fill. */
+    public boolean isSolid() { return solid; }
 
     public boolean hasTranslucent() { return !transBatches.isEmpty(); }
+    public boolean hasCutout() { return !cutoutBatches.isEmpty(); }
+
+    /** Opaque batches, for the renderer's multi-draw batching. */
+    List<Batch> opaqueBatches() { return opaqueBatches; }
+    /** Cutout batches (alpha-tested foliage), drawn in their own pass. */
+    List<Batch> cutoutBatches() { return cutoutBatches; }
+    /** Translucent batches, for the renderer's multi-draw batching. */
+    List<Batch> transBatches() { return transBatches; }
 
     private static final int STAGING_RING = 16;
     private static final ThreadLocal<java.nio.ByteBuffer[]> staging =
@@ -74,6 +89,7 @@ public class ChunkMesh {
     public void setProgram(GfxProgram program) {
         if (this.program != program) {
             lastFrameOffset = Float.NaN;
+            lastFrameProgram = null;
         }
         this.program = program;
     }
@@ -84,6 +100,10 @@ public class ChunkMesh {
 
     public void addTranslucent(Texture texture, ChunkMesher.Verts vertices) {
         add(transBatches, texture, vertices);
+    }
+
+    public void addCutout(Texture texture, ChunkMesher.Verts vertices) {
+        add(cutoutBatches, texture, vertices);
     }
 
     private void add(List<Batch> batches, Texture texture, ChunkMesher.Verts vertices) {
@@ -143,32 +163,39 @@ public class ChunkMesh {
                             RenderStats.drainSubMs - subPre)
                     + ") bAdd=" + String.format("%.2f", bAddMs)
                     + " resid=" + String.format("%.2f", resid)
+            + " fence=" + String.format("%.2f", RenderStats.drainFenceMs)
                     + " bytes=" + byteCount + " idxBytes=" + vertices.idxSize);
         }
     }
 
-    private void bindForDraw(Texture tex) {
+    static void bindForDraw(Texture tex, GfxProgram program) {
         if (tex == BlockTextureArray.ARRAY) {
             BlockTextureArray.ARRAY.bind();
-            setFrameUniforms(0f);
+            setFrameUniforms(program, 0f);
         } else if (tex instanceof AnimatedTexture) {
             ((AnimatedTexture) tex).bindArray();
-            setFrameUniforms(((AnimatedTexture) tex).getFrameOffset());
+            setFrameUniforms(program, ((AnimatedTexture) tex).getFrameOffset());
         } else {
             tex.bind(); // unit 0
-            setFrameUniforms(0f);
+            setFrameUniforms(program, 0f);
         }
     }
 
+    /** Cache keyed by PROGRAM: uFrameOffset is per-program state, and the
+     *  opaque/cutout/translucent passes use different programs, so a single
+     *  shared cache value would skip the write and leave the other program
+     *  with a stale offset (leaves drawn with water's animated layer). */
+    private static GfxProgram lastFrameProgram;
     private static float lastFrameOffset = Float.NaN;
 
-    private void setFrameUniforms(float off) {
-        if (off == lastFrameOffset) {
+    static void setFrameUniforms(GfxProgram program, float off) {
+        if (program == lastFrameProgram && off == lastFrameOffset) {
             RenderStats.uniSkipped++;
             return;
         }
         Gfx.get().uniform1f(program, "uFrameOffset", off);
         RenderStats.uniIssued++;
+        lastFrameProgram = program;
         lastFrameOffset = off;
     }
 
@@ -189,15 +216,17 @@ public class ChunkMesh {
             if (b.vertexCount <= 0) continue;
 
             if (trans) RenderStats.transDraws++; else RenderStats.drawCalls++;
-            bindForDraw(b.texture);
+        bindForDraw(b.texture, program);
             Gfx.get().drawMesh(b.mesh, false);
         }
     }
 
     public void delete() {
         for (Batch b : opaqueBatches) Gfx.get().deleteMesh(b.mesh);
+        for (Batch b : cutoutBatches) Gfx.get().deleteMesh(b.mesh);
         for (Batch b : transBatches)  Gfx.get().deleteMesh(b.mesh);
         opaqueBatches.clear();
+        cutoutBatches.clear();
         transBatches.clear();
     }
 }

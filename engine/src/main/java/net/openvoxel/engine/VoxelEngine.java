@@ -320,6 +320,7 @@ public class VoxelEngine {
 
 	    int frames = 0;
 	    double lastFpsTime = lastTime;
+    final int[] hudW = new int[1], hudH = new int[1];
 
     net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
     while (!GLFW.glfwWindowShouldClose(window) && running) {
@@ -336,10 +337,17 @@ public class VoxelEngine {
     	}
         long tRender1 = System.nanoTime();
         if (drew) {
+            // One 2D pass for every HUD: setup/restore are re-entrant, so
+            // the per-HUD calls nest inside this one and the batch flushes
+            // once at the end instead of once per HUD.
+            GLFW.glfwGetWindowSize(window, hudW, hudH);
+            net.openvoxel.engine.ui.GLUIRenderer.setup2DRendering(
+                    hudW[0], hudH[0]);
         StatusHud.render(this);
         ChatHud.render(this);
         UIManager.get().render();
         DebugOverlay.render(this);
+            net.openvoxel.engine.ui.GLUIRenderer.restore3DRendering();
         }
     	long tUi = System.nanoTime();
 	        
@@ -348,6 +356,7 @@ public class VoxelEngine {
 	        lastTime = now;
 
         if (frameTime > 0.25f) frameTime = 0.25f;
+        net.openvoxel.engine.rendering.RenderStats.frameMs = frameTime * 1000f;
         ChatHud.tick(frameTime);
 
 	        gameAccum  += frameTime;
@@ -443,6 +452,10 @@ public class VoxelEngine {
     			(tUi - tRender1) / 1_000_000f,
     			(tTick - tUi) / 1_000_000f,
     			(tSwap - tTick) / 1_000_000f);
+        net.openvoxel.engine.rendering.RenderStats.phaseRender = (tRender1 - tRender0) / 1_000_000f;
+        net.openvoxel.engine.rendering.RenderStats.phaseUi = (tUi - tRender1) / 1_000_000f;
+        net.openvoxel.engine.rendering.RenderStats.phaseTick = (tTick - tUi) / 1_000_000f;
+        net.openvoxel.engine.rendering.RenderStats.phaseSwap = (tSwap - tTick) / 1_000_000f;
 
 	        
 	    }
