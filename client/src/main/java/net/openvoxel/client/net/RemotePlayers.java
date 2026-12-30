@@ -204,7 +204,7 @@ public final class RemotePlayers {
             p.renderer.render(new Vector3f((float) (p.x - camX), (float) (p.y - camY), (float) (p.z - camZ)),
                     p.x, p.y, p.z,
                     p.bodyYaw, p.headYaw, p.pitch,
-                    p.walkPhase, p.walkAmount, pose, projection, view);
+                    p.walkPhase, p.walkAmount, pose, (float) p.entity.scale, projection, view);
 
             ItemStack mainHand = p.entity.mainHand();
             ItemStack offHand = p.entity.offHand();

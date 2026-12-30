@@ -141,15 +141,15 @@ public final class PlayerRenderer {
     private final float[] sRot = new float[3], sPos = new float[3], sScale = new float[3];
 
     public void render(Vector3f feet, float bodyYawDeg, float headYawDeg, float headPitchDeg,
-                       float walkPhase, float walkAmount, int pose,
+                       float walkPhase, float walkAmount, int pose, float scale,
                        Matrix4f projection, Matrix4f view) {
         render(feet, feet.x, feet.y, feet.z, bodyYawDeg, headYawDeg, headPitchDeg,
-                walkPhase, walkAmount, pose, projection, view);
+                walkPhase, walkAmount, pose, scale, projection, view);
     }
 
     public void render(Vector3f feet, double worldX, double worldY, double worldZ,
                        float bodyYawDeg, float headYawDeg, float headPitchDeg,
-                       float walkPhase, float walkAmount, int pose,
+                       float walkPhase, float walkAmount, int pose, float scale,
                        Matrix4f projection, Matrix4f view) {
         ensureInit();
         advanceAnimationClock();
@@ -298,6 +298,7 @@ public final class PlayerRenderer {
             }
             tmp.identity()
                     .translate(feet.x, feet.y, feet.z)
+                    .scale(scale)
                     .rotateY((float) Math.toRadians(bodyYawDeg));
             if (upperBody) tmp.mul(upperLean);
             tmp.translate(part.px + (hasAnim ? animPos[0] / 16f : 0f),

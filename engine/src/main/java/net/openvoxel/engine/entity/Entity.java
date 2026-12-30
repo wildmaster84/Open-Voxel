@@ -31,6 +31,10 @@ public abstract class Entity {
     public double height = 1.8;
     public double hitboxOffsetY = 0.0;
     public double standHeight = 1.8;
+    /** Uniform scale applied to the model-derived hitbox and the rendered model. 1.0 = natural size. */
+    public double scale = 1.0;
+    private double baseWidth = 0.6, baseDepth = 0.6, baseHeight = 1.8, baseOffsetY = 0.0;
+    private boolean baseCaptured = false;
     public double stepHeight = 0.0;
     public boolean autoIntegrate = true;
     public boolean solid = false;
@@ -55,21 +59,41 @@ public abstract class Entity {
 
     public void hitboxFromModel(net.openvoxel.engine.character.ModelData model) {
         if (model == null || model.vertices.length == 0) return;
-        width  = Math.max(0.05, model.bodyMaxX - model.bodyMinX);
-        depth  = Math.max(0.05, model.bodyMaxZ - model.bodyMinZ);
-        height = Math.max(0.05, model.bodyMaxY - model.bodyMinY);
-        standHeight = height;
-        hitboxOffsetY = model.bodyMinY;
+        baseWidth  = Math.max(0.05, model.bodyMaxX - model.bodyMinX);
+        baseDepth  = Math.max(0.05, model.bodyMaxZ - model.bodyMinZ);
+        baseHeight = Math.max(0.05, model.bodyMaxY - model.bodyMinY);
+        baseOffsetY = model.bodyMinY;
+        baseCaptured = true;
+        applyScale();
     }
 
     // Sizes the hitbox from the model's full bounds (legs, arms, capes, ect)
     public void hitboxFromModelBounds(net.openvoxel.engine.character.ModelData model) {
         if (model == null || model.vertices.length == 0) return;
-        width  = Math.max(0.05, model.maxX - model.minX);
-        depth  = Math.max(0.05, model.maxZ - model.minZ);
-        height = Math.max(0.05, model.maxY - model.minY);
+        baseWidth  = Math.max(0.05, model.maxX - model.minX);
+        baseDepth  = Math.max(0.05, model.maxZ - model.minZ);
+        baseHeight = Math.max(0.05, model.maxY - model.minY);
+        baseOffsetY = model.minY;
+        baseCaptured = true;
+        applyScale();
+    }
+
+    /** Sets the entity's uniform scale and re-derives its hitbox from the unscaled base. */
+    public void setScale(double s) {
+        if (!baseCaptured) {
+            baseWidth = width; baseDepth = depth; baseHeight = height; baseOffsetY = hitboxOffsetY;
+            baseCaptured = true;
+        }
+        scale = Math.max(0.05, s);
+        applyScale();
+    }
+
+    private void applyScale() {
+        width = baseWidth * scale;
+        depth = baseDepth * scale;
+        height = baseHeight * scale;
         standHeight = height;
-        hitboxOffsetY = model.minY;
+        hitboxOffsetY = baseOffsetY * scale;
     }
 	
     private volatile Entity vehicle;

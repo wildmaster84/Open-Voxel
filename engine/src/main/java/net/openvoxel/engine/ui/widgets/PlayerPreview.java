@@ -163,7 +163,7 @@ public class PlayerPreview extends Widget {
 
         int prPose = run ? PlayerRenderer.POSE_RUN : PlayerRenderer.POSE_NORMAL;
         pr.render(new Vector3f(0f, 0f, 0f), yawDeg + spinYaw, 0f, 0f,
-                walkPhase, walk ? (run ? 1f : 0.8f) : 0f, prPose, proj, view);
+                walkPhase, walk ? (run ? 1f : 0.8f) : 0f, prPose, 1f, proj, view);
 
         gfx.viewport(savedVp[0], savedVp[1], savedVp[2], savedVp[3]);
         if (scissorWas) {

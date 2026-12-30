@@ -23,6 +23,7 @@ public class PlayerEntity extends Entity {
         this.floatOnWater = false;
         // The hitbox is the model's bounds; a custom model replaces it when applied.
         hitboxFromModel(PlayerModel.createDefault());
+        setScale(net.openvoxel.engine.physics.PlayerDimensions.SCALE);
         this.stepHeight = 0.5;
     }
 

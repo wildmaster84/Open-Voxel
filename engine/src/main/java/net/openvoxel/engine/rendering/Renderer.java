@@ -720,9 +720,11 @@ public class Renderer {
 
         if (camera.isThirdPerson()) {
             org.joml.Vector3d wp = camera.getPosition();
+            net.openvoxel.engine.entity.PlayerEntity lp = net.openvoxel.engine.VoxelEngine.getEngine().getLocalPlayer();
+            float playerScale = lp != null ? (float) lp.scale : 1f;
             playerRenderer.render(REL_PLAYER_POS, wp.x, wp.y, wp.z,
                     playerBodyYaw, playerHeadYaw, camera.getPitch(),
-                    walkPhase, walkAmount, localPose, projection, view);
+                    walkPhase, walkAmount, localPose, playerScale, projection, view);
         }
         if (extraRenderHook != null) extraRenderHook.accept(projection, view);
 

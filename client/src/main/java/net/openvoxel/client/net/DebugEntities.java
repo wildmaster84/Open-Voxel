@@ -83,7 +83,7 @@ public final class DebugEntities {
                             (float) (e.position.z - camZ)),
                     e.position.x, e.position.y, e.position.z,
                     e.yaw, 0f, 0f,
-                    0f, 0f, PlayerRenderer.POSE_NORMAL, projection, view);
+                    0f, 0f, PlayerRenderer.POSE_NORMAL, (float) e.scale, projection, view);
         }
     }
 }
