@@ -8,6 +8,7 @@ import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.rendering.WorldQuads;
 import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.engine.world.block.BlockType;
+import net.openvoxel.engine.world.block.model.BlockModel;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.joml.Vector3d;
@@ -106,10 +107,37 @@ public final class ItemDrops {
                           Matrix4f m) {
         BlockType block = stack.material().block();
         if (block != null) {
-            drawMiniCube(block, cubeHalf, brightness, m);
+            BlockModel model = block.getModel(0L);
+            if (model != null) drawModel(model, cubeHalf, brightness, m);
+            else drawMiniCube(block, cubeHalf, brightness, m);
         } else {
             Texture tex = itemTexture(stack.material().texturePath());
             if (tex != null) drawFlatItem(tex, quadHalf, brightness, stack.color(-1), m);
+        }
+    }
+
+    private static final float[] FACE_SHADE = { 1.0f, 0.5f, 0.6f, 0.6f, 0.8f, 0.8f };
+    private static final float[] UV_MODEL = new float[8];
+    private static final int[] QUAD_CORNERS = { 0, 1, 2, 5 };
+
+    static void drawModel(BlockModel model, float half, float brightness, Matrix4f m) {
+        float scale = half * 2f;
+        for (int q = 0; q < model.quads.length; q++) {
+            Texture tex = model.textures.length > q ? model.textures[q] : null;
+            if (tex == null) continue;
+            float[] v = model.quads[q];
+            for (int i = 0; i < 4; i++) {
+                int o = QUAD_CORNERS[i] * 5;
+                corner(m, (v[o] - 0.5f) * scale,
+                          (v[o + 1] - 0.5f) * scale,
+                          (v[o + 2] - 0.5f) * scale, C, i * 3);
+                UV_MODEL[i * 2] = v[o + 3];
+                UV_MODEL[i * 2 + 1] = v[o + 4];
+            }
+            int face = model.quadFaces[q];
+            float shade = (face >= 0 && face < 6) ? FACE_SHADE[face] : 1f;
+            float b = brightness * shade;
+            WorldQuads.quad(tex, C, UV_MODEL, b, b, b, 1f, tex.hasTransparency());
         }
     }
 
@@ -153,7 +181,7 @@ public final class ItemDrops {
             UV_TB[4] = 1; UV_TB[5] = 1;
             UV_TB[6] = 1; UV_TB[7] = 0;
         }
-        WorldQuads.quad(tex, C, UV_TB, v, v, v, 1f, false);
+        WorldQuads.quad(tex, C, UV_TB, v, v, v, 1f, tex.hasTransparency());
     }
 
     static void drawFlatItem(Texture tex, float half, float brightness, int rgb, Matrix4f m) {
