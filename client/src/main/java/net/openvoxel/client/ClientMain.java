@@ -8,6 +8,7 @@ import net.openvoxel.engine.item.Material;
 import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.UIManager;
 import net.openvoxel.engine.world.AbstractBlock;
+import net.openvoxel.engine.world.block.BlockType;
 import net.openvoxel.client.net.AppearanceLoader;
 import net.openvoxel.client.net.ClientInventory;
 import net.openvoxel.engine.net.Protocol;
@@ -242,8 +243,13 @@ public class ClientMain {
                     if (stack != null && stack.material() != null
                             && stack.material().block() != null) {
                         engine.getCamera().setBlockInHand(new AbstractBlock(stack.material().block()));
+                    } else {
+                        engine.getCamera().setBlockInHand(new AbstractBlock(BlockType.AIR));
                     }
                 };
+                engine.setPickBlockHook(type -> {
+                    if (conn != null && conn.isRunning()) conn.sendPickBlock(type.getId());
+                });
                 engine.setBlockEditSink((bx, by, bz, block) -> {
                     if (conn == null || !conn.isRunning()) return false;
                     conn.sendSetBlock(bx, by, bz, block.getState());

@@ -58,10 +58,12 @@ public class VoxelEngine {
 	}
 	private BlockEditSink blockEditSink;
 	private Runnable worldTickHook;
+	private java.util.function.Consumer<BlockType> pickBlockHook;
     private Runnable exitToMenuHandler;
 	private Runnable frameHook;
 
 	public void setBlockEditSink(BlockEditSink sink) { this.blockEditSink = sink; }
+	public void setPickBlockHook(java.util.function.Consumer<BlockType> hook) { this.pickBlockHook = hook; }
     public void setWorldTickHook(Runnable hook) { this.worldTickHook = hook; }
 
     private Runnable interactHook;
@@ -281,6 +283,7 @@ public class VoxelEngine {
 		worldActive = false;
 		worldTickHook = null;
 		blockEditSink = null;
+		pickBlockHook = null;
 		UIManager.get().closeAll();
 		installMenuInput();
 		renderer.cleanup();
@@ -546,7 +549,8 @@ private static final int MIN_BREAKABLE_Y = 1;
 					return;
 				}
 				case MIDDLE: {
-					camera.pickBlock();
+					BlockType picked = camera.pickBlock();
+					if (picked != null && pickBlockHook != null) pickBlockHook.accept(picked);
 					return;
 				}
 				case RIGHT: {

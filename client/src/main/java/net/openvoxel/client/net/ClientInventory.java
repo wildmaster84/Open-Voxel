@@ -69,6 +69,11 @@ public final class ClientInventory {
         } else {
             return;
         }
+        // A full sync can clear the main hand without an entry for it (the
+        // server only sends non-null slots), so re-apply the hand visual from
+        // the resolved stack rather than relying on the per-slot hook.
+        java.util.function.Consumer<ItemStack> vis = mainHandVisualHook;
+        if (vis != null) vis.accept(me.mainHand());
         Listener l = listener;
         if (l != null) l.onInventoryChanged();
     }

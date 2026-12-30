@@ -518,6 +518,13 @@ public class NetClient {
         send(p);
     }
 
+    public void sendPickBlock(int blockTypeId) {
+        net.openvoxel.engine.net.packet.PickBlockPacket p =
+                new net.openvoxel.engine.net.packet.PickBlockPacket();
+        p.blockTypeId = blockTypeId;
+        send(p);
+    }
+
     private static boolean isSafeAssetPath(String path) {
         if (path.isEmpty() || path.contains("..") || path.indexOf(92) >= 0
                 || path.contains(":")) return false;

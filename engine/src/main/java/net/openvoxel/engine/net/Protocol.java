@@ -37,6 +37,7 @@ public final class Protocol {
     public static final int RECIPE_SYNC = 0x2C;
     public static final int CRAFT_REQUEST = 0x2D;
     public static final int CRAFT_RESULT = 0x2E;
+    public static final int PICK_BLOCK = 0x2F;
     public static final int SLOT_MAIN_HAND = 0xFFFE;
     public static final int SLOT_OFF_HAND = 0xFFFF;
     public static final int SLOT_CURSOR = 0xFFFD;

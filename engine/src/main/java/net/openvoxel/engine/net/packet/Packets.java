@@ -97,6 +97,7 @@ public final class Packets {
         register(Protocol.RECIPE_SYNC,   RecipeSyncPacket::new);
         register(Protocol.CRAFT_REQUEST, CraftRequestPacket::new);
         register(Protocol.CRAFT_RESULT,  CraftResultPacket::new);
+        register(Protocol.PICK_BLOCK,    PickBlockPacket::new);
 
         // ---- server-driven UI ----
         register(Protocol.UI_OPEN,   UiOpenPacket::new);

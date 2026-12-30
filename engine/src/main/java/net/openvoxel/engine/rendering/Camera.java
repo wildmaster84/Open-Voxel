@@ -126,27 +126,30 @@ public class Camera {
         return input;
     }
 
-    public void pickBlock() {
+    /** Middle-click pick: returns the block type the player picked (with
+     *  pickResult applied), or null when nothing valid is under the crosshair. */
+    public net.openvoxel.engine.world.block.BlockType pickBlock() {
         Hit h = input.pickBlockFromCamera();
-        if (h == null) return;
+        if (h == null) return null;
 
-        if (h.y < 0 || h.y >= Chunk.HEIGHT) return;
+        if (h.y < 0 || h.y >= Chunk.HEIGHT) return null;
 
         final int cx = Math.floorDiv(h.x, Chunk.SIZE);
         final int cz = Math.floorDiv(h.z, Chunk.SIZE);
         final Chunk c = world.getChunk(cx, cz);
-        if (c == null) return;
+        if (c == null) return null;
 
         final int lx = Math.floorMod(h.x, Chunk.SIZE);
         final int lz = Math.floorMod(h.z, Chunk.SIZE);
         
         AbstractBlock picked = c.getBlock(lx, h.y, lz);
-        if (picked != null && picked.getType() != null
-                && picked.getType().pickResult() != picked.getType()) {
-            this.block = new AbstractBlock(picked.getType().pickResult());
-        } else {
-            this.block = picked;
-        }
+        if (picked == null || picked.getType() == null) return null;
+        net.openvoxel.engine.world.block.BlockType type = picked.getType();
+        net.openvoxel.engine.world.block.BlockType result =
+                type.pickResult() != type ? type.pickResult() : type;
+        // The hand visual is NOT set here: the server owns the hand, and the
+        // inventory sync that answers the pick drives setBlockInHand.
+        return result;
     }
     
     public AbstractBlock getBlockInHand() {
