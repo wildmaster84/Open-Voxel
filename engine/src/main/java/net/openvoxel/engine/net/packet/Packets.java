@@ -92,6 +92,7 @@ public final class Packets {
         register(Protocol.CONTAINER_CLOSE, ContainerClosePacket::new);
         register(Protocol.CREATIVE_SET_HELD, CreativeSetHeldPacket::new);
         register(Protocol.ITEM_REGISTRY,   ItemRegistryPacket::new);
+        register(Protocol.BLOCK_REGISTRY,  BlockRegistryPacket::new);
 
         // ---- crafting ----
         register(Protocol.RECIPE_SYNC,   RecipeSyncPacket::new);

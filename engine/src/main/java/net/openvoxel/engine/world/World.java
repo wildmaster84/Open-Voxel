@@ -75,6 +75,17 @@ public class World {
                 : net.openvoxel.engine.net.Protocol.WEATHER_RAIN;
     }
 
+    /** The biome at a world column (terrain-derived, no chunk load needed). */
+    public Biome biomeAt(double x, double z) {
+        return terrain.biomeAt(x, z, terrain.height(x, z));
+    }
+
+    /** True when the chunk is currently resident in memory (vs. on disk or
+     *  not yet generated). Does not load or generate. */
+    public boolean isChunkLoaded(int cx, int cz) {
+        return chunks.get(getChunkKey(cx, cz)) != null;
+    }
+
     public void saveEntities() {
         java.io.File f = saveManager.entitiesFile();
         f.getParentFile().mkdirs();

@@ -14,6 +14,9 @@ public final class BlockState {
     private static final int LIQUID_LEVEL_SHIFT   = 21;     // 3 bits
     private static final int LIQUID_FALLING_SHIFT = 24;     // 1 bit
     private static final int AXIS_SHIFT     = 25;            // 2 bits
+    /** Generic per-cell data for data-driven (plugin) blocks: growth stage,
+     *  variant index, anything the block's owner defines. 8 bits, 0..255. */
+    private static final int DATA_SHIFT     = 27;            // 8 bits
 
     public static int typeId(long state) { return (int) (state & TYPE_MASK); }
     public static long make(int typeId)  { return typeId & TYPE_MASK; }
@@ -111,6 +114,19 @@ public final class BlockState {
     public static long withAxis(long state, int axis) {
         if (axis < 0 || axis > 2) throw new IllegalArgumentException("axis out of range: " + axis);
         return (state & TYPE_MASK) | ((long) (axis & 0b11) << AXIS_SHIFT);
+    }
+
+    // ---- generic data (data-driven blocks) ----
+
+    public static final int DATA_MAX = 0xFF;
+
+    public static int data(long state) { return (int) ((state >> DATA_SHIFT) & 0xFFL); }
+
+    public static long withData(long state, int data) {
+        if (data < 0 || data > DATA_MAX) {
+            throw new IllegalArgumentException("block data out of range: " + data);
+        }
+        return (state & ~(0xFFL << DATA_SHIFT)) | ((long) data << DATA_SHIFT);
     }
 
     public static long migrateV1(int old) {

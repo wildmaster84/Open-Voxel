@@ -2220,7 +2220,12 @@ public final class VulkanGfx implements Gfx {
                             .depthClampEnable(false).rasterizerDiscardEnable(false)
                             .polygonMode(VK_POLYGON_MODE_FILL)
                             .cullMode(key.cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE)
-                            .frontFace(VK_FRONT_FACE_CLOCKWISE) // negative viewport flips winding
+                            // Mesh geometry is CCW-outward (GL's front face). The negative
+                            // viewport height keeps NDC y-up, so the winding in framebuffer
+                            // coordinates is NOT flipped: front stays counter-clockwise.
+                            // (CLOCKWISE here culls the front faces - the world renders
+                            // inside-out, which is what happened when culling got turned on.)
+                            .frontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE)
                             .lineWidth(1f)
                             .depthBiasEnable(key.polyOn && !key.lines) // GL POLYGON_OFFSET_FILL is fill-only
                             .depthBiasConstantFactor(key.polyUnits)

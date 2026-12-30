@@ -375,6 +375,15 @@ public class NetClient {
                                 + p.defs.size() + " custom materials");
                         break;
                     }
+                    case Protocol.BLOCK_REGISTRY: {
+                        net.openvoxel.engine.net.packet.BlockRegistryPacket p =
+                                (net.openvoxel.engine.net.packet.BlockRegistryPacket)
+                                        Packets.decode(frame);
+                        net.openvoxel.engine.world.block.BlockRegistry.applySynced(p.defs);
+                        System.out.println("[blocks] server registry applied: "
+                                + p.defs.size() + " custom blocks");
+                        break;
+                    }
                     case Protocol.RECIPE_SYNC: {
                         RecipeSyncPacket p = (RecipeSyncPacket) Packets.decode(frame);
                         net.openvoxel.client.ClientRecipes.applySync(p.recipes);

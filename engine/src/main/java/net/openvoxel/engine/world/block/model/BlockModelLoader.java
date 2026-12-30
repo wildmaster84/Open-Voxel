@@ -160,7 +160,23 @@ public final class BlockModelLoader {
 
     private static String readResource(String path) {
         InputStream in = BlockModelLoader.class.getClassLoader().getResourceAsStream(path);
-        if (in == null) throw new IllegalArgumentException("Block model not found: " + path);
+        if (in == null) {
+            // Plugin blocks: the server pushes the model JSON into the asset
+            // cache at join, namespaced under plugins/<plugin>/...
+            java.io.File root = net.openvoxel.engine.rendering.Texture.assetCacheRoot();
+            if (root != null) {
+                java.io.File cached = new java.io.File(root,
+                        path.replace('/', java.io.File.separatorChar));
+                if (cached.isFile()) {
+                    try {
+                        return java.nio.file.Files.readString(cached.toPath(), StandardCharsets.UTF_8);
+                    } catch (IOException e) {
+                        throw new IllegalArgumentException("Failed reading block model " + path, e);
+                    }
+                }
+            }
+            throw new IllegalArgumentException("Block model not found: " + path);
+        }
         try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             StringBuilder sb = new StringBuilder(1024);
             int c;

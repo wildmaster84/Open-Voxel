@@ -1,6 +1,8 @@
 package net.openvoxel.engine.world.block;
 
 import net.openvoxel.engine.rendering.Texture;
+import net.openvoxel.engine.world.block.model.BlockModel;
+import net.openvoxel.engine.world.block.model.BlockModelLoader;
 import net.openvoxel.engine.world.block.blocks.AirBlock;
 import net.openvoxel.engine.world.block.blocks.DoorBlock;
 import net.openvoxel.engine.world.block.blocks.FallingBlock;
@@ -66,20 +68,47 @@ public final class BlockRegistry {
     /** State value of an air cell. */
     public static final long AIR_STATE = BlockState.make(0);
 
-    static {
+    /** Highest id that fits in {@link BlockState#TYPE_BITS}. */
+    public static final int MAX_ID = (int) BlockState.TYPE_MASK;
+
+    /**
+     * Registers a block under an explicit id. Built-ins use this at class
+     * init; plugin blocks use it at runtime (the server assigns the id and
+     * the client registers the same one from BLOCK_REGISTRY).
+     */
+    public static synchronized Block register(int id, String name, Block block) {
+        if (id < 0 || id > MAX_ID) {
+            throw new IllegalArgumentException("block id out of range: " + id);
+        }
+        if (BY_NAME.containsKey(name.toLowerCase(java.util.Locale.ROOT))) {
+            throw new IllegalArgumentException("duplicate block: " + name);
+        }
+        block.bind(id, name);
+        ALL.add(block);
+        BY_NAME.put(name.toLowerCase(java.util.Locale.ROOT), block);
+        rebuildById();
+        return block;
+    }
+
+    /** Registers a block under the next free id. */
+    public static synchronized Block register(String name, Block block) {
+        return register(nextFreeId(), name, block);
+    }
+
+    /** The lowest id above every registered block. */
+    public static synchronized int nextFreeId() {
+        int max = 0;
+        for (Block b : ALL) max = Math.max(max, b.getId());
+        return max + 1;
+    }
+
+    private static void rebuildById() {
         int maxId = 0;
         for (Block b : ALL) maxId = Math.max(maxId, b.getId());
         Block[] tmp = new Block[maxId + 1];
         for (Block b : ALL) tmp[b.getId()] = b;
         for (int i = 0; i < tmp.length; i++) if (tmp[i] == null) tmp[i] = AIR;
         BY_ID = tmp;
-    }
-
-    private static Block register(int id, String name, Block block) {
-        block.bind(id, name);
-        ALL.add(block);
-        BY_NAME.put(name.toLowerCase(java.util.Locale.ROOT), block);
-        return block;
     }
 
     private BlockRegistry() {}
@@ -98,5 +127,109 @@ public final class BlockRegistry {
 
     public static void reloadTextures() {
         for (Block b : ALL) b.forEachTexture(Texture::reload);
+    }
+
+    // ---- server-synced (plugin) blocks ----
+
+    /** One block definition as it travels over BLOCK_REGISTRY. */
+    public static final class SyncedDef {
+        public final int id;
+        public final String name;
+        /** Model paths, indexed by {@link BlockState#data(long)}. Empty = no model. */
+        public final List<String> models;
+        public final boolean solid;
+        public final boolean foliage;
+        public final boolean burnable;
+        public final boolean occludesLight;
+        public final int lightEmission;
+        public final int renderLayer;
+        public final String soundGroup;
+        public final int tickDelay;
+        public final List<String> placeableOn;
+
+        public SyncedDef(int id, String name, List<String> models,
+                         boolean solid, boolean foliage, boolean burnable,
+                         boolean occludesLight, int lightEmission, int renderLayer,
+                         String soundGroup, int tickDelay, List<String> placeableOn) {
+            this.id = id;
+            this.name = name;
+            this.models = List.copyOf(models);
+            this.solid = solid;
+            this.foliage = foliage;
+            this.burnable = burnable;
+            this.occludesLight = occludesLight;
+            this.lightEmission = lightEmission;
+            this.renderLayer = renderLayer;
+            this.soundGroup = soundGroup;
+            this.tickDelay = tickDelay;
+            this.placeableOn = List.copyOf(placeableOn);
+        }
+    }
+
+    private static final List<Block> SYNCED = new ArrayList<>();
+
+    /**
+     * Replaces the synced (plugin) block set with {@code defs}. Mirrors
+     * {@code Material.applySyncedRegistry}: switching servers cannot leave
+     * a stale custom block behind. Models are loaded from the asset cache
+     * (the server pushes the model JSON and its textures before this
+     * packet arrives).
+     */
+    public static synchronized void applySynced(List<SyncedDef> defs) {
+        for (Block b : SYNCED) {
+            ALL.remove(b);
+            BY_NAME.remove(b.getName().toLowerCase(java.util.Locale.ROOT));
+        }
+        SYNCED.clear();
+        for (SyncedDef d : defs) {
+            Block existing = BY_NAME.get(d.name.toLowerCase(java.util.Locale.ROOT));
+            if (existing != null) {
+                // A built-in owns the name: the server's definition wins
+                // only if it is the same block (re-sync), never replaces one.
+                continue;
+            }
+            Block atId = byId(d.id);
+            if (atId != null && atId != AIR) {
+                System.err.println("[Block] synced id " + d.id + " (" + d.name
+                        + ") already taken by " + atId.getName() + " - skipped");
+                continue;
+            }
+            BlockModel[] models = new BlockModel[d.models.size()];
+            for (int i = 0; i < models.length; i++) {
+                String path = d.models.get(i);
+                if (path == null || path.isEmpty()) continue;
+                try {
+                    models[i] = BlockModelLoader.load(path);
+                } catch (Exception e) {
+                    System.err.println("[Block] synced model failed for " + d.name
+                            + ": " + e.getMessage());
+                }
+            }
+            Block[] on = new Block[d.placeableOn.size()];
+            int n = 0;
+            for (String name : d.placeableOn) {
+                Block b = byName(name);
+                if (b != null) on[n++] = b;
+            }
+            if (n != on.length) {
+                Block[] trimmed = new Block[n];
+                System.arraycopy(on, 0, trimmed, 0, n);
+                on = trimmed;
+            }
+            RenderLayer layer = d.renderLayer == RenderLayer.TRANSLUCENT.ordinal()
+                    ? RenderLayer.TRANSLUCENT : RenderLayer.OPAQUE;
+            Block block = new net.openvoxel.engine.world.block.blocks.DataBlock(
+                    d.solid, d.foliage, d.burnable, d.occludesLight,
+                    d.lightEmission, layer, d.soundGroup, d.tickDelay,
+                    models, on);
+            register(d.id, d.name, block);
+            SYNCED.add(block);
+            net.openvoxel.engine.item.Material.registerBlockItem(block);
+        }
+    }
+
+    /** The blocks currently registered from a server sync. */
+    public static synchronized List<Block> synced() {
+        return List.copyOf(SYNCED);
     }
 }

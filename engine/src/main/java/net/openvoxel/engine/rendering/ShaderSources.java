@@ -194,6 +194,7 @@ public final class ShaderSources {
 
     public static final String[][] ALL = {
         {CHUNK_VERT, CHUNK_FRAG},
+        {CHUNK_VERT, CHUNK_FRAG_CUTOUT},
         {SKY_VERT, SKY_FRAG},
         {CLOUD_VERT, CLOUD_FRAG},
         {OVERLAY_VERT, OVERLAY_FRAG},
