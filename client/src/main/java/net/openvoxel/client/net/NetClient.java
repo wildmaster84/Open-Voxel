@@ -311,8 +311,8 @@ public class NetClient {
                         List<ServerUiScreen.Element> els = new ArrayList<>();
                         for (UiOpenPacket.Element e : p.elements) {
                             if (e.type >= ServerUiScreen.TYPE_LABEL
-                                    && e.type <= ServerUiScreen.TYPE_WINDOW) {
-                                els.add(new ServerUiScreen.Element(
+                                    && e.type <= ServerUiScreen.TYPE_NETWORK_BACKDROP) {
+                                ServerUiScreen.Element se = new ServerUiScreen.Element(
                                         e.type,
                                         cap(e.id, Protocol.UI_MAX_ID),
                                         cap(e.text, Protocol.UI_MAX_TEXT),
@@ -320,7 +320,15 @@ public class NetClient {
                                         cap(e.extra, Protocol.UI_MAX_TEXT),
                                         e.x, e.y, e.w, e.h,
                                         cap(e.windowId, Protocol.UI_MAX_ID),
-                                        e.color));
+                                        e.color);
+                                se.bgColor = cap(e.bgColor, 16);
+                                se.hoverColor = cap(e.hoverColor, 16);
+                                se.textScale = Math.max(50, Math.min(250, e.textScale));
+                                se.align = Math.max(0, Math.min(2, e.align));
+                                se.weight = Math.max(0, Math.min(100, e.weight));
+                                se.pad = Math.max(0, Math.min(64, e.pad));
+                                se.crossAlign = Math.max(0, Math.min(3, e.crossAlign));
+                                els.add(se);
                             }
                         }
                         final int fUiId = uiId;

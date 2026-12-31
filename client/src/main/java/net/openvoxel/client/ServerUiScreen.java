@@ -7,22 +7,36 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 import org.lwjgl.glfw.GLFW;
 
 import net.openvoxel.client.net.NetClient;
 import net.openvoxel.engine.gui.GUI;
+import net.openvoxel.engine.item.ItemStack;
+import net.openvoxel.engine.item.Material;
 import net.openvoxel.engine.net.Protocol;
 import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.GLUIRenderer;
 import net.openvoxel.engine.ui.Theme;
 import net.openvoxel.engine.ui.UIManager;
+import net.openvoxel.engine.ui.WidgetHost;
 import net.openvoxel.engine.ui.widgets.Button;
-import net.openvoxel.engine.ui.widgets.Label;
+import net.openvoxel.engine.ui.widgets.Container;
+import net.openvoxel.engine.ui.widgets.HBox;
+import net.openvoxel.engine.ui.widgets.InventoryGrid;
+import net.openvoxel.engine.ui.widgets.ItemSlot;
+import net.openvoxel.engine.ui.widgets.MenuBackdrop;
+import net.openvoxel.engine.ui.widgets.NetworkBackdrop;
 import net.openvoxel.engine.ui.widgets.Panel;
+import net.openvoxel.engine.ui.widgets.PingBars;
+import net.openvoxel.engine.ui.widgets.PlayerPreview;
+import net.openvoxel.engine.ui.widgets.ScaleBox;
+import net.openvoxel.engine.ui.widgets.ScrollBox;
 import net.openvoxel.engine.ui.widgets.TextField;
+import net.openvoxel.engine.ui.widgets.VBox;
 import net.openvoxel.engine.ui.widgets.Widget;
 
 /**
@@ -57,7 +71,7 @@ import net.openvoxel.engine.ui.widgets.Widget;
  * rebuild (resize, drag) never loses it. One server UI at a time: a new
  * UI_OPEN replaces the current screen silently.
  */
-public final class ServerUiScreen extends GUI {
+public final class ServerUiScreen extends GUI implements WidgetHost {
 
     /** One parsed element. Text fields are already length-capped. */
     public static final class Element {
@@ -71,6 +85,14 @@ public final class ServerUiScreen extends GUI {
         public final int x, y, w, h; // % of containing area; all-zero = auto flow
         public final String windowId;// window group; "" = root panel layer
         public final int color;      // text color 0xRRGGBB; -1 = theme default (v15)
+        // ---- v16 widget options (filled by NetClient after construction) ----
+        public String bgColor = "";     // "#RRGGBB[AA]"; "" = theme default
+        public String hoverColor = "";  // "#RRGGBB[AA]"; "" = theme default
+        public int textScale = 100;     // percent, 50..250
+        public int align = 0;           // label align: 0 left, 1 center, 2 right
+        public int weight = 0;          // container child fill weight 0..100
+        public int pad = 0;             // container child padding px 0..64
+        public int crossAlign = 0;      // container cross-axis 0 fill 1 start 2 center 3 end
         public Element(int type, String id, String text, String value, String extra,
                        int x, int y, int w, int h, String windowId) {
             this(type, id, text, value, extra, x, y, w, h, windowId, -1);
@@ -89,7 +111,11 @@ public final class ServerUiScreen extends GUI {
     // parse loop to drop unknown types.
     public static final int TYPE_LABEL = 1, TYPE_BUTTON = 2, TYPE_TEXT_FIELD = 3,
             TYPE_TOGGLE = 4, TYPE_CHOICE = 5, TYPE_PROGRESS = 6, TYPE_SPACER = 7,
-            TYPE_SEPARATOR = 8, TYPE_IMAGE = 9, TYPE_RECT = 10, TYPE_WINDOW = 11;
+            TYPE_SEPARATOR = 8, TYPE_IMAGE = 9, TYPE_RECT = 10, TYPE_WINDOW = 11,
+            TYPE_SLIDER = 12, TYPE_SCROLLBOX = 13, TYPE_INVENTORY_GRID = 14,
+            TYPE_ITEM_SLOT = 15, TYPE_SCALEBOX = 16, TYPE_HBOX = 17, TYPE_VBOX = 18,
+            TYPE_PANEL = 19, TYPE_PING_BARS = 20, TYPE_PLAYER_PREVIEW = 21,
+            TYPE_MENU_BACKDROP = 22, TYPE_NETWORK_BACKDROP = 23;
 
     private static ServerUiScreen current; // one at a time (main thread only)
 
@@ -109,6 +135,9 @@ public final class ServerUiScreen extends GUI {
     private static final float WIN_GAP = 4f;   // title bar -> content gap
     private static final float FLOW_ROW_H = 34f;    // flow row stride
     private static final float FLOW_WIDGET_H = 30f; // widget height inside a flow row
+    private static final float FLOW_GROUP_H = 120f; // group height inside a flow row
+    private static final float DEFAULT_ROW_H = 30f; // stacking-container child height
+    private static final float DEFAULT_COL_W = 80f; // HBox child width when w omitted
     private static final float PROGRESS_H = 22f;
     private static final float SEP_H = 2f;
     private static final int ABS_DEFAULT_W = 12, ABS_DEFAULT_H = 10; // % when w/h omitted
@@ -130,19 +159,28 @@ public final class ServerUiScreen extends GUI {
     private final Map<String, Integer> dynChoice = new HashMap<>();  // selected index
     private final Map<String, String[]> choiceOptions = new HashMap<>();
     private final Map<String, Float> dynProgress = new HashMap<>();
+    private final Map<String, Float> dynSlider = new HashMap<>();    // 0..1
     private final Map<String, BiConsumer<String, String>> updaters = new HashMap<>();
     // Registration order for the state flush.
     private final List<String> fieldIds = new ArrayList<>();
     private final List<String> toggleIds = new ArrayList<>();
     private final List<String> choiceIds = new ArrayList<>();
+    private final List<String> sliderIds = new ArrayList<>();
     // Live text fields, for the rebuild content snapshot.
     private final List<TextField> liveFields = new ArrayList<>();
     private final List<String> liveFieldIds = new ArrayList<>();
+    // Live sliders, for the rebuild value snapshot.
+    private final List<SliderWidget> liveSliders = new ArrayList<>();
+    private final List<String> liveSliderIds = new ArrayList<>();
 
     // Widget model: root layer plus z-ordered windows (back -> front).
     private final List<Widget> rootWidgets = new ArrayList<>();
     private final List<WindowFrame> windows = new ArrayList<>();
+    // Container groups declared by the UI (panel/scalebox/hbox/vbox/scrollbox).
+    private final Map<String, Group> groups = new HashMap<>();
     private final Set<String> hiddenWindows = new HashSet<>(); // [x]-closed, this UI instance
+    private InventoryBinder binder;                            // live inventory slots
+    private IntConsumer outsideClickHook;                      // set by the binder
     private boolean layoutDirty = true;
     private int windowWidth, windowHeight;
 
@@ -179,18 +217,50 @@ public final class ServerUiScreen extends GUI {
         }
     }
 
-    /** Layout target: a box elements position against (the panel, or a
-     *  window's content area), with flow-row geometry and cursor. */
+    // Layout kinds for an Area.
+    private static final int LAYOUT_CANVAS = 0; // root/window: abs % of box, or flow rows
+    private static final int LAYOUT_PANEL = 1;  // Panel: children relative to panel origin
+    private static final int LAYOUT_SCALE = 2;  // ScaleBox: children in design px
+    private static final int LAYOUT_VBOX = 3;
+    private static final int LAYOUT_HBOX = 4;
+    private static final int LAYOUT_SCROLL = 5;
+
+    /** Layout target: a box elements position against (the panel, a window's
+     *  content area, or a container group), with flow-row geometry and cursor. */
     private static final class Area {
         final float ox, oy, w, h;       // box for absolute (at()) positions
         final float flowX, flowW;       // flow row geometry
-        final List<Widget> widgets;
+        final List<Widget> widgets;     // canvas target list (null for container areas)
+        final Container container;      // container target (null for canvas areas)
+        final int layout;
+        final float designW, designH;   // ScaleBox design space
         float flowY;
         Area(float ox, float oy, float w, float h,
              float flowX, float flowY, float flowW, List<Widget> widgets) {
+            this(ox, oy, w, h, flowX, flowY, flowW, widgets, null, LAYOUT_CANVAS, 0, 0);
+        }
+        Area(float ox, float oy, float w, float h,
+             float flowX, float flowY, float flowW,
+             List<Widget> widgets, Container container, int layout,
+             float designW, float designH) {
             this.ox = ox; this.oy = oy; this.w = w; this.h = h;
             this.flowX = flowX; this.flowY = flowY; this.flowW = flowW;
             this.widgets = widgets;
+            this.container = container;
+            this.layout = layout;
+            this.designW = designW; this.designH = designH;
+        }
+    }
+
+    /** A declared container: its widget plus the layout area of its children. */
+    private static final class Group {
+        final String id;
+        final int type;
+        final Container container;
+        final Area area;
+        Group(String id, int type, Container container, Area area) {
+            this.id = id; this.type = type;
+            this.container = container; this.area = area;
         }
     }
 
@@ -249,19 +319,23 @@ public final class ServerUiScreen extends GUI {
         for (int i = 0; i < liveFields.size(); i++) {
             dynText.put(liveFieldIds.get(i), liveFields.get(i).getText());
         }
+        for (int i = 0; i < liveSliders.size(); i++) {
+            dynSlider.put(liveSliderIds.get(i), liveSliders.get(i).getValue());
+        }
         updaters.clear();
-        fieldIds.clear(); toggleIds.clear(); choiceIds.clear();
+        fieldIds.clear(); toggleIds.clear(); choiceIds.clear(); sliderIds.clear();
         liveFields.clear(); liveFieldIds.clear();
-        rootWidgets.clear(); windows.clear();
+        liveSliders.clear(); liveSliderIds.clear();
+        rootWidgets.clear(); windows.clear(); groups.clear();
 
         float pad = 16f;
         boolean customSize = winWPct > 0 && winHPct > 0;
 
-        int flowCount = 0;
+        float flowH = 0f;
         for (Element el : elements) {
             if (el.type != TYPE_WINDOW && el.windowId.isEmpty()
                     && el.x == 0 && el.y == 0 && el.w == 0 && el.h == 0) {
-                flowCount++;
+                flowH += isGroupType(el.type) ? FLOW_GROUP_H + 4f : FLOW_ROW_H;
             }
         }
 
@@ -270,7 +344,7 @@ public final class ServerUiScreen extends GUI {
             panelH = h * Math.min(100, winHPct) / 100f;
         } else {
             panelW = Math.min(460f, w - 40f);
-            panelH = pad * 2 + (title.isEmpty() ? 0f : 26f) + flowCount * FLOW_ROW_H;
+            panelH = pad * 2 + (title.isEmpty() ? 0f : 26f) + flowH;
         }
         panelX = (w - panelW) / 2f;
         panelY = (h - panelH) / 2f;
@@ -312,26 +386,32 @@ public final class ServerUiScreen extends GUI {
             if (el.type == TYPE_WINDOW) continue;
             Area a = rootArea;
             if (!el.windowId.isEmpty()) {
-                WindowFrame f = frameById(el.windowId);
-                if (f == null) continue; // hidden or undeclared window
-                a = f.area;
+                a = areaById(el.windowId);
+                if (a == null) continue; // hidden window or undeclared group
             }
-            buildElement(a, el);
+            if (isGroupType(el.type)) buildGroup(a, el);
+            else buildElement(a, el);
         }
 
         // Root title last: full-bleed root elements (wallpapers, chrome
         // rects) would otherwise paint over it.
         if (!title.isEmpty()) {
-            rootWidgets.add(new Label(panelX, baselineFor(panelY, 26f), title)
-                    .center(panelW));
+            rootWidgets.add(new TextWidget(panelX, panelY, panelW, 26f, title,
+                    1f, 1, Theme.TEXT));
         }
     }
-    /** Applies a 0xRRGGBB text color to a widget (v15 theming). */
-    private static void applyTextColor(int rgb, Label l) {
-        l.color(((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f,
-                (rgb & 255) / 255f, 1f);
+
+    private static boolean isGroupType(int type) {
+        return type == TYPE_SCROLLBOX || type == TYPE_SCALEBOX || type == TYPE_HBOX
+                || type == TYPE_VBOX || type == TYPE_PANEL;
     }
 
+    private Area areaById(String id) {
+        WindowFrame f = frameById(id);
+        if (f != null) return f.area;
+        Group g = groups.get(id);
+        return g != null ? g.area : null;
+    }
     /** Applies a 0xRRGGBB text color to a widget (v15 theming). */
     private static void applyTextColor(int rgb, Button b) {
         b.textColor(((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f,
@@ -353,25 +433,149 @@ public final class ServerUiScreen extends GUI {
         return a + (b - a) * t;
     }
 
-    private void buildElement(Area a, Element el) {
+    /** Computes an element's rect inside the area's coordinate space.
+     *  Canvas areas give absolute px (or a flow row); Panel/ScaleBox areas
+     *  give container-relative px (percent of the container box, or a flow
+     *  row); stacking containers give the child's DESIRED size (weight and
+     *  alignment are applied by the container's arrange). */
+    private float[] rectFor(Area a, Element el, boolean group) {
         boolean absolute = !(el.x == 0 && el.y == 0 && el.w == 0 && el.h == 0);
-        float ex, ey, ew, eh;
-        if (absolute) {
-            ex = a.ox + a.w * el.x / 100f;
-            ey = a.oy + a.h * el.y / 100f;
-            ew = a.w * (el.w > 0 ? el.w : ABS_DEFAULT_W) / 100f;
-            eh = a.h * (el.h > 0 ? el.h : ABS_DEFAULT_H) / 100f;
-        } else {
-            ex = a.flowX; ey = a.flowY; ew = a.flowW; eh = FLOW_WIDGET_H;
+        switch (a.layout) {
+            case LAYOUT_VBOX: {
+                float dw = el.w > 0 ? a.w * el.w / 100f : a.w;
+                float dh = el.h > 0 ? a.h * el.h / 100f : (group ? FLOW_GROUP_H : DEFAULT_ROW_H);
+                return new float[]{0f, 0f, dw, dh};
+            }
+            case LAYOUT_HBOX: {
+                float dw = el.w > 0 ? a.w * el.w / 100f : DEFAULT_COL_W;
+                float dh = el.h > 0 ? a.h * el.h / 100f : a.h;
+                return new float[]{0f, 0f, dw, dh};
+            }
+            case LAYOUT_SCROLL: {
+                float dh = el.h > 0 ? a.h * el.h / 100f : (group ? FLOW_GROUP_H : DEFAULT_ROW_H);
+                return new float[]{0f, 0f, a.w, dh};
+            }
+            case LAYOUT_SCALE:
+            case LAYOUT_PANEL: {
+                if (absolute) {
+                    return new float[]{a.w * el.x / 100f, a.h * el.y / 100f,
+                            a.w * (el.w > 0 ? el.w : ABS_DEFAULT_W) / 100f,
+                            a.h * (el.h > 0 ? el.h : ABS_DEFAULT_H) / 100f};
+                }
+                float y = a.flowY;
+                a.flowY += group ? FLOW_GROUP_H + 4f : FLOW_ROW_H;
+                return new float[]{2f, y, Math.max(0f, a.w - 4f),
+                        group ? FLOW_GROUP_H : FLOW_WIDGET_H};
+            }
+            default: { // LAYOUT_CANVAS
+                if (absolute) {
+                    return new float[]{a.ox + a.w * el.x / 100f, a.oy + a.h * el.y / 100f,
+                            a.w * (el.w > 0 ? el.w : ABS_DEFAULT_W) / 100f,
+                            a.h * (el.h > 0 ? el.h : ABS_DEFAULT_H) / 100f};
+                }
+                float y = a.flowY;
+                a.flowY += group ? FLOW_GROUP_H + 4f : FLOW_ROW_H;
+                return new float[]{a.flowX, y, a.flowW,
+                        group ? FLOW_GROUP_H : FLOW_WIDGET_H};
+            }
         }
+    }
+
+    /** Adds a widget to the area: canvas lists take it as-is; container
+     *  areas add it as a child and apply weight/padding/cross-align. */
+    private void place(Area a, Element el, Widget wgt, float[] r) {
+        if (a.container == null) {
+            a.widgets.add(wgt);
+            return;
+        }
+        a.container.addChild(wgt, el.weight / 100f);
+        Container.Slot s = a.container.slot(wgt);
+        if (s != null) {
+            if (el.pad > 0) s.padding(el.pad);
+            if (a.layout == LAYOUT_VBOX) s.hAlign = el.crossAlign;
+            else if (a.layout == LAYOUT_HBOX) s.vAlign = el.crossAlign;
+        }
+        wgt.setBounds(r[0], r[1], r[2], r[3]);
+    }
+
+    /** Declares a container group: builds the container, attaches it to the
+     *  parent area, and registers the layout area its children target. */
+    private void buildGroup(Area parent, Element el) {
+        float[] r = rectFor(parent, el, true);
+        float designW = 0f, designH = 0f;
+        Container c;
+        switch (el.type) {
+            case TYPE_SCROLLBOX: {
+                ScrollBox sb = new ScrollBox(r[0], r[1], r[2], r[3]);
+                sb.spacing(Math.max(0f, Math.min(64f,
+                        parseFloat(kv(el.extra, "spacing"), 4f))));
+                c = sb;
+                break;
+            }
+            case TYPE_HBOX:
+                c = new HBox(r[0], r[1], r[2], r[3]);
+                break;
+            case TYPE_VBOX:
+                c = new VBox(r[0], r[1], r[2], r[3]);
+                break;
+            case TYPE_SCALEBOX: {
+                designW = Math.max(16f, parseFloat(kv(el.extra, "w"), 854f));
+                designH = Math.max(16f, parseFloat(kv(el.extra, "h"), 480f));
+                c = new ScaleBox(r[0], r[1], r[2], r[3], designW, designH);
+                break;
+            }
+            case TYPE_PANEL: {
+                float[] bg = el.value.isEmpty() ? Theme.PANEL : parseColor(el.value);
+                Panel p = new Panel(r[0], r[1], r[2], r[3], bg[0], bg[1], bg[2], bg[3]);
+                String border = kv(el.extra, "border");
+                if (border != null) {
+                    float[] bc = parseColor(border);
+                    float bw = Math.max(1f, parseFloat(kv(el.extra, "bw"), 1f));
+                    p.withBorder(bw, bc[0], bc[1], bc[2], bc[3]);
+                }
+                c = p;
+                break;
+            }
+            default:
+                return;
+        }
+        place(parent, el, c, r);
+        Area ga;
+        switch (el.type) {
+            case TYPE_SCROLLBOX:
+                ga = new Area(0, 0, r[2], r[3], 0, 0, r[2], null, c, LAYOUT_SCROLL, 0, 0);
+                break;
+            case TYPE_HBOX:
+                ga = new Area(0, 0, r[2], r[3], 0, 0, r[2], null, c, LAYOUT_HBOX, 0, 0);
+                break;
+            case TYPE_VBOX:
+                ga = new Area(0, 0, r[2], r[3], 0, 0, r[2], null, c, LAYOUT_VBOX, 0, 0);
+                break;
+            case TYPE_SCALEBOX:
+                ga = new Area(0, 0, designW, designH, 0, 0, designW, null, c,
+                        LAYOUT_SCALE, designW, designH);
+                break;
+            default: // TYPE_PANEL
+                ga = new Area(0, 0, r[2], r[3], 0, 0, r[2], null, c, LAYOUT_PANEL, 0, 0);
+                break;
+        }
+        if (!el.id.isEmpty()) groups.put(el.id, new Group(el.id, el.type, c, ga));
+    }
+
+    private void buildElement(Area a, Element el) {
+        float[] r = rectFor(a, el, false);
+        float ex = r[0], ey = r[1], ew = r[2], eh = r[3];
+        boolean absolute = !(el.x == 0 && el.y == 0 && el.w == 0 && el.h == 0);
+        // Canvas/panel/scale flow rows center single-line text in the ROW.
+        boolean flowRow = !absolute && (a.layout == LAYOUT_CANVAS
+                || a.layout == LAYOUT_PANEL || a.layout == LAYOUT_SCALE);
 
         switch (el.type) {
-            case TYPE_LABEL: { // text draws by baseline, not top-left:
-                               // center it in the element's box
+            case TYPE_LABEL: {
                 String text = dynText.getOrDefault(el.id, el.text);
-                Label l = new Label(ex, baselineFor(ey, absolute ? eh : FLOW_ROW_H), text);
-                if (el.color >= 0) applyTextColor(el.color, l);
-                a.widgets.add(l);
+                TextWidget l = new TextWidget(ex, ey, ew, flowRow ? FLOW_ROW_H : eh,
+                        text, el.textScale / 100f, el.align, textColorOf(el));
+                place(a, el, l, r);
                 if (!el.id.isEmpty()) updaters.put(el.id, (t, v) -> {
                     if (t != null) { dynText.put(el.id, t); l.setText(t); }
                 });
@@ -379,20 +583,19 @@ public final class ServerUiScreen extends GUI {
             }
             case TYPE_BUTTON: {
                 String text = dynText.getOrDefault(el.id, el.text);
-                Button b = new Button(ex, ey, ew, absolute ? eh : FLOW_WIDGET_H,
-                        text, btn -> onButton(el.id));
-                if (el.color >= 0) applyTextColor(el.color, b);
-                a.widgets.add(b);
+                Button b = new Button(ex, ey, ew, eh, text, btn -> onButton(el.id));
+                applyButtonStyle(b, el);
+                place(a, el, b, r);
                 if (!el.id.isEmpty()) updaters.put(el.id, (t, v) -> {
                     if (t != null) { dynText.put(el.id, t); b.setText(t); }
                 });
                 break;
             }
             case TYPE_TEXT_FIELD: {
-                TextField tf = new TextField(ex, ey, ew, absolute ? eh : FLOW_WIDGET_H, el.text);
+                TextField tf = new TextField(ex, ey, ew, eh, el.text);
                 tf.maxLength(Protocol.UI_MAX_TEXT);
                 tf.setText(dynText.getOrDefault(el.id, el.value));
-                a.widgets.add(tf);
+                place(a, el, tf, r);
                 liveFields.add(tf);
                 liveFieldIds.add(el.id);
                 if (!el.id.isEmpty()) {
@@ -406,14 +609,15 @@ public final class ServerUiScreen extends GUI {
             case TYPE_TOGGLE: {
                 boolean state = dynToggle.getOrDefault(el.id, "true".equals(el.value));
                 dynToggle.put(el.id, state);
-                ToggleWidget tw = new ToggleWidget(ex, ey, ew, absolute ? eh : FLOW_WIDGET_H,
+                ToggleWidget tw = new ToggleWidget(ex, ey, ew, eh,
                         el.text, state,
                         () -> {
                             dynToggle.put(el.id, !dynToggle.get(el.id));
                             send(el.id, "toggle", dynToggle.get(el.id) ? "true" : "false");
                         },
                         () -> dynToggle.get(el.id));
-                a.widgets.add(tw);
+                applyButtonStyle(tw, el);
+                place(a, el, tw, r);
                 toggleIds.add(el.id);
                 updaters.put(el.id, (t, v) -> {
                     if (v != null) {
@@ -428,7 +632,7 @@ public final class ServerUiScreen extends GUI {
                 choiceOptions.put(el.id, options);
                 int idx = dynChoice.getOrDefault(el.id, indexOf(options, el.value));
                 dynChoice.put(el.id, idx);
-                ChoiceWidget cw = new ChoiceWidget(ex, ey, ew, absolute ? eh : FLOW_WIDGET_H,
+                ChoiceWidget cw = new ChoiceWidget(ex, ey, ew, eh,
                         el.text, options,
                         () -> {
                             int next = (dynChoice.get(el.id) + 1) % options.length;
@@ -436,7 +640,8 @@ public final class ServerUiScreen extends GUI {
                             send(el.id, "change", options[next]);
                         },
                         () -> dynChoice.get(el.id));
-                a.widgets.add(cw);
+                applyButtonStyle(cw, el);
+                place(a, el, cw, r);
                 choiceIds.add(el.id);
                 updaters.put(el.id, (t, v) -> {
                     if (v != null) {
@@ -451,10 +656,12 @@ public final class ServerUiScreen extends GUI {
                 float frac = dynProgress.getOrDefault(el.id, parseFraction(el.value));
                 dynProgress.put(el.id, frac);
                 ProgressWidget pw = new ProgressWidget(ex,
-                        ey + (absolute ? 0f : (FLOW_WIDGET_H - PROGRESS_H) / 2f), ew,
-                        absolute ? eh : PROGRESS_H,
+                        ey + (flowRow ? (FLOW_WIDGET_H - PROGRESS_H) / 2f : 0f), ew,
+                        flowRow ? PROGRESS_H : eh,
                         dynText.getOrDefault(el.id, el.text), frac);
-                a.widgets.add(pw);
+                pw.textColor(textColorOf(el));
+                pw.textScale(el.textScale / 100f);
+                place(a, el, pw, r);
                 updaters.put(el.id, (t, v) -> {
                     if (v != null) {
                         float f = parseFraction(v);
@@ -468,34 +675,219 @@ public final class ServerUiScreen extends GUI {
             case TYPE_SPACER: // just the row advance (flow only)
                 break;
             case TYPE_SEPARATOR: {
-                Panel sep = new Panel(ex, absolute ? ey : ey + (FLOW_ROW_H - SEP_H) / 2f,
-                        ew, absolute ? Math.max(SEP_H, eh) : SEP_H,
+                Panel sep = new Panel(ex, flowRow ? ey + (FLOW_ROW_H - SEP_H) / 2f : ey,
+                        ew, flowRow ? SEP_H : Math.max(SEP_H, eh),
                         Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]);
-                a.widgets.add(sep);
+                place(a, el, sep, r);
                 break;
             }
             case TYPE_IMAGE: { // clickable when it has an id
-                ImageWidget iw = new ImageWidget(ex, ey, ew, absolute ? eh : FLOW_WIDGET_H,
+                ImageWidget iw = new ImageWidget(ex, ey, ew, eh,
                         el.extra, el.id.isEmpty() ? null : () -> onButton(el.id));
-                a.widgets.add(iw);
+                place(a, el, iw, r);
                 if (!el.id.isEmpty()) updaters.put(el.id, (t, v) -> {
                     if (v != null) iw.setAsset(v);
                 });
                 break;
             }
             case TYPE_RECT: { // clickable when it has an id
-                RectWidget rw = new RectWidget(ex, ey, ew, absolute ? eh : FLOW_WIDGET_H,
+                RectWidget rw = new RectWidget(ex, ey, ew, eh,
                         parseColor(el.value),
                         el.id.isEmpty() ? null : () -> onButton(el.id));
-                a.widgets.add(rw);
+                place(a, el, rw, r);
                 if (!el.id.isEmpty()) updaters.put(el.id, (t, v) -> {
                     if (v != null) rw.setColor(parseColor(v));
                 });
                 break;
             }
+            case TYPE_SLIDER: {
+                String key = el.id;
+                float init = key.isEmpty() ? parseFraction(el.value)
+                        : dynSlider.computeIfAbsent(key, k -> parseFraction(el.value));
+                SliderWidget sw = new SliderWidget(ex, ey, ew, eh, el.text, init, v -> {
+                    if (!key.isEmpty()) {
+                        dynSlider.put(key, v);
+                        send(key, "change", formatFraction(v));
+                    }
+                });
+                place(a, el, sw, r);
+                liveSliders.add(sw);
+                liveSliderIds.add(key);
+                if (!key.isEmpty()) {
+                    sliderIds.add(key);
+                    updaters.put(key, (t, v) -> {
+                        if (v != null) {
+                            float f = parseFraction(v);
+                            dynSlider.put(key, f);
+                            sw.setValue(f);
+                        }
+                        if (t != null) sw.setLabel(t);
+                    });
+                }
+                break;
+            }
+            case TYPE_INVENTORY_GRID: {
+                String base = el.value;
+                int start = 0;
+                int colon = base.lastIndexOf(':');
+                if (colon > 0) {
+                    start = (int) parseFloat(base.substring(colon + 1), 0f);
+                    base = base.substring(0, colon);
+                }
+                int count = (int) parseFloat(kv(el.extra, "count"), 9f);
+                count = Math.max(1, Math.min(54, count));
+                float slotSize = Math.max(8f, Math.min(64f,
+                        parseFloat(kv(el.extra, "slotSize"), 30f)));
+                float spacing = Math.max(0f, Math.min(32f,
+                        parseFloat(kv(el.extra, "spacing"), 4f)));
+                String dir = kv(el.extra, "dir");
+                InventoryGrid g = new InventoryGrid(ex, ey, ew, eh, count)
+                        .slotBase(base, start)
+                        .slotSize(slotSize)
+                        .spacing(spacing)
+                        .direction(dir == null ? "horizontal" : dir);
+                place(a, el, g, r);
+                break;
+            }
+            case TYPE_ITEM_SLOT: {
+                ItemSlot slot = new ItemSlot(ex, ey, ew, eh, s -> {});
+                applyItemSlot(slot, el.value);
+                if (!el.id.isEmpty() && slot.slotId() == null) {
+                    // id'd static slot: a click reports back to the plugin
+                    slot.clickHandler((s, btn) -> {
+                        flushState();
+                        send(el.id, "click", btn == 1 ? "right" : "");
+                    });
+                }
+                place(a, el, slot, r);
+                if (!el.id.isEmpty()) {
+                    updaters.put(el.id, (t, v) -> {
+                        if (v != null) applyItemSlot(slot, v);
+                    });
+                }
+                break;
+            }
+            case TYPE_PING_BARS: {
+                PingBars pb = new PingBars(ex, ey).level((int) parseFloat(el.value, 5f));
+                pb.setBounds(ex, ey, ew, eh);
+                if (el.color >= 0) {
+                    pb.color(((el.color >> 16) & 255) / 255f,
+                            ((el.color >> 8) & 255) / 255f,
+                            (el.color & 255) / 255f);
+                }
+                place(a, el, pb, r);
+                if (!el.id.isEmpty()) updaters.put(el.id, (t, v) -> {
+                    if (v != null) pb.level((int) parseFloat(v, 0f));
+                });
+                break;
+            }
+            case TYPE_PLAYER_PREVIEW: {
+                PlayerPreview pp = new PlayerPreview(ex, ey, ew, eh);
+                String model = kv(el.extra, "model");
+                if (model != null) pp.model(model);
+                String skin = kv(el.extra, "skin");
+                if (skin != null) pp.skin(skin);
+                String pose = kv(el.extra, "pose");
+                if (pose != null) pp.pose(pose);
+                String spin = kv(el.extra, "spin");
+                if (spin != null) pp.spin(Boolean.parseBoolean(spin));
+                String yaw = kv(el.extra, "yaw");
+                if (yaw != null) pp.yaw(parseFloat(yaw, 0f));
+                String zoom = kv(el.extra, "zoom");
+                if (zoom != null) pp.zoom(parseFloat(zoom, 1f));
+                place(a, el, pp, r);
+                break;
+            }
+            case TYPE_MENU_BACKDROP:
+                place(a, el, new MenuBackdrop(ex, ey, ew, eh), r);
+                break;
+            case TYPE_NETWORK_BACKDROP:
+                place(a, el, new NetworkBackdrop(ex, ey, ew, eh), r);
+                break;
             default: break; // unknown types were dropped on parse
         }
-        if (!absolute) a.flowY += FLOW_ROW_H;
+    }
+
+    /** Applies the shared button-family styling options (text color, text
+     *  scale, background/hover colors). */
+    private static void applyButtonStyle(Button b, Element el) {
+        if (el.color >= 0) applyTextColor(el.color, b);
+        if (el.textScale != 100) b.textScale(el.textScale / 100f);
+        float[] bg = safeColor(el.bgColor);
+        float[] hv = safeColor(el.hoverColor);
+        if (bg != null || hv != null) {
+            float[] b0 = bg != null ? bg : Theme.PANEL;
+            float[] h0 = hv != null ? hv : Theme.HOVER;
+            b.colors(b0[0], b0[1], b0[2], b0[3], h0[0], h0[1], h0[2], h0[3]);
+        }
+    }
+
+    private static float[] textColorOf(Element el) {
+        if (el.color < 0) return Theme.TEXT;
+        return new float[]{((el.color >> 16) & 255) / 255f,
+                ((el.color >> 8) & 255) / 255f, (el.color & 255) / 255f, 1f};
+    }
+
+    /** Fills an ItemSlot from its value spec: a binding ("player:3",
+     *  "container:0", "main_hand", "off_hand") for live slots, or
+     *  "item:<material>[:<count>]" for a static display item. */
+    private static void applyItemSlot(ItemSlot slot, String spec) {
+        if (spec == null || spec.isEmpty()) {
+            slot.setSlotId(null);
+            slot.clear();
+            return;
+        }
+        if (spec.startsWith("item:")) {
+            String rest = spec.substring(5);
+            int count = 1;
+            int ci = rest.lastIndexOf(':');
+            if (ci > 0) {
+                count = (int) parseFloat(rest.substring(ci + 1), 1f);
+                rest = rest.substring(0, ci);
+            }
+            Material mat = Material.byName(rest);
+            slot.setSlotId(null);
+            if (mat != null) {
+                slot.stack(new ItemStack(mat, Math.max(1, Math.min(64, count))));
+            } else {
+                slot.clear();
+            }
+            return;
+        }
+        slot.stack(null);
+        slot.setSlotId(spec);
+    }
+
+    /** Value of {@code key} in a "k=v;k=v" option string, or null. */
+    private static String kv(String extra, String key) {
+        if (extra == null || extra.isEmpty()) return null;
+        int n = extra.length();
+        int i = 0;
+        while (i < n) {
+            int semi = extra.indexOf(';', i);
+            if (semi < 0) semi = n;
+            int eq = extra.indexOf('=', i);
+            if (eq > 0 && eq < semi
+                    && eq - i == key.length()
+                    && extra.regionMatches(i, key, 0, key.length())) {
+                return extra.substring(eq + 1, semi).trim();
+            }
+            i = semi + 1;
+        }
+        return null;
+    }
+
+    private static float parseFloat(String s, float def) {
+        if (s == null || s.isEmpty()) return def;
+        try {
+            return Float.parseFloat(s.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private static String formatFraction(float v) {
+        return String.format(java.util.Locale.ROOT, "%.3f", v);
     }
 
     /** Baseline y that vertically centers one line of text inside a box
@@ -584,6 +976,7 @@ public final class ServerUiScreen extends GUI {
     @Override
     public void onOpen() {
         if (camera != null) camera.getInputHandler().paused = true;
+        binder = InventoryBinder.attach(this);
     }
 
     @Override
@@ -673,19 +1066,57 @@ public final class ServerUiScreen extends GUI {
                 return;
             }
         }
-        clickWidgets(rootWidgets, x, y, button);
+        if (!clickWidgets(rootWidgets, x, y, button) && outsideClickHook != null) {
+            boolean inside = false;
+            for (Widget wgt : rootWidgets) {
+                if (wgt.isVisible() && wgt.contentContains(x, y)) { inside = true; break; }
+            }
+            if (!inside) outsideClickHook.accept(button);
+        }
     }
 
     /** Routes a click within one layer: focus follows the click for
      *  text fields; only the topmost hit widget fires. */
-    private void clickWidgets(List<Widget> layer, int x, int y, int button) {
+    private boolean clickWidgets(List<Widget> layer, int x, int y, int button) {
         Widget hit = null;
         for (int i = layer.size() - 1; i >= 0; i--) {
             Widget wgt = layer.get(i);
             if (wgt.isVisible() && wgt.contains(x, y)) { hit = wgt; break; }
         }
         for (TextField tf : liveFields) tf.setFocused(tf == hit);
-        if (hit != null) hit.onClick(x, y, button);
+        if (hit != null) return hit.onClick(x, y, button);
+        return false;
+    }
+
+    @Override
+    public void onScroll(int x, int y, double dy) {
+        for (int i = windows.size() - 1; i >= 0; i--) {
+            WindowFrame f = windows.get(i);
+            if (f.bodyContains(x, y)) {
+                for (int j = f.widgets.size() - 1; j >= 0; j--) {
+                    if (f.widgets.get(j).onScroll(x, y, dy)) return;
+                }
+                return;
+            }
+        }
+        for (int i = rootWidgets.size() - 1; i >= 0; i--) {
+            if (rootWidgets.get(i).onScroll(x, y, dy)) return;
+        }
+    }
+
+    @Override
+    public <T extends Widget> List<T> widgetsOf(Class<T> type) {
+        List<T> out = new ArrayList<>();
+        for (Widget wgt : rootWidgets) wgt.collectOf(type, out);
+        for (WindowFrame f : windows) {
+            for (Widget wgt : f.widgets) wgt.collectOf(type, out);
+        }
+        return out;
+    }
+
+    @Override
+    public void setOutsideClickHook(IntConsumer hook) {
+        outsideClickHook = hook;
     }
 
     @Override
@@ -704,6 +1135,7 @@ public final class ServerUiScreen extends GUI {
     @Override
     public void onClose() {
         if (camera != null) camera.getInputHandler().paused = false;
+        if (binder != null) { binder.detach(); binder = null; }
         if (!serverClosed && !closeSent) {
             closeSent = true;
             flushState();
@@ -742,6 +1174,10 @@ public final class ServerUiScreen extends GUI {
                 send(id, "change", options[idx]);
             }
         }
+        for (String id : sliderIds) {
+            Float v = dynSlider.get(id);
+            if (v != null) send(id, "change", formatFraction(v));
+        }
     }
 
     private void send(String elementId, String action, String value) {
@@ -779,6 +1215,134 @@ public final class ServerUiScreen extends GUI {
                     (rgb & 0xff) / 255f};
         } catch (RuntimeException e) {
             return new float[]{Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3]};
+        }
+    }
+
+    /** Text line drawn centered vertically in its own box, with optional
+     *  scale and horizontal alignment. Works in any layout (canvas or
+     *  container), unlike Label which draws at an absolute baseline. */
+    private static final class TextWidget extends Widget {
+        private String text;
+        private final float scale;
+        private final int align;
+        private final float[] color;
+
+        TextWidget(float x, float y, float w, float h, String text,
+                   float scale, int align, float[] color) {
+            super(x, y, w, h);
+            this.text = text == null ? "" : text;
+            this.scale = scale <= 0f ? 1f : scale;
+            this.align = align;
+            this.color = color;
+        }
+
+        void setText(String t) { text = t == null ? "" : t; }
+
+        @Override
+        protected void renderWidget() {
+            if (text.isEmpty()) return;
+            float tw = GLUIRenderer.getTextWidth(text) * scale;
+            float tx = align == 1 ? x + (width - tw) / 2f
+                    : align == 2 ? x + width - tw : x;
+            float fh = GLUIRenderer.getFontHeight() * scale;
+            float ty = y + (height - fh) / 2f + fh * 0.75f;
+            GLUIRenderer.drawText(text, tx, ty, scale,
+                    color[0], color[1], color[2], color[3]);
+        }
+    }
+
+    /** Horizontal slider (0..1). Dragging scrubs the value live; the
+     *  release fires one "change" event with the fraction ("0.000".."1.000"). */
+    private static final class SliderWidget extends Widget {
+        private String label;
+        private float value;
+        private boolean dragging;
+        private boolean dragMoved;
+        private final java.util.function.Consumer<Float> onChange;
+
+        SliderWidget(float x, float y, float w, float h, String label, float value,
+                     java.util.function.Consumer<Float> onChange) {
+            super(x, y, w, h);
+            this.label = label == null ? "" : label;
+            this.value = clamp01(value);
+            this.onChange = onChange;
+        }
+
+        float getValue() { return value; }
+        void setValue(float v) { value = clamp01(v); }
+        void setLabel(String l) { label = l == null ? "" : l; }
+
+        private static float clamp01(float v) {
+            return v < 0f ? 0f : (v > 1f ? 1f : v);
+        }
+
+        private float labelWidth() {
+            return Math.min(width * 0.5f, GLUIRenderer.getTextWidth(label) + 2f);
+        }
+        private float trackX() {
+            return label.isEmpty() ? x : x + labelWidth() + 6f;
+        }
+        private float trackW() {
+            return Math.max(8f, width - (label.isEmpty() ? 0f : labelWidth() + 6f));
+        }
+
+        @Override
+        public boolean onClick(float mouseX, float mouseY, int button) {
+            if (button != 0) return false;
+            dragging = true;
+            dragMoved = false;
+            scrubTo(mouseX);
+            return true;
+        }
+
+        @Override
+        public void update(float mouseX, float mouseY) {
+            super.update(mouseX, mouseY);
+            if (!dragging) return;
+            long win = UIManager.get().getWindow();
+            if (win != 0 && GLFW.glfwGetMouseButton(win, GLFW.GLFW_MOUSE_BUTTON_LEFT)
+                    == GLFW.GLFW_PRESS) {
+                scrubTo(mouseX);
+            } else {
+                dragging = false;
+                if (dragMoved && onChange != null) {
+                    dragMoved = false;
+                    onChange.accept(value);
+                }
+            }
+        }
+
+        private void scrubTo(float mouseX) {
+            float v = clamp01((mouseX - trackX()) / trackW());
+            if (Math.abs(v - value) > 0.0005f) {
+                value = v;
+                dragMoved = true;
+            }
+        }
+
+        @Override
+        protected void renderWidget() {
+            if (!label.isEmpty()) {
+                float fh = GLUIRenderer.getFontHeight();
+                GLUIRenderer.drawText(label, x, y + (height - fh) / 2f + fh * 0.75f,
+                        Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
+            }
+            float tx = trackX(), tw = trackW();
+            float trackH = Math.min(8f, Math.max(2f, height * 0.4f));
+            float ty = y + (height - trackH) / 2f;
+            GLUIRenderer.drawPanel(tx, ty, tw, trackH,
+                    Theme.SUNKEN[0], Theme.SUNKEN[1], Theme.SUNKEN[2], Theme.SUNKEN[3]);
+            float fillW = value * tw;
+            if (fillW > 0f) {
+                GLUIRenderer.drawPanel(tx, ty, fillW, trackH,
+                        Theme.BLUE[0], Theme.BLUE[1], Theme.BLUE[2], Theme.BLUE[3]);
+            }
+            float[] bc = hovered || dragging ? Theme.BLUE : Theme.BORDER;
+            GLUIRenderer.drawBorder(tx, ty, tw, trackH, 1f, bc[0], bc[1], bc[2], bc[3]);
+            float knobW = Math.min(10f, Math.max(4f, height * 0.5f));
+            float kx = tx + fillW - knobW / 2f;
+            GLUIRenderer.drawPanel(kx, y, knobW, height,
+                    Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
         }
     }
 
@@ -845,6 +1409,8 @@ public final class ServerUiScreen extends GUI {
     private static final class ProgressWidget extends Widget {
         private String label;
         private float fraction;
+        private float[] textColor = Theme.TEXT;
+        private float textScale = 1f;
 
         ProgressWidget(float x, float y, float w, float h, String label, float fraction) {
             super(x, y, w, h);
@@ -854,6 +1420,8 @@ public final class ServerUiScreen extends GUI {
 
         void setFraction(float f) { fraction = Math.max(0f, Math.min(1f, f)); }
         void setLabel(String l) { label = l; }
+        void textColor(float[] c) { if (c != null) textColor = c; }
+        void textScale(float s) { if (s > 0f) textScale = s; }
 
         @Override
         protected void renderWidget() {
@@ -868,11 +1436,11 @@ public final class ServerUiScreen extends GUI {
             String text = (label == null || label.isEmpty())
                     ? Math.round(fraction * 100f) + "%"
                     : label + "  " + Math.round(fraction * 100f) + "%";
-            float tw = GLUIRenderer.getTextWidth(text);
-            float th = GLUIRenderer.getFontHeight();
+            float tw = GLUIRenderer.getTextWidth(text) * textScale;
+            float th = GLUIRenderer.getFontHeight() * textScale;
             GLUIRenderer.drawText(text, x + (width - tw) / 2f,
-                    y + (height - th) / 2f + th * 0.75f,
-                    Theme.TEXT[0], Theme.TEXT[1], Theme.TEXT[2], Theme.TEXT[3]);
+                    y + (height - th) / 2f + th * 0.75f, textScale,
+                    textColor[0], textColor[1], textColor[2], textColor[3]);
         }
     }
 

@@ -8,8 +8,8 @@ import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.net.Protocol;
 import net.openvoxel.engine.ui.GLUIRenderer;
 import net.openvoxel.engine.ui.UIManager;
+import net.openvoxel.engine.ui.WidgetHost;
 import net.openvoxel.engine.ui.widgets.ItemSlot;
-import net.openvoxel.engine.ui.widgets.Screen;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -88,23 +88,24 @@ public final class InventoryBinder {
     // Per-screen binding
     // ------------------------------------------------------------------
 
-    private final Screen screen;
+    private final WidgetHost screen;
 
-    private InventoryBinder(Screen screen) {
+    private InventoryBinder(WidgetHost screen) {
         this.screen = screen;
     }
 
-    /** Attach to a screen; from then on its slotId'd ItemSlots are live.
-     *  The screen MUST call detach() from onClose(). */
-    public static InventoryBinder attach(Screen screen) {
+    /** Attach to a widget host (a builder Screen or the server-driven UI);
+     *  from then on its slotId'd ItemSlots are live. The host MUST call
+     *  detach() from onClose(). */
+    public static InventoryBinder attach(WidgetHost screen) {
         InventoryBinder b = new InventoryBinder(screen);
-        screen.outsideClickHook = InventoryBinder::onOutsideClick;
+        screen.setOutsideClickHook(InventoryBinder::onOutsideClick);
         ACTIVE.add(b);
         return b;
     }
 
     public void detach() {
-        screen.outsideClickHook = null;
+        screen.setOutsideClickHook(null);
         ACTIVE.remove(this);
     }
 

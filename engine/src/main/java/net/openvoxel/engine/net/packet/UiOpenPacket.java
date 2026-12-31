@@ -23,6 +23,21 @@ public final class UiOpenPacket extends Packet {
         public String windowId = "";
         // 0xRRGGBB text color, -1 = theme default (v15).
         public int color = -1;
+        // ---- v16 widget options ----
+        /** Background color "#RRGGBB[AA]"; "" = theme default (button/toggle/choice). */
+        public String bgColor = "";
+        /** Hover background color "#RRGGBB[AA]"; "" = theme default. */
+        public String hoverColor = "";
+        /** Text scale in percent, 50..250; 100 = default. */
+        public int textScale = 100;
+        /** Label text alignment: 0 left, 1 center, 2 right. */
+        public int align = 0;
+        /** Container child fill weight, 0..100 (0 = desired size). */
+        public int weight = 0;
+        /** Container child padding in px, 0..64 (all sides). */
+        public int pad = 0;
+        /** Container child cross-axis alignment: 0 fill, 1 start, 2 center, 3 end. */
+        public int crossAlign = 0;
     }
 
     public int uiId;
@@ -36,7 +51,9 @@ public final class UiOpenPacket extends Packet {
         w.i32(uiId).utf(title).u8(widthPct).u8(heightPct).u8(elements.size());
         for (Element e : elements) {
             w.u8(e.type).utf(e.id).utf(e.text).utf(e.value).utf(e.extra)
-             .u8(e.x).u8(e.y).u8(e.w).u8(e.h).utf(e.windowId).i32(e.color);
+             .u8(e.x).u8(e.y).u8(e.w).u8(e.h).utf(e.windowId).i32(e.color)
+             .utf(e.bgColor).utf(e.hoverColor)
+             .u8(e.textScale).u8(e.align).u8(e.weight).u8(e.pad).u8(e.crossAlign);
         }
     }
 
@@ -57,6 +74,13 @@ public final class UiOpenPacket extends Packet {
             e.x = r.u8(); e.y = r.u8(); e.w = r.u8(); e.h = r.u8();
             e.windowId = r.utf();
             e.color = r.i32();
+            e.bgColor = r.utf();
+            e.hoverColor = r.utf();
+            e.textScale = r.u8();
+            e.align = r.u8();
+            e.weight = r.u8();
+            e.pad = r.u8();
+            e.crossAlign = r.u8();
             elements.add(e);
         }
     }
