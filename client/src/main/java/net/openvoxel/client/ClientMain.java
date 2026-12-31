@@ -9,6 +9,7 @@ import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.UIManager;
 import net.openvoxel.engine.world.AbstractBlock;
 import net.openvoxel.engine.world.block.BlockRegistry;
+import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.client.net.AppearanceLoader;
 import net.openvoxel.client.net.ClientInventory;
 import net.openvoxel.engine.net.Protocol;
@@ -250,6 +251,11 @@ public class ClientMain {
                 };
                 engine.setPickBlockHook(type -> {
                     if (conn != null && conn.isRunning()) conn.sendPickBlock(type.getId());
+                });
+                engine.setBlockUseHook((bx, by, bz, state) -> {
+                    if (BlockState.typeId(state) != BlockRegistry.WORKSTATION.getId()) return false;
+                    UIManager.get().openGUI(new CraftingBenchScreen(engine.getCamera()));
+                    return true;
                 });
                 engine.setBlockEditSink((bx, by, bz, block) -> {
                     if (conn == null || !conn.isRunning()) return false;

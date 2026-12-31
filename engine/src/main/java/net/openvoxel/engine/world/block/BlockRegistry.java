@@ -18,6 +18,7 @@ import net.openvoxel.engine.world.block.blocks.SolidBlock;
 import net.openvoxel.engine.world.block.blocks.StairsBlock;
 import net.openvoxel.engine.world.block.blocks.TorchBlock;
 import net.openvoxel.engine.world.block.blocks.WaterBlock;
+import net.openvoxel.engine.world.block.blocks.WorkstationBlock;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -64,6 +65,7 @@ public final class BlockRegistry {
     public static final Block DIAMOND_ORE  = register(28, "diamond_ore",  new SolidBlock());
     public static final Block EMERALD_ORE  = register(29, "emerald_ore",  new SolidBlock());
     public static final Block FIRE         = register(30, "fire",         new FireBlock());
+    public static final Block WORKSTATION  = register(31, "workstation",  new WorkstationBlock());
 
     /** State value of an air cell. */
     public static final long AIR_STATE = BlockState.make(0);

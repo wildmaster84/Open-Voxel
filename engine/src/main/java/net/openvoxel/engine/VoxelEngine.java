@@ -59,11 +59,19 @@ public class VoxelEngine {
 	private BlockEditSink blockEditSink;
 	private Runnable worldTickHook;
 	private java.util.function.Consumer<Block> pickBlockHook;
+
+	/** Client-side hook for right-clicking a block that has no world-side use
+	 *  (a GUI block). Return true to consume the click (no block placement). */
+	public interface BlockUseHook {
+		boolean use(int x, int y, int z, long state);
+	}
+	private BlockUseHook blockUseHook;
     private Runnable exitToMenuHandler;
 	private Runnable frameHook;
 
 	public void setBlockEditSink(BlockEditSink sink) { this.blockEditSink = sink; }
 	public void setPickBlockHook(java.util.function.Consumer<Block> hook) { this.pickBlockHook = hook; }
+	public void setBlockUseHook(BlockUseHook hook) { this.blockUseHook = hook; }
     public void setWorldTickHook(Runnable hook) { this.worldTickHook = hook; }
 
     private Runnable interactHook;
@@ -284,6 +292,7 @@ public class VoxelEngine {
 		worldTickHook = null;
 		blockEditSink = null;
 		pickBlockHook = null;
+		blockUseHook = null;
 		UIManager.get().closeAll();
 		installMenuInput();
 		renderer.cleanup();
@@ -560,6 +569,8 @@ private static final int MIN_BREAKABLE_Y = 1;
 				if (h != null) {
 					final Block clickedType = BlockRegistry.byId(BlockState.typeId(clickedState));
 					if (clickedType.onUse(editSink(), h.x, h.y, h.z, clickedState)) return;
+					if (blockUseHook != null
+							&& blockUseHook.use(h.x, h.y, h.z, clickedState)) return;
 				}
 
 					final AbstractBlock inHand = camera.getBlockInHand();
