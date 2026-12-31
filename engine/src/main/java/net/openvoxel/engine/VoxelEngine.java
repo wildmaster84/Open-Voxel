@@ -127,6 +127,13 @@ public class VoxelEngine {
 	}
 
 	private int serverViewDistanceCap = Integer.MAX_VALUE;
+    private int memoryViewDistanceCap=Integer.MAX_VALUE;
+    public int getMemoryViewDistanceCap(){return memoryViewDistanceCap;}
+    public void setMemoryViewDistanceCap(int cap){
+        if(memoryViewDistanceCap==cap)return;
+        memoryViewDistanceCap=cap;
+        applyRenderDistance();
+    }
 
 	public void setServerViewDistanceCap(int cap) {
 		this.serverViewDistanceCap = cap;
@@ -157,7 +164,7 @@ public class VoxelEngine {
 	private int effectiveRenderDistance() {
 		int requested = Settings.get().renderDistance > 0
 				? Settings.get().renderDistance : renderDistance;
-		return Math.max(2, Math.min(requested, serverViewDistanceCap));
+		return Math.max(2,Math.min(requested,Math.min(serverViewDistanceCap,memoryViewDistanceCap)));
 	}
 
 	public void setVersion(String v) { this.version = v; }
@@ -288,6 +295,7 @@ public class VoxelEngine {
 
 	public void exitWorld() {
 		if (!worldActive) return;
+        memoryViewDistanceCap=Integer.MAX_VALUE;
 		worldActive = false;
 		worldTickHook = null;
 		blockEditSink = null;

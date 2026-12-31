@@ -272,7 +272,7 @@ public class ClientMain {
                     }
                     if (conn == null || !conn.isRunning()) return;
                     conn.applyPendingEdits();
-                    if ((++tickCounter & 31) == 0) conn.sendPing();
+                    ++tickCounter; // network thread sends RTT probes independently of rendering
                     Vector3d pos = engine.getCamera().getPosition();
                     float yaw = -engine.getCamera().getYaw();
                     float pitch = engine.getCamera().getPitch();

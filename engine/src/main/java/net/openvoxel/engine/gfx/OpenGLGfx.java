@@ -54,12 +54,13 @@ public final class OpenGLGfx implements Gfx {
     }
     private java.util.ArrayList<long[]> retiring = new java.util.ArrayList<>();
     private final java.util.ArrayDeque<RetiredBatch> retired = new java.util.ArrayDeque<>();
-    private long lastFencePollNs;
+    private long lastFencePollNs,pendingFreeBytes;
     public static volatile boolean uploadDeferred;
     private int lastUniLoc = -1;
 
     public OpenGLGfx(long window) {
         this.window = window;
+        if (GL11.glGetInteger(GL13.GL_SAMPLES) > 0) GL11.glEnable(GL13.GL_MULTISAMPLE);
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, stViewport);
         GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, stScissorBox);
     }
@@ -81,7 +82,7 @@ public final class OpenGLGfx implements Gfx {
                 // Rare driver failure: synchronize rather than overwrite a
                 // region still in use. Never occurs on the steady path.
                 GL11.glFinish();
-                for (long[] r : retiring) allocator.release(r[0], (int)r[1]);
+                for(long[] r:retiring)releaseRetired(r);
                 retiring.clear();
             } else {
                 retired.add(new RetiredBatch(fence, retiring));
@@ -433,6 +434,7 @@ public final class OpenGLGfx implements Gfx {
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
             GL30.glBufferData(GL30.GL_ARRAY_BUFFER, data, m.usage);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
+            checkStaticAllocation();
         }
     }
 
@@ -455,6 +457,7 @@ public final class OpenGLGfx implements Gfx {
             // turned thousands of small spill meshes into gigabytes.
             GL30.glBufferData(GL30.GL_ARRAY_BUFFER, data, m.usage);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
+            checkStaticAllocation();
         }
     }
 
@@ -509,6 +512,7 @@ public final class OpenGLGfx implements Gfx {
         GL30.glBindBuffer(org.lwjgl.opengl.GL31.GL_COPY_WRITE_BUFFER, m.ebo);
         GL30.glBufferData(org.lwjgl.opengl.GL31.GL_COPY_WRITE_BUFFER, indices, GL15.GL_STATIC_DRAW);
         GL30.glBindBuffer(org.lwjgl.opengl.GL31.GL_COPY_WRITE_BUFFER, 0);
+        if(!m.dynamic)checkStaticAllocation();
     }
 
     private void ensureMeshVao(OpenGLMesh m) {
@@ -522,6 +526,11 @@ public final class OpenGLGfx implements Gfx {
         m.vaoDirty = false;
     }
 
+    /** Actual arena capacity after allocation fallback, not requested size. */
+    public long terrainArenaCapacity(){
+        ensurePersistStore();
+        return allocator==null?0:allocator.capacity;
+    }
     private void ensurePersistStore() {
         if (storeAttempted) return;
         storeAttempted = true;
@@ -593,6 +602,26 @@ public final class OpenGLGfx implements Gfx {
 
     private void freeRegion(long offset, int cls) {
         retiring.add(new long[]{offset, cls});
+        pendingFreeBytes+=1L<<cls;
+    }
+    private void releaseRetired(long[] r){
+        allocator.release(r[0],(int)r[1]);
+        pendingFreeBytes-=1L<<(int)r[1];
+    }
+    /** Do not turn retired in-flight arena storage into a new private-buffer
+     * allocation storm. Let GPU fences release it first, without blocking. */
+    public boolean terrainUploadBackpressured(){
+        if(allocator==null)return false;
+        promotePendings();
+        return pendingFreeBytes>=Math.max(8L<<20,allocator.capacity/8);
+    }
+    public static final class MeshMemoryException extends RuntimeException {
+        public MeshMemoryException(String message){super(message);}
+    }
+    private static void checkStaticAllocation(){
+        int error=GL11.glGetError();
+        if(error==GL11.GL_OUT_OF_MEMORY)throw new MeshMemoryException("OpenGL terrain buffer allocation exhausted");
+        if(error!=GL11.GL_NO_ERROR)throw new IllegalStateException("OpenGL static mesh upload error 0x"+Integer.toHexString(error));
     }
 
     private void promotePendings() {
@@ -606,7 +635,7 @@ public final class OpenGLGfx implements Gfx {
             if (status != GL32.GL_ALREADY_SIGNALED && status != GL32.GL_CONDITION_SATISFIED) return;
             retired.remove();
             GL32.glDeleteSync(b.fence);
-            for (long[] r : b.regions) allocator.release(r[0], (int)r[1]);
+            for(long[] r:b.regions)releaseRetired(r);
         }
     }
 
@@ -745,9 +774,14 @@ public final class OpenGLGfx implements Gfx {
     private static final class CachedBatch {
         final int vbo;
         long revision = Long.MIN_VALUE;
-        int count;
-        boolean sharedOnly;
+        final java.util.ArrayList<DrawSegment> segments = new java.util.ArrayList<>();
         CachedBatch(int vbo) { this.vbo = vbo; }
+    }
+    private static final class DrawSegment {
+        final int first;
+        int count;
+        final GfxMesh privateMesh;
+        DrawSegment(int first,GfxMesh privateMesh) { this.first=first;this.privateMesh=privateMesh; }
     }
     private final java.util.IdentityHashMap<java.util.List<GfxMesh>, CachedBatch> cachedBatches =
             new java.util.IdentityHashMap<>();
@@ -766,50 +800,57 @@ public final class OpenGLGfx implements Gfx {
         }
         if (batch.revision != revision) {
             batch.revision = revision;
-            batch.sharedOnly = true;
-            for (int i = 0; i < meshes.size(); i++) {
-                OpenGLMesh m = (OpenGLMesh)meshes.get(i);
-                if (m.dynamic || m.indexCount <= 0 || m.regionClass < 0 || m.indexRegionClass < 0
+            batch.segments.clear();
+            int bytes = Math.multiplyExact(meshes.size(),20);
+            if (commandScratch == null || commandScratch.capacity() < bytes) {
+                if (commandScratch != null) MemoryUtil.memFree(commandScratch);
+                int cap=5120;
+                while(cap<bytes)cap=Math.multiplyExact(cap,2);
+                commandScratch=MemoryUtil.memAlloc(cap);
+            }
+            commandScratch.clear();
+            int command=0;
+            DrawSegment run=null;
+            for (int i=0;i<meshes.size();i++) {
+                OpenGLMesh m=(OpenGLMesh)meshes.get(i);
+                if (m.dynamic || m.indexCount<=0 || m.regionClass<0 || m.indexRegionClass<0
                         || !m.layout.equals(layout)) {
-                    batch.sharedOnly = false;
-                    break;
+                    run=null;
+                    batch.segments.add(new DrawSegment(0,m));
+                    continue;
                 }
+                if(run==null) {
+                    run=new DrawSegment(command,null);
+                    batch.segments.add(run);
+                }
+                run.count++;
+                command++;
+                commandScratch.putInt(m.indexCount).putInt(1)
+                        .putInt((int)(m.indexRegionOffset>>>1))
+                        .putInt((int)(m.regionOffset/m.strideBytes)).putInt(0);
             }
-            if (batch.sharedOnly) {
-                int bytes = Math.multiplyExact(meshes.size(), 20);
-                if (commandScratch == null || commandScratch.capacity() < bytes) {
-                    if (commandScratch != null) MemoryUtil.memFree(commandScratch);
-                    int cap = 5120;
-                    while (cap < bytes) cap <<= 1;
-                    commandScratch = MemoryUtil.memAlloc(cap);
-                }
-                commandScratch.clear();
-                for (int i = 0; i < meshes.size(); i++) {
-                    OpenGLMesh m = (OpenGLMesh)meshes.get(i);
-                    commandScratch.putInt(m.indexCount).putInt(1)
-                            .putInt((int)(m.indexRegionOffset >>> 1))
-                            .putInt((int)(m.regionOffset / m.strideBytes)).putInt(0);
-                }
+            if(command>0) {
                 commandScratch.flip();
-                GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, batch.vbo);
-                // Orphan only when the visible command list actually changes.
-                GL30.glBufferData(GL43.GL_DRAW_INDIRECT_BUFFER, commandScratch, GL15.GL_STREAM_DRAW);
-                GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, 0);
-                batch.count = meshes.size();
+                GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER,batch.vbo);
+                GL30.glBufferData(GL43.GL_DRAW_INDIRECT_BUFFER,commandScratch,GL15.GL_STREAM_DRAW);
+                GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER,0);
             }
         }
-        if (!batch.sharedOnly) {
-            // A spill mesh needs private buffers. Preserve ordering and batch
-            // the remaining shared runs with the direct base-vertex path.
-            Gfx.super.drawMeshBatch(layout, meshes, revision);
-            return;
+        // Preserve draw order, even when an arena spill splits a shared run.
+        // The shared commands stay on the GPU until the plan revision changes.
+        GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER,batch.vbo);
+        for(DrawSegment segment:batch.segments) {
+            if(segment.privateMesh!=null) {
+                drawMesh(segment.privateMesh,false);
+            } else {
+                ensureSharedVao(layout);
+                bindVao(sharedVao);
+                GL43.glMultiDrawElementsIndirect(GL11.GL_TRIANGLES,GL11.GL_UNSIGNED_SHORT,
+                        segment.first*20L,segment.count,0);
+                net.openvoxel.engine.rendering.RenderStats.multiDrawCalls++;
+            }
         }
-        ensureSharedVao(layout);
-        bindVao(sharedVao);
-        GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, batch.vbo);
-        GL43.glMultiDrawElementsIndirect(GL11.GL_TRIANGLES, GL11.GL_UNSIGNED_SHORT, 0L, batch.count, 0);
-        GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, 0);
-        net.openvoxel.engine.rendering.RenderStats.multiDrawCalls++;
+        GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER,0);
     }
 
     @Override public void releaseDrawBatch(java.util.List<GfxMesh> meshes) {

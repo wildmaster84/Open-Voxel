@@ -8,21 +8,18 @@ import net.openvoxel.client.SessionInfo;
 import net.openvoxel.client.UiTextures;
 
 import java.io.DataInputStream;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.zip.Inflater;
-import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.entity.PlayerEntity;
 import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.item.Material;
-import net.openvoxel.engine.net.ChunkCodec;
 import net.openvoxel.engine.net.packet.*;
 import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.ui.ChatHud;
@@ -52,7 +49,25 @@ public class NetClient {
     private DataOutputStream out;
     private volatile boolean running = false;
     private volatile boolean loggedIn = false;
-    private final Queue<Runnable> pendingWorldEdits = new ConcurrentLinkedQueue<>();
+    private volatile ChunkStream chunkStream;
+    private volatile Thread pingThread;
+    private final ChunkStream.Sink worldSink = new ChunkStream.Sink() {
+        @Override public void chunk(net.openvoxel.engine.world.Chunk prepared) {
+            int cx = prepared.getChunkX(), cz = prepared.getChunkZ();
+            if (!world.acceptsChunk(cx, cz)) return;
+            world.applyPreparedChunk(prepared);
+            VoxelEngine eng = VoxelEngine.getEngine();
+            if (eng != null && eng.getWorld() == world && eng.getRenderer() != null)
+                eng.getRenderer().onChunkData(cx, cz);
+        }
+        @Override public void block(int x, int y, int z, long state) {
+            if (world.applyBlockUpdate(x, y, z, state)) {
+                VoxelEngine eng = VoxelEngine.getEngine();
+                if (eng != null && eng.getWorld() == world && eng.getRenderer() != null)
+                    eng.getRenderer().invalidateBlock(x, y, z);
+            }
+        }
+    };
     private final AtomicLong bytesIn = new AtomicLong();
     private final AtomicLong bytesOut = new AtomicLong();
     private final AtomicLong framesIn = new AtomicLong();
@@ -80,8 +95,8 @@ public class NetClient {
             socket.connect(new InetSocketAddress(host, port), 5000);
             socket.setTcpNoDelay(true);
             socket.setSoTimeout(8000);
-            DataInputStream in = new DataInputStream(socket.getInputStream());
-            out = new DataOutputStream(socket.getOutputStream());
+            DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 64 * 1024));
+            out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 16 * 1024));
 
             HelloPacket hello = new HelloPacket();
             hello.version = net.openvoxel.engine.EngineVersion.get();
@@ -117,12 +132,19 @@ public class NetClient {
             net.openvoxel.engine.rendering.SkyState.reset();
             VoxelEngine.getEngine().applyRenderDistance();
             socket.setSoTimeout(0);
+            chunkStream = new ChunkStream(error -> {
+                System.err.println("[net] " + error.getMessage());
+                closeSocket(); // wake the socket reader and trigger its normal cleanup
+            });
             Thread reader = new Thread(() -> readLoop(in), "net-reader");
             reader.setDaemon(true);
             reader.start();
+            startPingThread();
 
             listener.onWelcome(sx, sy, sz, health);
         } catch (IOException | RuntimeException e) {
+            running = loggedIn = false;
+            stopStream();
             closeSocket();
             throw e;
         }
@@ -133,43 +155,22 @@ public class NetClient {
             while (running) {
                 byte[] frame = Protocol.readFrame(in);
                 if (frame == null) break;
-                bytesIn.addAndGet(frame.length + 4);
+                if (frame.length == 0) throw new IOException("empty network frame");
+                bytesIn.addAndGet(wireBytes(frame.length));
                 framesIn.incrementAndGet();
                 if (PACKET_DEBUG) {
                     System.out.println("[pkt] id=0x" + Integer.toHexString(frame[0] & 0xff)
                             + " len=" + frame.length);
                 }
                 switch (frame[0] & 0xff) {
-                    case Protocol.CHUNK: {
-                        ChunkPacket p = (ChunkPacket) Packets.decode(frame);
-                        int cx = p.chunkX, cz = p.chunkZ;
-                        while (pendingWorldEdits.size() > 32) {
-                            try { Thread.sleep(1); }
-                            catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
-                        }
-                        long[] states = inflateStates(p.compressed, p.rawLength);
-                        pendingWorldEdits.add(() -> {
-                            world.applyChunkData(cx, cz, states);
-                            world.getChunk(cx, cz).bumpBlockVersion();
-                            VoxelEngine eng = VoxelEngine.getEngine();
-                            if (eng != null && eng.getRenderer() != null) {
-                                eng.getRenderer().invalidateChunk(cx, cz, false);
-                            }
-                        });
-                        break;
-                    }
+                    case Protocol.CHUNK:
                     case Protocol.BLOCK_UPDATE: {
-                        BlockUpdatePacket p = (BlockUpdatePacket) Packets.decode(frame);
-                        int x = p.x, y = p.y, z = p.z;
-                        long state = p.state;
-                        pendingWorldEdits.add(() -> {
-                            if (world.applyBlockUpdate(x, y, z, state)) {
-                                VoxelEngine eng = VoxelEngine.getEngine();
-                                if (eng != null && eng.getRenderer() != null) {
-                                    eng.getRenderer().invalidateBlock(x, y, z);
-                                }
-                            }
-                        });
+                        // Do not inflate, expand palettes or wait on game-thread
+                        // publication on the TCP reader. Only the bounded wire
+                        // backlog may apply backpressure at extreme saturation.
+                        ChunkStream stream = chunkStream;
+                        if (stream == null) throw new IOException("world stream unavailable");
+                        stream.enqueue(frame);
                         break;
                     }
                     case Protocol.KICK: {
@@ -448,7 +449,9 @@ public class NetClient {
         } catch (IOException e) {
             System.out.println("[net] connection lost: " + e.getMessage());
         } finally {
-            running = false;
+            running = loggedIn = false;
+            stopStream();
+            closeSocket();
             ClientMain.runOnMainThread(UiTextures::clearAll);
             ClientMain.runOnMainThread(ServerUiScreen::clearWindowCache);
             ClientMain.runOnMainThread(clientInventory::reset);
@@ -457,42 +460,35 @@ public class NetClient {
     }
 
     public void applyPendingEdits() {
-        for (Runnable edit = pendingWorldEdits.poll(); edit != null; edit = pendingWorldEdits.poll()) {
-            edit.run();
-        }
+        ChunkStream stream = chunkStream;
+        // Prepared sections publish cheaply. Still bound the main-thread work
+        // (including lighting/mesh invalidations and block update effects).
+        if (running && stream != null) stream.drain(worldSink, 64, 2_000_000L);
     }
 
-    private static final ThreadLocal<Inflater> INFLATER = ThreadLocal.withInitial(Inflater::new);
+    private void startPingThread() {
+        Thread t = new Thread(() -> {
+            try {
+                while (running) {
+                    sendPing();
+                    Thread.sleep(1000L);
+                }
+            } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        }, "net-ping");
+        t.setDaemon(true);
+        pingThread = t;
+        t.start();
+    }
 
-    private static final int RAW_BUF_MAX = (1 << 20) + 1024;
+    private void stopStream() {
+        ChunkStream stream = chunkStream;
+        if (stream != null) stream.close();
+        Thread ping = pingThread;
+        if (ping != null) ping.interrupt();
+    }
 
-    private static final ThreadLocal<byte[]> RAW_BUF = ThreadLocal.withInitial(() -> new byte[0]);
-
-    private static long[] inflateStates(byte[] comp, int rawLen) throws IOException {
-        byte[] raw;
-        if (rawLen > 0 && rawLen <= RAW_BUF_MAX) {
-            raw = RAW_BUF.get();
-            if (raw.length < rawLen) {
-                raw = new byte[rawLen];
-                RAW_BUF.set(raw);
-            }
-        } else {
-            raw = new byte[rawLen];
-        }
-        Inflater inf = INFLATER.get();
-        inf.reset();
-        try {
-            inf.setInput(comp);
-            int got = inf.inflate(raw);
-            if (got != rawLen) throw new IOException("short chunk inflate: " + got + "/" + rawLen);
-        } catch (java.util.zip.DataFormatException e) {
-            throw new IOException("bad chunk data: " + e.getMessage());
-        }
-        try {
-            return ChunkCodec.decode(raw);
-        } catch (IllegalArgumentException e) {
-            throw new IOException("bad chunk payload: " + e.getMessage());
-        }
+    private static long wireBytes(int length) {
+        return length + 5L * Math.max(1, (length + Protocol.CHUNK_SIZE - 1) / Protocol.CHUNK_SIZE);
     }
 
     public void sendSetBlock(int x, int y, int z, long state) {
@@ -586,7 +582,7 @@ public class NetClient {
 
     private void send(byte[] frame) {
         if (!loggedIn) return;
-        bytesOut.addAndGet(frame.length + 4);
+        bytesOut.addAndGet(wireBytes(frame.length));
         framesOut.incrementAndGet();
         try { Protocol.writeFrame(out, frame); } catch (IOException e) {
             System.out.println("[net] send failed (dropping edit): " + e.getMessage());
@@ -607,7 +603,9 @@ public class NetClient {
     }
 
     public void disconnect() {
-        running = false;
+        running = loggedIn = false;
+        closeSocket();
+        stopStream();
         remotePlayers.detachWorld();
         debugEntities.detachWorld();
         clientInventory.reset();
@@ -616,7 +614,6 @@ public class NetClient {
             DebugInfo.unregister(debugProvider);
             debugProvider = null;
         }
-        closeSocket();
     }
 
     private void closeSocket() {
@@ -626,10 +623,14 @@ public class NetClient {
     public boolean isRunning() { return running; }
 
     public void sendPing() {
-        if (!running) return;
-        PingPacket p = new PingPacket();
-        p.timestamp = System.nanoTime();
-        send(p);
+        DataOutputStream target = out;
+        if (!running || target == null) return;
+        synchronized (target) {
+            if (!running) return;
+            PingPacket p = new PingPacket();
+            p.timestamp = System.nanoTime();
+            send(p);
+        }
     }
 
     private void sampleRates() {
@@ -654,7 +655,8 @@ public class NetClient {
             out.add(String.format("  total: %s in / %s out (%d / %d frames)",
                     humanBytes(bytesIn.get()), humanBytes(bytesOut.get()),
                     framesIn.get(), framesOut.get()));
-            out.add(String.format("  pending world edits: %d", pendingWorldEdits.size()));
+            ChunkStream stream = chunkStream;
+            if (stream != null) out.add("  " + stream.stats());
         };
         DebugInfo.register(debugProvider);
     }

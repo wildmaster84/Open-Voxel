@@ -20,7 +20,7 @@ public final class LongOpenHashSet {
 
     public int size() { return size; }
 
-    public boolean contains(long key) {
+    public synchronized boolean contains(long key) {
         final Table t = table;
         final long[] keys = t.keys;
         int i = start(t, key);
@@ -64,9 +64,7 @@ public final class LongOpenHashSet {
     }
 
     private static int start(Table t, long key) {
-        int h = (int) (key ^ (key >>> 32));
-        h *= 0x9E3779B9;
-        return (h ^ (h >>> 16)) & t.mask;
+        return net.openvoxel.engine.world.ChunkKey.hash(key) & t.mask;
     }
 	
     private static int findSlot(Table t, long key) {
@@ -96,7 +94,7 @@ public final class LongOpenHashSet {
     }
 
     private void grow() {
-        rehash(table.keys.length << 1);
+        rehash(size>=table.keys.length/2?table.keys.length<<1:table.keys.length);
     }
 
     private void rehash(int capacityPow2) {
@@ -114,7 +112,7 @@ public final class LongOpenHashSet {
     }
 
     private void maybeShrink(Table t) {
-        if (used >= size * 4 && t.keys.length > 1024) {
+        if (used >= size * 4 && used>64) {
             int cap = Math.max(1024, Integer.highestOneBit(Math.max(1, size * 4 - 1)) << 1);
             rehash(cap);
         }

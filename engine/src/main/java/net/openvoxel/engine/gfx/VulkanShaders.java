@@ -29,9 +29,9 @@ final class VulkanShaders {
         final ByteBuffer fragmentSpv;
         final Map<String, Uniform> uniforms;
         final int blockSize;
-        final boolean hasSampler;
-        Compiled(ByteBuffer v, ByteBuffer f, Map<String, Uniform> u, int bs, boolean s) {
-            vertexSpv = v; fragmentSpv = f; uniforms = u; blockSize = bs; hasSampler = s;
+        final Map<String, String> samplers;
+        Compiled(ByteBuffer v, ByteBuffer f, Map<String, Uniform> u, int bs, Map<String, String> s) {
+            vertexSpv = v; fragmentSpv = f; uniforms = u; blockSize = bs; samplers = s;
         }
     }
 
@@ -39,7 +39,9 @@ final class VulkanShaders {
 
     static Compiled compile(String vertexSrc, String fragmentSrc) {
         LinkedHashMap<String, String> types = new LinkedHashMap<>();
-        boolean hasSampler = collect(vertexSrc, types) | collect(fragmentSrc, types);
+        LinkedHashMap<String, String> samplers = new LinkedHashMap<>();
+        collect(vertexSrc, types, samplers);
+        collect(fragmentSrc, types, samplers);
 
         String[] rw = rewrite(vertexSrc, fragmentSrc);
         String v = rw[0], f = rw[1];
@@ -55,18 +57,19 @@ final class VulkanShaders {
         }
 
         Map<String, Uniform> uniforms = layout(types);
-        return new Compiled(vSpv, fSpv, uniforms, std140Size(types), hasSampler);
+        return new Compiled(vSpv, fSpv, uniforms, std140Size(types), samplers);
     }
 
     static String[] rewrite(String vertexSrc, String fragmentSrc) {
         LinkedHashMap<String, String> types = new LinkedHashMap<>();
-        collect(vertexSrc, types);
-        collect(fragmentSrc, types);
+        LinkedHashMap<String, String> samplers = new LinkedHashMap<>();
+        collect(vertexSrc, types, samplers);
+        collect(fragmentSrc, types, samplers);
         String block = null;
         if (!types.isEmpty()) block = buildBlock(types);
-        String v = inject(vertexSrc, block);
+        String v = inject(vertexSrc, block, samplers);
         v = remapZ(v);
-        String f = inject(fragmentSrc, block);
+        String f = inject(fragmentSrc, block, samplers);
         v = fixVersion(v);
         f = fixVersion(f);
         Map<String, Integer> iface = new LinkedHashMap<>();
@@ -109,19 +112,20 @@ final class VulkanShaders {
         return compileStage(src, kind, what);
     }
 
-    private static boolean collect(String src, LinkedHashMap<String, String> types) {
-        boolean sampler = false;
+    private static void collect(String src, LinkedHashMap<String, String> types, Map<String, String> samplers) {
         for (String line : src.split("\n")) {
             Matcher m = UNIFORM.matcher(line);
             if (!m.matches()) continue;
             String type = m.group(1);
-            if (type.startsWith("sampler")) { sampler = true; continue; }
+            if (type.startsWith("sampler")) {
+                for (String name : m.group(2).split(",")) samplers.putIfAbsent(name.trim(), type);
+                continue;
+            }
             for (String name : m.group(2).split(",")) {
                 name = name.trim();
                 if (!name.isEmpty()) types.putIfAbsent(name, type);
             }
         }
-        return sampler;
     }
 
     private static String buildBlock(LinkedHashMap<String, String> types) {
@@ -133,7 +137,7 @@ final class VulkanShaders {
         return sb.toString();
     }
 
-    private static String inject(String src, String block) {
+    private static String inject(String src, String block, Map<String, String> samplers) {
         List<String> out = new ArrayList<>();
         int insertAt = -1;
         for (String line : src.split("\n", -1)) {
@@ -141,7 +145,10 @@ final class VulkanShaders {
             if (!m.matches()) { out.add(line); continue; }
             String type = m.group(1);
             if (type.startsWith("sampler")) {
-                out.add("layout(set=1, binding=0) uniform " + type + " " + m.group(2) + ";");
+                for (String name : m.group(2).split(",")) {
+                    int set = (block == null ? 0 : 1) + new ArrayList<>(samplers.keySet()).indexOf(name.trim());
+                    out.add("layout(set=" + set + ", binding=0) uniform " + type + " " + name.trim() + ";");
+                }
                 continue;
             }
             if (insertAt < 0) insertAt = out.size();

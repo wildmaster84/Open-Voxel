@@ -22,6 +22,11 @@ public final class ChunkMesher {
     /** Upper four bits contain the four geometric edge flags; the layer
      * itself occupies only nine bits. No vertex stride growth. */
     private static final int EDGE_LAYER_SHIFT = 12;
+    // Bits 9..11: 0 legacy/custom/cutout, 1..6 cube normals, 7 water.
+    private static final int SURFACE_SHIFT = 9;
+    private static final int WATER_SURFACE = 7;
+    private static final ThreadLocal<OccluderFaces> TL_OCCLUDERS = ThreadLocal.withInitial(OccluderFaces::new);
+    private static final boolean COLLECT_OCCLUDERS = !Boolean.getBoolean("openvoxel.disableTerrainOcclusion");
     private static final boolean GREEDY = !Boolean.getBoolean("openvoxel.disableGreedy");
     private static final ThreadLocal<GreedyFaces> TL_GREEDY = ThreadLocal.withInitial(GreedyFaces::new);
     private static final int MAX_BATCH_VERTS = 65535 - 6;
@@ -64,7 +69,7 @@ public final class ChunkMesher {
             java.util.concurrent.ConcurrentLinkedQueue<byte[]>> ARRAY_POOL =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final int POOL_PER_LENGTH = 8;
-    private static final long POOL_MAX_BYTES = 64L << 20;
+    private static final long POOL_MAX_BYTES = 16L << 20;
     private static final java.util.concurrent.atomic.AtomicLong poolBytes =
             new java.util.concurrent.atomic.AtomicLong();
 
@@ -162,9 +167,10 @@ public final class ChunkMesher {
     /** True when every block in the chunk is an opaque non-air block - the
      *  chunk is a solid occluder and nothing behind it can be seen through it. */
     public final boolean solid;
+        public final long[] occluders;
     Result(List<Piece> opaque, List<Piece> translucent, List<Piece> cutout,
                int[] neighborLightVersions, int[] neighborBlockVersions, int[] diagonalBlockVersions,
-    int blockVersionAtBuild, float minY, float maxY, boolean solid) {
+    int blockVersionAtBuild, float minY, float maxY, boolean solid, long[] occluders) {
             this.opaque = opaque;
             this.translucent = translucent;
         this.cutout = cutout;
@@ -175,6 +181,7 @@ public final class ChunkMesher {
             this.minY = minY;
             this.maxY = maxY;
         this.solid = solid;
+            this.occluders = occluders;
         }
     }
 
@@ -289,7 +296,30 @@ public final class ChunkMesher {
         this.lightEngine = lightEngine;
     }
 
-    public Result mesh(int cx, int cz, Chunk chunk) {
+    public Result mesh(int cx,int cz,Chunk chunk){
+        try{return meshInternal(cx,cz,chunk);}
+        finally{
+            // A failed/aborted mesh must not leave large arrays pinned in
+            // thread-local batch maps for the lifetime of a worker.
+            clearScratch(TL_OPAQUE.get().values());TL_OPAQUE.get().clear();
+            clearScratch(TL_CUTOUT.get().values());TL_CUTOUT.get().clear();
+            clearScratch(TL_TRANS.get().values());TL_TRANS.get().clear();
+            clearScratch(TL_OV_OPAQUE.get());TL_OV_OPAQUE.get().clear();
+            clearScratch(TL_OV_CUTOUT.get());TL_OV_CUTOUT.get().clear();
+            clearScratch(TL_OV_TRANS.get());TL_OV_TRANS.get().clear();
+        }
+    }
+    private static void clearScratch(java.util.Collection<Batch> batches){
+        // Successful batches have transferred their arrays and nulled these fields.
+        // On failure let remaining arrays become collectible; don't grow the pool.
+        for(Batch b:batches){b.data=null;b.idx=null;}
+    }
+    static void trimArrayPool(){
+        for(java.util.concurrent.ConcurrentLinkedQueue<byte[]> q:ARRAY_POOL.values()){
+            byte[] a;while((a=q.poll())!=null)poolBytes.addAndGet(-a.length);
+        }
+    }
+    private Result meshInternal(int cx, int cz, Chunk chunk) {
         final int blockVersionAtBuild = chunk.blockVersion();
         final Ctx ctx = new Ctx(cx, cz, chunk);
 
@@ -343,6 +373,8 @@ public final class ChunkMesher {
 
         GreedyFaces greedy = GREEDY ? TL_GREEDY.get() : null;
         if (greedy != null) greedy.reset();
+        OccluderFaces occluders = COLLECT_OCCLUDERS ? TL_OCCLUDERS.get() : null;
+        if (occluders != null) occluders.reset();
         for (int sectionY = 0; sectionY < Chunk.HEIGHT; sectionY += 16) {
             if (!chunk.sectionMayContainBlocks(sectionY)) continue;
             for (int y = sectionY; y < Math.min(sectionY + 16, Chunk.HEIGHT); y++) {
@@ -394,9 +426,11 @@ public final class ChunkMesher {
                                     && tex.batchKey() == BlockTextureArray.ARRAY
                                     && (greedy != null ? greedy.canonical(model.quads[q], cullFace)
                                             : Arrays.equals(model.quads[q], GreedyFaces.template(cullFace)));
+                            if (occluders != null && cubeTile && pass == 0 && !type.isFoliage())
+                                occluders.put(cullFace,x,y&15,z);
                             int edges = cubeTile && pass == 0
                                     ? BlockEdges.mask(ctx.edgeProbe, wx, wy, wz, cullFace) : 0;
-                            if (greedy != null && cubeTile
+                            if (greedy != null && cubeTile && !(type.isFoliage() && pass == 0)
                                     && queueGreedy(ctx, greedy, x, y, z, wx, wy, wz, cullFace, type, tex, pass, edges))
                                 continue;
                             Batch b = roomFor(batchMap, overflowList,
@@ -408,6 +442,7 @@ public final class ChunkMesher {
                 }
             }
             }
+            if (occluders != null) occluders.flush(sectionY);
             if (greedy != null) {
                 final int sy = sectionY;
                 greedy.flush((face, plane, u, v, width, height, key) ->
@@ -446,7 +481,7 @@ public final class ChunkMesher {
         boolean solid = !anyTranslucent && !anyCutout
             && solidCount == Chunk.SIZE * Chunk.HEIGHT * Chunk.SIZE;
         return new Result(o, t, c, neighborLightVersions, neighborBlockVersions, diagonalBlockVersions,
-            blockVersionAtBuild, minY, maxY, solid);
+            blockVersionAtBuild, minY, maxY, solid, occluders == null ? OccluderFaces.EMPTY : occluders.finish());
     }
 
     private static Batch roomFor(Map<Texture, Batch> map, List<Batch> overflow,
@@ -559,7 +594,7 @@ public final class ChunkMesher {
         b.ensureIdx(12);
         int base = b.size / BYTES_PER_VERTEX;
         int repeats = (width - 1) | ((height - 1) << 4);
-        int packedLayer = layer | (GreedyFaces.textureEdges(face, GreedyFaces.edges(key)) << EDGE_LAYER_SHIFT);
+        int packedLayer = layer | (((key & (1 << 26)) == 0 ? face + 1 : 0) << SURFACE_SHIFT) | (GreedyFaces.textureEdges(face, GreedyFaces.edges(key)) << EDGE_LAYER_SHIFT);
         for (int i = 0; i < 4; i++) {
             int at = DEDUP_VERTS[i] * 5;
             float py = y + q[at + 1] * syScale;
@@ -604,6 +639,17 @@ public final class ChunkMesher {
                 && !type.isFoliage();
         float shade = faceShade(cullFace);
         float layer = layerOf(tex);
+        int surface = type == BlockRegistry.WATER ? WATER_SURFACE
+                : useAO && passOf(tex) == 0 ? cullFace + 1 : 0;
+        // Water uses its otherwise unused AO byte for local water column depth.
+        // Bounded to eight blocks; only emitted water surfaces pay for probes.
+        float waterDepth = 0f;
+        if (surface == WATER_SURFACE) {
+            int depth = 1;
+            while (depth < 8 && wy - depth >= 0
+                    && BlockState.typeId(ctx.at(wx, wy - depth, wz)) == type.getId()) depth++;
+            waterDepth = depth / 8f;
+        }
         float uvRot = (type.isLiquid() && cullFace == 0)
                 ? liquidFlowAngle(ctx, (int) lx0, (int) ly0, (int) lz0, state, type) : 0f;
         final float rotCos = uvRot == 0f ? 1f : (float)Math.cos(uvRot);
@@ -638,8 +684,8 @@ public final class ChunkMesher {
             putU16(b.data, p + 4,  quant16((verts[src + 2] + lz0) * (1f / 16f)));
             putU16(b.data, p + 6,  quant16(u));
             putU16(b.data, p + 8,  quant16(vv));
-            putU16(b.data, p + 10, (int) layer | (edges << EDGE_LAYER_SHIFT));
-            b.data[p + 12] = (byte) quant8(ao);
+            putU16(b.data, p + 10, (int) layer | (surface << SURFACE_SHIFT) | (edges << EDGE_LAYER_SHIFT));
+            b.data[p + 12] = (byte) quant8(surface == WATER_SURFACE ? waterDepth : ao);
             b.data[p + 13] = (byte) quant8(skylight);
             b.data[p + 14] = (byte) quant8(blockLight);
             b.data[p + 15] = 0;

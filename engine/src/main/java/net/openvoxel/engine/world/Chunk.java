@@ -8,10 +8,9 @@ public class Chunk {
     public static final int HEIGHT = 512;
     private final int chunkX, chunkZ;
     private static final int SECTION_COUNT = (HEIGHT + SIZE - 1) / SIZE;
-    private volatile byte[] skyLight;
-    private volatile byte[] blockLight;
-    private static final int LIGHT_ARRAY_SIZE = SIZE * HEIGHT * SIZE / 2;
-    private final BlockSectionStorage[] sections = new BlockSectionStorage[SECTION_COUNT];
+    private volatile LightSections skyLight;
+    private volatile LightSections blockLight;
+    private volatile BlockSectionStorage[] sections = new BlockSectionStorage[SECTION_COUNT];
     private volatile boolean dirty = false;
 	private volatile boolean filled = false;
 	private volatile int lastBuiltLightInputs = Integer.MIN_VALUE;
@@ -78,17 +77,32 @@ public class Chunk {
 
     private BlockSectionStorage secWrite(int y) {
         int si = y >>> 4;
-        BlockSectionStorage s = sections[si];
+        BlockSectionStorage[] current = sections;
+        BlockSectionStorage s = current[si];
         if (s == null) {
-            synchronized (sections) {
-                s = sections[si];
+            synchronized (current) {
+                s = current[si];
                 if (s == null) {
                     s = new BlockSectionStorage();
-                    sections[si] = s;
+                    current[si] = s;
                 }
             }
         }
         return s;
+    }
+
+    /** Client streaming only: publish a fully prepared, unpublished chunk's
+     * block sections in one operation. Keep this chunk's identity, light and
+     * version history for existing mesh/light readers. The caller must not
+     * mutate or publish prepared after transferring its sections. */
+    public void installPreparedBlocks(Chunk prepared) {
+        if (prepared == this || prepared.chunkX != chunkX || prepared.chunkZ != chunkZ || !prepared.filled)
+            throw new IllegalArgumentException("invalid prepared chunk");
+        sections = prepared.sections;
+        dirty = true;
+        blockVersion.incrementAndGet();
+        lightVersion.incrementAndGet();
+        filled = true;
     }
 
     public AbstractBlock getBlock(int x, int y, int z) {
@@ -136,11 +150,12 @@ public class Chunk {
                     }
                 }
             }
-            BlockSectionStorage s = sections[si];
-            if (s == null) {
-                if (!any) continue;
-                s = secWrite(yBase);
+            if (!any) {
+                sections[si]=null;
+                continue;
             }
+            BlockSectionStorage s = sections[si];
+            if (s == null) s = secWrite(yBase);
             s.setAll(secBuf);
         }
         dirty = true;
@@ -154,6 +169,15 @@ public class Chunk {
         return s != null && s.mayContainBlocks();
     }
 
+    /** Conservative occupied slab bounds, used to prefetch distant geometry. */
+    public int minBlockY(){
+        for(int i=0;i<SECTION_COUNT;i++){BlockSectionStorage sec=sections[i];if(sec!=null&&sec.mayContainBlocks())return i*16;}
+        return 0;
+    }
+    public int maxBlockY(){
+        for(int i=SECTION_COUNT-1;i>=0;i--){BlockSectionStorage sec=sections[i];if(sec!=null&&sec.mayContainBlocks())return (i+1)*16;}
+        return 0;
+    }
     public boolean sectionPossibleEmission(int y) {
         BlockSectionStorage s = sections[y >>> 4];
         return s != null && s.possibleEmission();
@@ -164,113 +188,40 @@ public class Chunk {
     }
 
     public byte getSkyLight(int x, int y, int z) {
-        int c = lightCellIdx(x, y, z);
-        int bi = c >> 1;
-        byte[] a = skyLight;
-        if (a == null) return 0;
-        int b = a[bi] & 0xFF;
-        return (byte) (((c & 1) == 0) ? (b >>> 4) : (b & 15));
+        return (byte)LightSections.get(skyLight, lightCellIdx(x,y,z));
     }
-
-    public void setSkyLight(int x, int y, int z, int level) {
-        int c = lightCellIdx(x, y, z);
-        int v = Math.max(0, Math.min(15, level));
-        int bi = c >> 1;
-        byte[] a = skyLightLight();
-        int b = a[bi] & 0xFF;
-        a[bi] = (byte) (((c & 1) == 0) ? ((v << 4) | (b & 15)) : ((b & 0xF0) | v));
+    public synchronized void setSkyLight(int x,int y,int z,int level) {
+        skyLight=LightSections.set(skyLight,lightCellIdx(x,y,z),Math.max(0,Math.min(15,level)));
     }
-
-    public byte getBlockLight(int x, int y, int z) {
-        int c = lightCellIdx(x, y, z);
-        int bi = c >> 1;
-        byte[] a = blockLight;
-        if (a == null) return 0;
-        int b = a[bi] & 0xFF;
-        return (byte) (((c & 1) == 0) ? (b >>> 4) : (b & 15));
+    public byte getBlockLight(int x,int y,int z) {
+        return (byte)LightSections.get(blockLight,lightCellIdx(x,y,z));
     }
-
-    public void setBlockLight(int x, int y, int z, int level) {
-        int c = lightCellIdx(x, y, z);
-        int v = Math.max(0, Math.min(15, level));
-        int bi = c >> 1;
-        byte[] a = blockLightLight();
-        int b = a[bi] & 0xFF;
-        a[bi] = (byte) (((c & 1) == 0) ? ((v << 4) | (b & 15)) : ((b & 0xF0) | v));
+    public synchronized void setBlockLight(int x,int y,int z,int level) {
+        blockLight=LightSections.set(blockLight,lightCellIdx(x,y,z),Math.max(0,Math.min(15,level)));
     }
-
-    private byte[] skyLightLight() {
-        byte[] a = skyLight;
-        if (a == null) {
-            synchronized (this) {
-                if (skyLight == null) skyLight = new byte[LIGHT_ARRAY_SIZE];
-                a = skyLight;
-            }
-        }
-        return a;
+    public synchronized void publishBlockLight(byte[] working) {
+        LightSections next=LightSections.publish(blockLight,working);
+        if(next!=blockLight){blockLight=next;bumpLightVersion();}
     }
-
-    private byte[] blockLightLight() {
-        byte[] a = blockLight;
-        if (a == null) {
-            synchronized (this) {
-                if (blockLight == null) blockLight = new byte[LIGHT_ARRAY_SIZE];
-                a = blockLight;
-            }
-        }
-        return a;
+    public synchronized void publishSkylight(byte[] working) {
+        LightSections next=LightSections.publish(skyLight,working);
+        if(next!=skyLight){skyLight=next;skylightVersion++;bumpLightVersion();}
     }
-
-    public void publishBlockLight(byte[] working) {
-        synchronized (this) {
-            boolean any = false;
-            for (int i = 0; i < working.length; i++) {
-                if (working[i] != 0) { any = true; break; }
-            }
-            if (!any && blockLight == null) return;
-            boolean changed = false;
-            byte[] a = blockLightLight();
-            for (int i = 0; i < a.length; i++) {
-                int hi = working[i * 2] & 15;
-                int lo = working[i * 2 + 1] & 15;
-                byte packed = (byte) ((hi << 4) | lo);
-                if (a[i] != packed) {
-                    a[i] = packed;
-                    changed = true;
-                }
-            }
-            if (changed) bumpLightVersion();
-        }
+    public long blockPayloadBytes(){
+        long bytes=0;
+        for(BlockSectionStorage section:sections)if(section!=null)bytes+=section.payloadBytes();
+        return bytes;
     }
-
-    public void publishSkylight(byte[] working) {
-        synchronized (this) {
-            boolean any = false;
-            for (int i = 0; i < working.length; i++) {
-                if (working[i] != 0) { any = true; break; }
-            }
-            if (!any && skyLight == null) return;
-            boolean changed = false;
-            byte[] a = skyLightLight();
-            for (int i = 0; i < a.length; i++) {
-                int hi = working[i * 2] & 15;
-                int lo = working[i * 2 + 1] & 15;
-                byte packed = (byte) ((hi << 4) | lo);
-                if (a[i] != packed) {
-                    a[i] = packed;
-                    changed = true;
-                }
-            }
-            if (changed) skylightVersion++;
-            if (changed) bumpLightVersion();
-        }
+    public long lightPayloadBytes(){
+        LightSections sky=skyLight,block=blockLight;
+        return (sky==null?0:sky.payloadBytes())+(block==null?0:block.payloadBytes());
     }
 
     private volatile int skylightVersion = 0;
     public int skylightVersion() { return skylightVersion; }
     public void bumpSkylightVersion() { skylightVersion++; }
 
-    public void clearLight() {
+    public synchronized void clearLight() {
         skyLight = null;
         blockLight = null;
         skylightVersion++;
@@ -331,7 +282,8 @@ public class Chunk {
             if (BlockSectionStorage.peekVersion(secBytes) < BlockSectionStorage.SECTION_VERSION_CURRENT) {
                 needsUpgrade = true;
             }
-            sections[i] = BlockSectionStorage.deserialize(secBytes);
+            BlockSectionStorage stored = BlockSectionStorage.deserialize(secBytes);
+            sections[i] = stored.mayContainBlocks() ? stored : null;
         }
         try {
             int n = in.readInt();

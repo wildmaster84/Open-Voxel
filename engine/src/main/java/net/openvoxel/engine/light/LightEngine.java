@@ -43,10 +43,14 @@ public final class LightEngine {
 
         IntStack queue = STACK.get(); queue.top = 0;
         int head = 0;
+        int top=Chunk.HEIGHT;
+        while(top>0&&!chunk.sectionMayContainBlocks(top-16))top-=16;
+        // The empty sky above the highest occupied slab is exactly level 15.
+        java.util.Arrays.fill(data,top*256,data.length,(byte)MAX_LIGHT);
         for (int lx = 0; lx < Chunk.SIZE; lx++) {
             for (int lz = 0; lz < Chunk.SIZE; lz++) {
                 int level = MAX_LIGHT;
-                for (int y = Chunk.HEIGHT - 1; y >= 0; y--) {
+                for (int y = top - 1; y >= 0; y--) {
                     Block t = BlockRegistry.byId(BlockState.typeId(chunk.getState(lx, y, lz)));
                     int opacity = t.lightOpacity();
                     if (opacity >= MAX_LIGHT) break;
@@ -172,6 +176,9 @@ public final class LightEngine {
     }
 
     private void seedFrontier(World world, int cx, int cz, Chunk chunk, byte[] data, IntStack queue) {
+        // Four lookups instead of one lookup for every boundary cell.
+        Chunk west=world.getChunkIfLoaded(cx-1,cz),east=world.getChunkIfLoaded(cx+1,cz);
+        Chunk north=world.getChunkIfLoaded(cx,cz-1),south=world.getChunkIfLoaded(cx,cz+1);
         for (int y = 0; y < Chunk.HEIGHT; y++) {
             for (int z = 0; z < Chunk.SIZE; z++) {
                 for (int x = 0; x < Chunk.SIZE; x++) {
@@ -188,17 +195,17 @@ public final class LightEngine {
                         continue;
                     }
                     if (x == 0) {
-                        Chunk nb = world.getChunkIfLoaded(cx - 1, cz);
+                        Chunk nb = west;
                         if (nb != null && (nb.getSkyLight(15, y, z) & 0xFF) < min) queue.push(pack(x, y, z));
                     } else if (x == 15) {
-                        Chunk nb = world.getChunkIfLoaded(cx + 1, cz);
+                        Chunk nb = east;
                         if (nb != null && (nb.getSkyLight(0, y, z) & 0xFF) < min) queue.push(pack(x, y, z));
                     }
                     if (z == 0) {
-                        Chunk nb = world.getChunkIfLoaded(cx, cz - 1);
+                        Chunk nb = north;
                         if (nb != null && (nb.getSkyLight(x, y, 15) & 0xFF) < min) queue.push(pack(x, y, z));
                     } else if (z == 15) {
-                        Chunk nb = world.getChunkIfLoaded(cx, cz + 1);
+                        Chunk nb = south;
                         if (nb != null && (nb.getSkyLight(x, y, 0) & 0xFF) < min) queue.push(pack(x, y, z));
                     }
                 }

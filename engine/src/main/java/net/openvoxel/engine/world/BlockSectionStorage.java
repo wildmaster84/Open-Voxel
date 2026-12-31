@@ -8,12 +8,14 @@ import net.openvoxel.engine.world.block.Block;
 
 final class BlockSectionStorage {
     static final int SX = 16, SY = 16, SZ = 16, COUNT = SX * SY * SZ;
-    private static final int MIN_BITS = 4;
+    private static final int MIN_BITS = 1;
     private static final int DIRECT_BITS = 64;
     private static final long[] EMPTY_INVERSE = new long[0];
 	private volatile View view;
-    private final Map<Long,Integer> palette = new HashMap<>();
-    private final ArrayList<Long> inverse = new ArrayList<>();
+    // Only unusual, large palettes need a boxed lookup map, and only on edit.
+    private Map<Long,Integer> editLookup;
+    private static final ThreadLocal<int[]> BULK_INDICES=ThreadLocal.withInitial(()->new int[COUNT]);
+    private static final ThreadLocal<long[]> BULK_PALETTE=ThreadLocal.withInitial(()->new long[COUNT]);
 
     private static final class View {
         final int bitsPerBlock;
@@ -34,19 +36,13 @@ final class BlockSectionStorage {
         }
     }
 
-    BlockSectionStorage() {
-        palette.put(0L, 0);
-        inverse.add(0L);
-        int bits = MIN_BITS;
-        int epl = Math.max(1, 64 / bits);
-        long mask = (bits == 64) ? ~0L : ((1L << bits) - 1L);
-        view = new View(bits, epl, mask, false,
-                new long[(COUNT + epl - 1) / epl], new long[]{0L});
+    private static final long[] EMPTY_DATA = new long[0];
+    private static final View AIR_VIEW = uniform(0L);
+    private static View uniform(long id){
+        return new View(0,0,0L,false,EMPTY_DATA,new long[]{id});
     }
-
-    BlockSectionStorage(boolean skipInit) {
-        view = new View(0, 0, 0L, false, new long[0], EMPTY_INVERSE);
-    }
+    BlockSectionStorage(){view=AIR_VIEW;}
+    BlockSectionStorage(boolean skipInit){view=AIR_VIEW;}
 
     private static int idx(int x, int y, int z) {
         return (y * SZ + z) * SX + x;
@@ -82,17 +78,9 @@ final class BlockSectionStorage {
         return false;
     }
 
-    void setId(int x, int y, int z, long id) {
-        checkLocal(x, y, z);
-        if (id < 0) throw new IllegalArgumentException("Negative block state: " + id);
-        synchronized (this) {
-            View v = view;
-            if (v.direct) { writeIndex(v, idx(x, y, z), id); return; }
-            Integer got = palette.get(id);
-            if (got != null) { writeIndex(v, idx(x, y, z), got); return; }
-            long value = internLocked(id);
-            writeIndex(view, idx(x, y, z), value);
-        }
+    void setId(int x,int y,int z,long id){
+        checkLocal(x,y,z);
+        setIdUncheckedIndex(idx(x,y,z),id);
     }
 
     void fillColumn(int x, int z, int y0, int y1, long id) {
@@ -109,67 +97,82 @@ final class BlockSectionStorage {
         }
     }
 
-    void setIdUncheckedIndex(int linearIndex, long id) {
-        if (id < 0) throw new IllegalArgumentException("Negative block state: " + id);
-        synchronized (this) {
-            View v = view;
-            if (v.direct) { writeIndex(v, linearIndex, id); return; }
-            Integer got = palette.get(id);
-            if (got != null) { writeIndex(v, linearIndex, got); return; }
-            long value = internLocked(id);
-            writeIndex(view, linearIndex, value);
+    void setIdUncheckedIndex(int linearIndex,long id){
+        if(id<0)throw new IllegalArgumentException("Negative block state: "+id);
+        synchronized(this){
+            View v=view;
+            if(v.direct){writeIndex(v,linearIndex,id);return;}
+            int got=findIdLocked(v,id);
+            if(got>=0){
+                if(v.bitsPerBlock!=0)writeIndex(v,linearIndex,got);
+                return;
+            }
+            long index=internLocked(id);
+            writeIndex(view,linearIndex,index);
         }
     }
 
-    void setAll(long[] secStates) {
-        long[] distinct = new long[16];
-        int nDistinct = 0;
-        int[] map = new int[COUNT];
-        for (int i = 0; i < COUNT; i++) {
-            long id = secStates[i];
-            if (id < 0) throw new IllegalArgumentException("Negative block state: " + id);
-            int d = 0;
-            while (d < nDistinct && distinct[d] != id) d++;
-            if (d == nDistinct) {
-                if (nDistinct == distinct.length)
-                    distinct = java.util.Arrays.copyOf(distinct, nDistinct * 4);
-                distinct[nDistinct++] = id;
-            }
-            map[i] = d;
+    private int findIdLocked(View v,long id){
+        if(v.inverse.length<32){
+            for(int i=0;i<v.inverse.length;i++)if(v.inverse[i]==id)return i;
+            return -1;
         }
-        synchronized (this) {
-            for (int d = 0; d < nDistinct; d++) internLocked(distinct[d]);
-            View v = view;
-            long[] palIdx = new long[nDistinct];
-            for (int d = 0; d < nDistinct; d++)
-                palIdx[d] = v.direct ? distinct[d] : palette.get(distinct[d]);
-            for (int i = 0; i < COUNT; i++)
-                writeIndex(v, i, palIdx[map[i]]);
+        if(editLookup==null){
+            editLookup=new HashMap<>(v.inverse.length*2);
+            for(int i=0;i<v.inverse.length;i++)editLookup.put(v.inverse[i],i);
         }
+        Integer i=editLookup.get(id);
+        return i==null?-1:i;
     }
 
-    private long internLocked(long id) {
-        View v = view;
-        if (v.direct) return id;
-        Integer got = palette.get(id);
-        if (got != null) return got;
-
-        int next = inverse.size();
-        palette.put(id, next);
-        inverse.add(id);
-        long[] invSnap = java.util.Arrays.copyOf(v.inverse, v.inverse.length + 1);
-        invSnap[v.inverse.length] = id;
-
-        int needBits = Math.max(MIN_BITS, ceilLog2(invSnap.length));
-        if (needBits > v.bitsPerBlock) {
-            if (needBits > 24) {
-                switchToDirectLocked();
-                return id;
-            }
-            resizeBitsLocked(needBits, invSnap);
-            return next;
+    void setAll(long[] secStates){
+        long first=secStates[0];
+        if(first<0)throw new IllegalArgumentException("Negative block state");
+        int i=1;
+        while(i<COUNT&&secStates[i]==first)i++;
+        if(i==COUNT){
+            synchronized(this){editLookup=null;view=first==0L?AIR_VIEW:uniform(first);}
+            return;
         }
-        view = new View(v.bitsPerBlock, v.entriesPerLong, v.valueMask, false, v.data, invSnap);
+        long[] distinct=BULK_PALETTE.get();
+        int[] indices=BULK_INDICES.get();
+        Map<Long,Integer> lookup=null;
+        int n=0;
+        for(i=0;i<COUNT;i++){
+            long id=secStates[i];
+            if(id<0)throw new IllegalArgumentException("Negative block state");
+            int d;
+            if(lookup!=null){Integer got=lookup.get(id);d=got==null?n:got;}
+            else{
+                d=0;
+                while(d<n&&distinct[d]!=id)d++;
+            }
+            if(d==n){
+                distinct[n++]=id;
+                if(lookup!=null)lookup.put(id,d);
+                else if(n==32){
+                    lookup=new HashMap<>(64);
+                    for(int j=0;j<n;j++)lookup.put(distinct[j],j);
+                }
+            }
+            indices[i]=d;
+        }
+        int bits=Math.max(MIN_BITS,ceilLog2(n)),epl=64/bits;
+        View next=new View(bits,epl,(1L<<bits)-1,false,new long[(COUNT+epl-1)/epl],Arrays.copyOf(distinct,n));
+        for(i=0;i<COUNT;i++)writeIndex(next,i,indices[i]);
+        synchronized(this){editLookup=null;view=next;}
+    }
+
+    private long internLocked(long id){
+        View v=view;
+        int next=v.inverse.length;
+        long[] invSnap=Arrays.copyOf(v.inverse,next+1);
+        invSnap[next]=id;
+        int needBits=Math.max(MIN_BITS,ceilLog2(invSnap.length));
+        if(next>=COUNT){switchToDirectLocked();return id;}
+        if(editLookup!=null)editLookup.put(id,next);
+        if(needBits>v.bitsPerBlock)resizeBitsLocked(needBits,invSnap);
+        else view=new View(v.bitsPerBlock,v.entriesPerLong,v.valueMask,false,v.data,invSnap);
         return next;
     }
 
@@ -182,9 +185,7 @@ final class BlockSectionStorage {
         long[] newData = new long[(COUNT + newEntries - 1) / newEntries];
 
         for (int i = 0; i < COUNT; i++) {
-            int oldWord = i / v.entriesPerLong;
-            int oldOffset = (i % v.entriesPerLong) * v.bitsPerBlock;
-            long val = (v.data[oldWord] >>> oldOffset) & v.valueMask;
+            long val = readIndex(v,i);
             int newWord = i / newEntries;
             int newOffset = (i % newEntries) * newBits;
             newData[newWord] |= val << newOffset;
@@ -196,17 +197,15 @@ final class BlockSectionStorage {
         View v = view;
         long[] newData = new long[COUNT];
         for (int i = 0; i < COUNT; i++) {
-            int oldWord = i / v.entriesPerLong;
-            int oldOffset = (i % v.entriesPerLong) * v.bitsPerBlock;
-            long val = (v.data[oldWord] >>> oldOffset) & v.valueMask;
+            long val = readIndex(v,i);
             newData[i] = v.direct ? val : v.inverse[(int) val];
         }
-        palette.clear();
-        inverse.clear();
+        editLookup=null;
         view = new View(DIRECT_BITS, 1, ~0L, true, newData, EMPTY_INVERSE);
     }
 
     private static long readIndex(View v, int i) {
+        if(v.bitsPerBlock==0)return 0L;
         int word = i / v.entriesPerLong;
         int offset = (i % v.entriesPerLong) * v.bitsPerBlock;
         return (v.data[word] >>> offset) & v.valueMask;
@@ -249,6 +248,9 @@ final class BlockSectionStorage {
 
     byte[] serialize() {
         View v = view;
+        // Uniform storage is in-memory only. Emit the established v3
+        // palette layout, including zero index words for older readers.
+        if(v.bitsPerBlock==0)v=new View(4,16,15,false,new long[COUNT/16],v.inverse);
         int palSize = v.direct ? 0 : v.inverse.length;
         int len = v.data.length;
 
@@ -310,6 +312,7 @@ final class BlockSectionStorage {
              | (((long)arr[pos + 7] & 0xFFL) << 56);
     }
 	
+    long payloadBytes(){View v=view;return (long)(v.data.length+v.inverse.length)*8;}
     static final int SECTION_VERSION_CURRENT = 3;
 
     @FunctionalInterface
@@ -361,8 +364,6 @@ final class BlockSectionStorage {
             long id = readIntLE(arr, pos) & 0xFFFFFFFFL;
             pos += 4;
             id = (version == 1) ? BlockState.migrateV1((int) id) : BlockState.fromV2((int) id);
-            s.palette.put(id, i);
-            s.inverse.add(id);
             invSnap[i] = id;
         }
 
@@ -383,7 +384,8 @@ final class BlockSectionStorage {
             pos += 8;
         }
 
-        s.view = new View(bits, Math.max(1, 64 / bits),
+        if(!direct&&invSnap.length==1)s.view=invSnap[0]==0?AIR_VIEW:uniform(invSnap[0]);
+        else s.view = new View(bits, Math.max(1, 64 / bits),
                 (bits == 64) ? ~0L : ((1L << bits) - 1L),
                 direct, data, direct ? EMPTY_INVERSE : invSnap);
         return s;
@@ -405,8 +407,6 @@ final class BlockSectionStorage {
         for (int i = 0; i < palSize; i++) {
             long id = readLongLE(arr, pos);
             pos += 8;
-            s.palette.put(id, i);
-            s.inverse.add(id);
             invSnap[i] = id;
         }
 
@@ -427,7 +427,8 @@ final class BlockSectionStorage {
             pos += 8;
         }
 
-        s.view = new View(bits, Math.max(1, 64 / bits),
+        if(!direct&&invSnap.length==1)s.view=invSnap[0]==0?AIR_VIEW:uniform(invSnap[0]);
+        else s.view = new View(bits, Math.max(1, 64 / bits),
                 (bits == 64) ? ~0L : ((1L << bits) - 1L),
                 direct, data, direct ? EMPTY_INVERSE : invSnap);
         return s;

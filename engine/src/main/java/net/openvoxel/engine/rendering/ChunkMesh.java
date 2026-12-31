@@ -34,6 +34,9 @@ public class ChunkMesh {
     private float minY = 0f;
     private float maxY = net.openvoxel.engine.world.Chunk.HEIGHT;
     public float sortDistSq;
+    int chunkX,chunkZ;
+    long residentBytes;
+    long[] occluders = OccluderFaces.EMPTY;
 
     public int blockVersionAtBuild = -1;
 

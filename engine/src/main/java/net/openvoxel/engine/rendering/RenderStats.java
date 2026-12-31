@@ -16,7 +16,9 @@ public final class RenderStats {
     public static float totalMs;
     public static float gcMs;
 
-    public static int chunksTested, chunksDrawn;
+    public static long meshResidentBytes,meshBudgetBytes;
+    public static int meshRadius,meshRequestedRadius;
+    public static int chunksTested, chunksDrawn, chunksOccluded, occlusionCoverage;
     public static int regionsTested, regionsDrawn, buildProbes;
     public static boolean visibilityRebuilt;
     private static final boolean PROFILE = Boolean.getBoolean("openvoxel.renderProfile");
@@ -102,7 +104,7 @@ public final class RenderStats {
             lastGcTotal = total; lastGcSampleNs = now;
         }
         java.util.Arrays.fill(ms, 0f);
-        chunksTested = 0; chunksDrawn = 0;
+        chunksTested = 0; chunksDrawn = 0; chunksOccluded = 0; occlusionCoverage = 0;
         regionsTested = regionsDrawn = buildProbes = scanCandidates = 0;
         visibilityRebuilt = false; scanPass1Ms = scanBuildMs = 0;
         genInvalidated = 0;
@@ -248,7 +250,10 @@ drainCreateMaxMs = 0; drainCopyMaxMs = 0;
           .append(" chunks=").append(chunksDrawn).append('/').append(chunksTested);
         sb.append(" cand=").append(scanCandidates).append(" probes=").append(buildProbes)
           .append(" regions=").append(regionsDrawn).append('/').append(regionsTested)
-          .append(" cached=").append(!visibilityRebuilt);
+          .append(" cached=").append(!visibilityRebuilt)
+          .append(" occluded=").append(chunksOccluded).append(" coverage=").append(occlusionCoverage)
+          .append(" meshMB=").append(meshResidentBytes>>20).append("/").append(meshBudgetBytes>>20)
+          .append(" meshRadius=").append(meshRadius).append("/").append(meshRequestedRadius);
         sb.append(" p1=").append(String.format("%.2f", scanPass1Ms))
             .append(" pb=").append(String.format("%.2f", scanBuildMs))
             .append(" built=").append(genBuilt).append(" up=").append(drainUploads);

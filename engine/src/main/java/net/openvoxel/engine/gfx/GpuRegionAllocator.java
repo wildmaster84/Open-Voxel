@@ -5,7 +5,7 @@ import java.util.LinkedHashSet;
 /** Render-thread buddy allocator. The caller must retire GPU ranges behind a
  * fence before returning them. Allocation never waits for the GPU. */
 final class GpuRegionAllocator {
-    static final int MIN_CLASS = 12; // 4 KiB instead of 32 KiB per vertex/index allocation
+    static final int MIN_CLASS = 8; // 256 B: distant/simple indexed meshes need little storage
     final int maxClass;
     final long capacity;
     private final LinkedHashSet<Long>[] free;

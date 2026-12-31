@@ -40,6 +40,9 @@ public final class GfxFactory {
                 System.out.println("[gfx] Vulkan unavailable; falling back to OpenGL");
             }
         }
+        if (vulkanProbe == null) {
+            GLFW.glfwWindowHint(GLFW.GLFW_SAMPLES, Settings.get().antiAliasingSamples);
+        }
     }
 
     /** True when the window must carry a GL context (Vulkan creates its

@@ -47,10 +47,10 @@ public class SettingsScreen extends Screen {
     protected void build(float w, float h) {
         Settings s = Settings.get();
         ScaleBox root = add(new ScaleBox(0, 0, w, h, 854, 480));
-        Panel panel = root.addChild(new Panel(177, 30, 500, 420,
+        Panel panel = root.addChild(new Panel(27, 20, 800, 440,
                 Theme.PANEL[0], Theme.PANEL[1], Theme.PANEL[2], Theme.PANEL[3])
                 .withBorder(2, Theme.BORDER[0], Theme.BORDER[1], Theme.BORDER[2], Theme.BORDER[3]));
-        VBox box = panel.addChild(new VBox(20, 14, 460, 380));
+        VBox box = panel.addChild(new VBox(20, 14, 460, 410));
 
         Label label1 = box.addChild(new Label(0, 0, "Settings").textScale(1.4f).align(Label.ALIGN_CENTER), 0);
 		box.slot(label1).align(2, 2).padding(15);
@@ -73,7 +73,7 @@ public class SettingsScreen extends Screen {
         box.addChild(new Spacer(0, 0, 10, 2), 0);
 
         HBox rendererRow = box.addChild(new HBox(0, 0, 460, 26), 0);
-        rendererRow.addChild(new Label(0, 0, ""), 1);
+        rendererRow.addChild(new Label(0, 0, "Renderer"), 1);
         rendererButton = rendererRow.addChild(new Button(0, 0, 260, 24, "OpenGL", btn -> {
             s.renderer = s.renderer.equals("opengl") ? "vulkan" : "opengl";
             updateLabels();
@@ -83,7 +83,7 @@ public class SettingsScreen extends Screen {
         box.addChild(new Spacer(0, 0, 10, 2), 0);
 
         HBox vsyncRow = box.addChild(new HBox(0, 0, 460, 26), 0);
-        vsyncRow.addChild(new Label(0, 0, ""), 1);
+        vsyncRow.addChild(new Label(0, 0, "VSync"), 1);
         vsyncRow.addChild(new Checkbox(0, 0, 24, 24, "", s.vsync, on -> {
             s.vsync = on;
             VoxelEngine eng = VoxelEngine.getEngine();
@@ -141,12 +141,45 @@ public class SettingsScreen extends Screen {
         }), 0);
         doneRow.addChild(new Spacer(0, 0, 155, 28), 1);
         
-        Label label7 = panel.addChild(new Label(27, 166, "VSync"));
-		label7.setBounds(27, 166, 120, 18);
-		Label label8 = panel.addChild(new Label(27, 138, "Renderer"));
-		label8.setBounds(27, 138, 120, 18);
+        VBox graphics = panel.addChild(new VBox(510, 20, 270, 390));
+        graphics.addChild(new Label(0, 0, "World graphics").textScale(1.2f), 0);
+        graphics.addChild(new Spacer(0, 0, 10, 15), 0);
+        graphics.addChild(new Checkbox(0, 0, 260, 24, "Atmospheric fog", s.atmosphericFog, on -> {
+            s.atmosphericFog = on; s.save();
+        }), 0);
+        graphics.addChild(new Spacer(0, 0, 10, 8), 0);
+        graphics.addChild(new Checkbox(0, 0, 260, 24, "Directional lighting", s.directionalLighting, on -> {
+            s.directionalLighting = on; s.save();
+        }), 0);
+        graphics.addChild(new Spacer(0, 0, 10, 8), 0);
+        graphics.addChild(new Checkbox(0, 0, 260, 24, "Water effects", s.waterEffects, on -> {
+            s.waterEffects = on; s.save();
+        }), 0);
+        graphics.addChild(new Spacer(0, 0, 10, 15), 0);
+        graphics.addChild(new Label(0, 0, "Sun shadows"), 0);
+        graphics.addChild(new Button(0, 0, 260, 26, shadowText(s), btn -> {
+            s.sunShadows = (s.sunShadows + 1) % 4;
+            btn.setText(shadowText(s)); s.save();
+        }).textScale(0.8f), 0);
+        graphics.addChild(new Spacer(0, 0, 10, 10), 0);
+        graphics.addChild(new Label(0, 0, "MSAA (restart)"), 0);
+        graphics.addChild(new Button(0, 0, 260, 26, aaText(s), btn -> {
+            s.antiAliasingSamples = s.antiAliasingSamples == 0 ? 2 :
+                    s.antiAliasingSamples == 2 ? 4 : s.antiAliasingSamples == 4 ? 8 : 0;
+            btn.setText(aaText(s)); s.save();
+        }).textScale(0.8f), 0);
+        graphics.addChild(new Spacer(0, 0, 10, 12), 0);
+        graphics.addChild(new Label(0, 0, "Shadows and MSAA affect FPS.").textScale(0.75f), 0);
+        graphics.addChild(new Label(0, 0, "Turn off for maximum speed.").textScale(0.75f), 0);
 
         updateLabels();
+    }
+
+    private static String shadowText(Settings s) {
+        return new String[]{"Off", "Low / 48 blocks", "Medium / 72 blocks", "High / 96 blocks"}[s.sunShadows];
+    }
+    private static String aaText(Settings s) {
+        return s.antiAliasingSamples == 0 ? "Off" : s.antiAliasingSamples + "x MSAA";
     }
 
     private Button bindButton(String action) {
