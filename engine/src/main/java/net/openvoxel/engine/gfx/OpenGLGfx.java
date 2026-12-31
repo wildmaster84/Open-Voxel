@@ -37,35 +37,25 @@ public final class OpenGLGfx implements Gfx {
     private GfxProgram lastUniProg;
     private String lastUniName;
 
-    private static long PERSIST_BYTES = 128L << 20; // set by ensurePersistStore
     private static long lastSpillLogNanos;
-    private static final int PERSIST_MIN_CLASS = 15; // 2^15 = 32KB
-    private static final int PERSIST_MAX_CLASS = 23; // 2^23 = 8MB
-
-    @SuppressWarnings("unchecked")
-    private final java.util.ArrayDeque<long[]>[] persistFree =
-            new java.util.ArrayDeque[PERSIST_MAX_CLASS - PERSIST_MIN_CLASS + 1];
-    { for (int i = 0; i < persistFree.length; i++) persistFree[i] = new java.util.ArrayDeque<>(); }
-
-    private final java.util.ArrayDeque<long[]> pendingFree = new java.util.ArrayDeque<>();
+    private static final int PERSIST_MAX_CLASS = 23;
+    private GpuRegionAllocator allocator;
     private int persistVbo;
-
     private long persistPtr;
-    private boolean persistFlush;
-
-    private static OpenGLGfx INSTANCE;
-    private long flushLo = Long.MAX_VALUE;
-    private long flushHi = -1;
-    private long bumpOffset;
-    private long frameCounter;
-    private final long[] fences = new long[512];
-    private final long[] fenceFrames = new long[512];
-
+    private boolean storeAttempted;
+    // Only retired ranges need fences. One batch per retirement frame,
+    // never a per-frame polling ring or an assumed completion after N frames.
+    private static final class RetiredBatch {
+        final long fence;
+        final java.util.ArrayList<long[]> regions;
+        RetiredBatch(long fence, java.util.ArrayList<long[]> regions) {
+            this.fence = fence; this.regions = regions;
+        }
+    }
+    private java.util.ArrayList<long[]> retiring = new java.util.ArrayList<>();
+    private final java.util.ArrayDeque<RetiredBatch> retired = new java.util.ArrayDeque<>();
+    private long lastFencePollNs;
     public static volatile boolean uploadDeferred;
-    private boolean storeVerified, drawVerified;
-    private int drawDumps;
-    private boolean attribVerified;
-    private boolean createVerified;
     private int lastUniLoc = -1;
 
     public OpenGLGfx(long window) {
@@ -79,16 +69,27 @@ public final class OpenGLGfx implements Gfx {
     @Override
     public String backendName() { return "OpenGL"; }
 
-    @Override public boolean beginFrame() { // GL always has a backbuffer
+    @Override public boolean beginFrame() {
+        promotePendings();
         return true;
     }
     @Override public void endFrame() {
-        GLFW.glfwSwapBuffers(window);
-        frameCounter++;
-        int slot = (int) (frameCounter & 511L);
-        if (fences[slot] != 0L) GL32.glDeleteSync(fences[slot]);
-        fences[slot] = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        fenceFrames[slot] = frameCounter;
+        flushPersistPending();
+        if (!retiring.isEmpty()) {
+            long fence = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if (fence == 0L) {
+                // Rare driver failure: synchronize rather than overwrite a
+                // region still in use. Never occurs on the steady path.
+                GL11.glFinish();
+                for (long[] r : retiring) allocator.release(r[0], (int)r[1]);
+                retiring.clear();
+            } else {
+                retired.add(new RetiredBatch(fence, retiring));
+                retiring = new java.util.ArrayList<>();
+            }
+        }
+        if (window != 0L) GLFW.glfwSwapBuffers(window);
+        else GL11.glFlush();
     }
 
     @Override public void setVsync(boolean on) { GLFW.glfwSwapInterval(on ? 1 : 0); }
@@ -294,13 +295,21 @@ public final class OpenGLGfx implements Gfx {
     public long createTextureArray(int layers, int width, int height) {
         int id = GL11.glGenTextures();
         GL11.glBindTexture(GL30.GL_TEXTURE_2D_ARRAY, id);
-        // Immutable storage: fixed layer count, immutable like the block
-        // tiles it holds. NEAREST + no mipmaps (matches block textures);
-        // wrap stays GL default REPEAT; liquid tops intentionally sample
-        // V slightly below 0 and rely on the wrap, same as standalone tiles.
-        GL42.glTexStorage3D(GL30.GL_TEXTURE_2D_ARRAY, 1, GL11.GL_RGBA8, width, height, layers);
-        GL11.glTexParameteri(GL30.GL_TEXTURE_2D_ARRAY, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+        int levels = BlockMipmaps.levels(width, height);
+        GL42.glTexStorage3D(GL30.GL_TEXTURE_2D_ARRAY, levels, GL11.GL_RGBA8, width, height, layers);
+        GL11.glTexParameteri(GL30.GL_TEXTURE_2D_ARRAY, GL11.GL_TEXTURE_MIN_FILTER,
+                levels > 1 ? GL11.GL_NEAREST_MIPMAP_LINEAR : GL11.GL_NEAREST);
         GL11.glTexParameteri(GL30.GL_TEXTURE_2D_ARRAY, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+        if (levels > 1) {
+            GL11.glTexParameterf(GL30.GL_TEXTURE_2D_ARRAY, org.lwjgl.opengl.GL14.GL_TEXTURE_LOD_BIAS, BlockMipmaps.BIAS);
+            if (BlockMipmaps.ANISOTROPY > 1 && (GL.getCapabilities().GL_EXT_texture_filter_anisotropic
+                    || GL.getCapabilities().GL_ARB_texture_filter_anisotropic)) {
+                // EXT and ARB use the same tokens.
+                float max = GL11.glGetFloat(0x84FF);
+                GL11.glTexParameterf(GL30.GL_TEXTURE_2D_ARRAY, 0x84FE,
+                        Math.min(max, BlockMipmaps.ANISOTROPY));
+            }
+        }
         GL11.glBindTexture(GL30.GL_TEXTURE_2D_ARRAY, 0);
         stBoundArrayTex = 0;
         return id;
@@ -309,9 +318,22 @@ public final class OpenGLGfx implements Gfx {
     @Override
     public void uploadTextureArrayLayer(long handle, int layer, ByteBuffer rgbaPixels, int width, int height) {
         bindTextureArray(handle, 0);
-        GL12.glTexSubImage3D(GL30.GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer,
-                width, height, 1, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, rgbaPixels);
-        bindTextureArray(0, 0);
+        int levels = BlockMipmaps.levels(width, height);
+        ByteBuffer chain = BlockMipmaps.build(rgbaPixels, width, height, levels);
+        try {
+            int off = 0;
+            for (int mip = 0; mip < levels; mip++) {
+                int n = width * height * 4;
+                ByteBuffer pixels = chain.duplicate();
+                pixels.position(off).limit(off + n);
+                GL12.glTexSubImage3D(GL30.GL_TEXTURE_2D_ARRAY, mip, 0, 0, layer,
+                        width, height, 1, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
+                off += n; width = Math.max(1, width >> 1); height = Math.max(1, height >> 1);
+            }
+        } finally {
+            MemoryUtil.memFree(chain);
+            bindTextureArray(0, 0);
+        }
     }
 
     @Override
@@ -375,379 +397,167 @@ public final class OpenGLGfx implements Gfx {
 
     @Override
     public GfxMesh createMesh(Gfx.VertexLayout layout, boolean dynamic) {
-        int[] encoded = layout.encoded;
-        long key = meshPoolKey(encoded, dynamic);
-        java.util.ArrayDeque<OpenGLMesh> pool = meshPool.get(key);
-        OpenGLMesh recycled = (pool == null) ? null : pool.poll();
-        if (recycled != null) {
-            // Exact-layout guard: the pool key is a hash, so verify before
-            // trusting a recycled VAO's attrib pointers.
-            if (java.util.Arrays.equals(recycled.layout.encoded, encoded)
-                    && (dynamic ? recycled.usage == GL15.GL_DYNAMIC_DRAW
-                                 : recycled.usage == GL15.GL_STATIC_DRAW)) {
-                return recycled;
-            }
-            // Hash collision (never in practice): destroy and create fresh.
-            GL30.glDeleteVertexArrays(recycled.vao);
-            if (recycled.vbo != 0) GL30.glDeleteBuffers(recycled.vbo);
-        }
-        int vao = GL30.glGenVertexArrays();
-        bindVao(vao);
-        int vbo;
-        if (dynamic) {
-            vbo = GL30.glGenBuffers();
-        } else {
+        if (!dynamic) {
             ensurePersistStore();
-            // vertex data lives in the persistent shared store; without
-            // GL 4.4, fall back to a private VBO (legacy upload path)
-            vbo = (persistVbo == 0) ? GL30.glGenBuffers() : 0;
+            // All shared chunk batches use one VAO. A static mesh is just
+            // metadata until it actually needs an individual draw.
+            return new OpenGLMesh(0, 0, GL15.GL_STATIC_DRAW, layout);
         }
-        if (dynamic) {
-            // Dynamic meshes upload via glBufferData into the same VBO every
-            // frame and are never re-pointed; they need creation arming.
-            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, vbo);
-            pointAttribs(vao, vbo, layout, 0);
-            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
+        long key = meshPoolKey(layout.encoded, true);
+        java.util.ArrayDeque<OpenGLMesh> pool = meshPool.get(key);
+        OpenGLMesh m = pool == null ? null : pool.poll();
+        if (m != null) {
+            if (m.layout.equals(layout)) return m;
+            destroyMeshObjects(m);
         }
-        // Static meshes are NOT armed here: every static upload path
-        // (persistent-store and legacy) re-points attribs before the mesh
-        // can draw, so creation arming was pure per-create cost; and on
-        // Intel GL the attrib-pointer validation is the expensive part of
-        // glGenVertexArrays+arm (2-4ms per pool miss during exploration).
-        if (!createVerified && !dynamic) {
-            createVerified = true;
-            bindVao(vao); // still armed from the loop above; verify it took
-            int err = GL11.glGetError();
-            int ab = GL11.glGetInteger(GL20.GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING);
-            int en = GL11.glGetInteger(GL20.GL_VERTEX_ATTRIB_ARRAY_ENABLED);
-            net.openvoxel.engine.rendering.RenderStats.log("PERSIST-CREATE vao=" + vao
-                    + " attrib0Buf=" + ab + " attrib0Enabled=" + en
-                    + " glErr=0x" + Integer.toHexString(err));
-            bindVao(0);
-        }
-        bindVao(0);
-        OpenGLMesh m = new OpenGLMesh(vao, vbo,
-                dynamic ? GL15.GL_DYNAMIC_DRAW : GL15.GL_STATIC_DRAW, layout);
+        m = new OpenGLMesh(GL30.glGenVertexArrays(), GL30.glGenBuffers(), GL15.GL_DYNAMIC_DRAW, layout);
+        pointAttribs(m.vao, m.vbo, layout, 0L);
         return m;
     }
 
     @Override
     public void uploadMeshData(GfxMesh mesh, java.nio.FloatBuffer data, int floatCount) {
-        OpenGLMesh m = (OpenGLMesh) mesh;
+        OpenGLMesh m = (OpenGLMesh)mesh;
         m.count = floatCount * Float.BYTES / m.strideBytes;
+        if (m.count == 0) return;
         if (m.dynamic) {
-            bindVao(m.vao);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
             GL30.glBufferData(GL30.GL_ARRAY_BUFFER, data, m.usage);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-            bindVao(0);
             return;
         }
-        // Static mesh: upload into the persistent store via SubData.
-        if (floatCount == 0) return; // empty mesh keeps its (absent) region
-        long bytes = (long) floatCount * Float.BYTES;
-        if (m.legacy || persistVbo == 0) {
-            legacyUpload(m, data);
-            return;
-        }
-        int stride = m.strideBytes;
-        int c = regionClassFor(bytes + stride);
-        if (bytes > (1L << c)) { // over 4MB; doesn't fit the store
-            m.legacy = true;
-            legacyUpload(m, data);
-            return;
-        }
-
-        long tA = System.nanoTime();
-        long[] reg = allocRegion(c);
-        float aMs = (System.nanoTime() - tA) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainAllocMs += aMs;
-        if (aMs > net.openvoxel.engine.rendering.RenderStats.drainAllocMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainAllocMaxMs = aMs;
-        if (reg == null) {
-            if (System.nanoTime() - lastSpillLogNanos > 1_000_000_000L) {
-                lastSpillLogNanos = System.nanoTime();
-                net.openvoxel.engine.rendering.RenderStats.log("PERSIST-SPILL cls=" + c
-                + " bytes=" + bytes + storeStats());
-            }
-            if (m.regionClass >= 0) {
-            freeRegion(m.regionBase, m.regionClass);
-            m.regionBase = -1;
-                m.regionOffset = 0;
-                m.regionClass = -1;
-            }
-            legacyUpload(m, data);
-            return;
-        }
-    if (m.regionClass >= 0) freeRegion(m.regionBase, m.regionClass);
-
-    long base = reg[0];
-    long aligned = (base + stride - 1) / stride * stride;
-    m.regionBase = base;
-    m.regionOffset = aligned;
-        m.regionClass = (int) reg[1];
-        long tB = System.nanoTime();
-    pointAttribs(m.vao, persistVbo, m.layout, aligned);
-        float bMs = (System.nanoTime() - tB) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainAttribMs += bMs;
-        if (bMs > net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs = bMs;
-        long tC = System.nanoTime();
-        persistWrite(aligned, data);
-        float cMs = (System.nanoTime() - tC) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainSubMs += cMs;
-        if (cMs > net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs = cMs;
-        if (!storeVerified) {
-            storeVerified = true;
-            int err1 = GL11.glGetError();
-            java.nio.FloatBuffer back = org.lwjgl.BufferUtils.createFloatBuffer(16);
-            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, persistVbo);
-            GL30.glGetBufferSubData(GL30.GL_ARRAY_BUFFER, m.regionOffset, back);
+        long bytes = (long)floatCount * Float.BYTES;
+        if (reserveVertices(m, bytes)) persistWrite(m.regionOffset, data);
+        else {
+            preparePrivateVertices(m);
+            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
+            GL30.glBufferData(GL30.GL_ARRAY_BUFFER, data, m.usage);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-            int err2 = GL11.glGetError();
-            StringBuilder sb = new StringBuilder("PERSIST-VERIFY off=").append(m.regionOffset)
-                    .append(" cls=").append(m.regionClass).append(" vbo=").append(persistVbo)
-                    .append(" subErr=0x").append(Integer.toHexString(err1))
-                    .append(" getErr=0x").append(Integer.toHexString(err2)).append(" src=");
-            for (int i = 0; i < 4; i++) sb.append(data.get(i)).append(',');
-            sb.append(" gpu=");
-            for (int i = 0; i < 4; i++) sb.append(back.get(i)).append(',');
-            net.openvoxel.engine.rendering.RenderStats.log(sb.toString());
         }
-    }
-
-    private void legacyUpload(OpenGLMesh m, java.nio.FloatBuffer data) {
-        if (m.vbo == 0) m.vbo = GL30.glGenBuffers();
-
-        long tA = System.nanoTime();
-        pointAttribs(m.vao, m.vbo, m.layout, 0);
-        float aMs = (System.nanoTime() - tA) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainAttribMs += aMs;
-        if (aMs > net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs = aMs;
-        long t = System.nanoTime();
-        bindVao(m.vao);
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
-        long bytes = (long) data.remaining() * Float.BYTES;
-        // Orphan then write: SubData into an in-flight VBO stalls
-        // (legS=13.5ms vs legA=0.0ms). See legacyUploadBytes.
-        long cap = Math.max(bytes + (bytes >> 2), 1L << 20);
-        if (cap < m.vboBytes) cap = m.vboBytes;
-        GL15.glBufferData(GL30.GL_ARRAY_BUFFER, cap, m.usage); // orphan
-        GL30.glBufferSubData(GL30.GL_ARRAY_BUFFER, 0, data);
-        m.vboBytes = cap;
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-        bindVao(0);
-        float ms = (System.nanoTime() - t) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainSubMs += ms;
-        if (ms > net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs = ms;
     }
 
     @Override
     public void uploadMeshData(GfxMesh mesh, java.nio.ByteBuffer data, int byteCount) {
-        OpenGLMesh m = (OpenGLMesh) mesh;
+        OpenGLMesh m = (OpenGLMesh)mesh;
         m.count = byteCount / m.strideBytes;
+        if (m.count == 0) return;
         if (m.dynamic) {
-            bindVao(m.vao);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
             GL30.glBufferData(GL30.GL_ARRAY_BUFFER, data, m.usage);
             GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-            bindVao(0);
             return;
         }
-        if (byteCount == 0) return;
-        long bytes = byteCount;
-        if (m.legacy || persistVbo == 0) {
-            legacyUploadBytes(m, data);
-            return;
+        if (reserveVertices(m, byteCount)) persistWrite(m.regionOffset, data);
+        else {
+            preparePrivateVertices(m);
+            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
+            // Allocate exactly the needed bytes; the old 1 MiB minimum
+            // turned thousands of small spill meshes into gigabytes.
+            GL30.glBufferData(GL30.GL_ARRAY_BUFFER, data, m.usage);
+            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
         }
-        int stride = m.strideBytes;
-        int c = regionClassFor(bytes + stride);
-        if (bytes > (1L << c)) {
-            m.legacy = true;
-            legacyUploadBytes(m, data);
-            return;
-        }
-        long tAlloc0 = System.nanoTime();
-        long[] reg = allocRegion(c);
-        float allocMs = (System.nanoTime() - tAlloc0) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainAllocMs += allocMs;
-        if (allocMs > net.openvoxel.engine.rendering.RenderStats.drainAllocMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainAllocMaxMs = allocMs;
-        if (reg == null) {
-            if (System.nanoTime() - lastSpillLogNanos > 1_000_000_000L) {
-                lastSpillLogNanos = System.nanoTime();
-                net.openvoxel.engine.rendering.RenderStats.log("PERSIST-SPILL cls=" + c
-                + " bytes=" + bytes + storeStats());
-            }
-            if (m.regionClass >= 0) {
-                freeRegion(m.regionBase, m.regionClass);
-                m.regionBase = -1;
-                m.regionOffset = 0;
-                m.regionClass = -1;
-            }
-            legacyUploadBytes(m, data);
-            return;
-        }
-        if (m.regionClass >= 0) freeRegion(m.regionBase, m.regionClass);
-
-        long base = reg[0];
-        long aligned = (base + stride - 1) / stride * stride;
-        m.regionBase = base;
-        m.regionOffset = aligned;
-        m.regionClass = (int) reg[1];
-        long tAttr0 = System.nanoTime();
-        pointAttribs(m.vao, persistVbo, m.layout, aligned);
-        float attrMs = (System.nanoTime() - tAttr0) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainAttribMs += attrMs;
-        if (attrMs > net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainAttribMaxMs = attrMs;
-        long tWr0 = System.nanoTime();
-        persistWrite(aligned, data);
-        float wrMs = (System.nanoTime() - tWr0) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainSubMs += wrMs;
-        if (wrMs > net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs = wrMs;
     }
 
-    private void legacyUploadBytes(OpenGLMesh m, java.nio.ByteBuffer data) {
+    private boolean reserveVertices(OpenGLMesh m, long bytes) {
+        if (m.regionClass >= 0) {
+            freeRegion(m.regionBase, m.regionClass);
+            m.regionClass = -1; m.regionBase = m.regionOffset = -1;
+        }
+        m.vaoDirty = true;
+        if (persistVbo == 0) return false;
+        int cls = GpuRegionAllocator.sizeClass(bytes + m.strideBytes - 1);
+        long base = cls <= PERSIST_MAX_CLASS ? allocRegion(cls) : -1;
+        if (base < 0) {
+            logSpill(bytes);
+            return false;
+        }
+        if (m.vbo != 0) { GL30.glDeleteBuffers(m.vbo); m.vbo = 0; }
+        m.regionBase = base;
+        m.regionClass = cls;
+        m.regionOffset = (base + m.strideBytes - 1) / m.strideBytes * m.strideBytes;
+        m.legacy = false;
+        return true;
+    }
+
+    private void preparePrivateVertices(OpenGLMesh m) {
         if (m.vbo == 0) m.vbo = GL30.glGenBuffers();
-
-        pointAttribs(m.vao, m.vbo, m.layout, 0);
-        long t = System.nanoTime();
-        bindVao(m.vao);
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
-        long bytes = data.remaining();
-
-        long cap = Math.max(bytes + (bytes >> 2), 1L << 20);
-        if (cap < m.vboBytes) cap = m.vboBytes;
-        long tAlloc0 = System.nanoTime();
-        GL15.glBufferData(GL30.GL_ARRAY_BUFFER, cap, m.usage); // orphan
-        float allocOnly = (System.nanoTime() - tAlloc0) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainLegAllocMs += allocOnly;
-        long tSub1 = System.nanoTime();
-        GL30.glBufferSubData(GL30.GL_ARRAY_BUFFER, 0, data);
-        float subOnly2 = (System.nanoTime() - tSub1) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainLegSubMs += subOnly2;
-        m.vboBytes = cap;
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-        bindVao(0);
-        float ms = (System.nanoTime() - t) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainSubMs += ms;
-        if (ms > net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs = ms;
+        m.legacy = true;
     }
 
     @Override
     public void uploadIndexData(GfxMesh mesh, java.nio.ByteBuffer indices, int indexCount) {
-        OpenGLMesh m = (OpenGLMesh) mesh;
-        if (indexCount <= 0) { m.indexCount = 0; return; }
-        if (m.legacy || persistVbo == 0) {
-            uploadIndexLegacy(m, indices, indexCount);
-            return;
+        OpenGLMesh m = (OpenGLMesh)mesh;
+        if (m.indexRegionClass >= 0) {
+            freeRegion(m.indexRegionBase, m.indexRegionClass);
+            m.indexRegionClass = -1; m.indexRegionBase = m.indexRegionOffset = -1;
         }
-        long bytes = (long) indexCount * 2L;
-        int c = regionClassFor(bytes);
-        long iAlloc0 = System.nanoTime();
-        long[] reg = bytes > (1L << c) ? null : allocRegion(c);
-        float iAllocMs = (System.nanoTime() - iAlloc0) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainAllocMs += iAllocMs;
-        if (iAllocMs > net.openvoxel.engine.rendering.RenderStats.drainAllocMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainAllocMaxMs = iAllocMs;
-        if (reg == null) {
-            if (m.indexRegionClass >= 0) {
-                freeRegion(m.indexRegionBase, m.indexRegionClass);
-                m.indexRegionBase = -1;
-                m.indexRegionOffset = -1;
-                m.indexRegionClass = -1;
-            }
-            uploadIndexLegacy(m, indices, indexCount);
-            return;
-        }
-        if (m.indexRegionClass >= 0) freeRegion(m.indexRegionBase, m.indexRegionClass);
-        m.indexRegionBase = reg[0];
-        m.indexRegionOffset = reg[0];
-        m.indexRegionClass = (int) reg[1];
-        long iWr0 = System.nanoTime();
-        persistWrite(m.indexRegionOffset, indices);
-        float iWrMs = (System.nanoTime() - iWr0) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainSubMs += iWrMs;
-        if (iWrMs > net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainSubMaxMs = iWrMs;
-
-        bindVao(m.vao);
-        GL30.glBindBuffer(GL30.GL_ELEMENT_ARRAY_BUFFER, persistVbo);
-        bindVao(0);
         m.indexCount = indexCount;
+        m.vaoDirty = true;
+        if (indexCount <= 0) return;
+        long bytes = (long)indexCount * 2;
+        int cls = GpuRegionAllocator.sizeClass(bytes);
+        long base = m.regionClass >= 0 && cls <= PERSIST_MAX_CLASS ? allocRegion(cls) : -1;
+        if (base >= 0) {
+            if (m.ebo != 0) { GL30.glDeleteBuffers(m.ebo); m.ebo = 0; }
+            m.indexRegionBase = m.indexRegionOffset = base;
+            m.indexRegionClass = cls;
+            persistWrite(base, indices);
+            return;
+        }
+        if (m.ebo == 0) m.ebo = GL30.glGenBuffers();
+        // COPY_WRITE binding does not mutate another VAO's index buffer.
+        GL30.glBindBuffer(org.lwjgl.opengl.GL31.GL_COPY_WRITE_BUFFER, m.ebo);
+        GL30.glBufferData(org.lwjgl.opengl.GL31.GL_COPY_WRITE_BUFFER, indices, GL15.GL_STATIC_DRAW);
+        GL30.glBindBuffer(org.lwjgl.opengl.GL31.GL_COPY_WRITE_BUFFER, 0);
     }
 
-    private void uploadIndexLegacy(OpenGLMesh m, java.nio.ByteBuffer indices, int indexCount) {
+    private void ensureMeshVao(OpenGLMesh m) {
+        if (m.vao == 0) { m.vao = GL30.glGenVertexArrays(); m.vaoDirty = true; }
+        if (!m.vaoDirty) return;
+        pointAttribs(m.vao, m.regionClass >= 0 ? persistVbo : m.vbo, m.layout,
+                m.regionClass >= 0 ? m.regionOffset : 0L);
         bindVao(m.vao);
-        if (m.ebo == 0) m.ebo = GL30.glGenBuffers();
-        GL30.glBindBuffer(GL30.GL_ELEMENT_ARRAY_BUFFER, m.ebo);
-        GL30.glBufferData(GL30.GL_ELEMENT_ARRAY_BUFFER, indices, GL15.GL_STATIC_DRAW);
-        bindVao(0); // leaves the VAO's EBO binding intact
-        m.indexCount = indexCount;
+        GL30.glBindBuffer(GL30.GL_ELEMENT_ARRAY_BUFFER,
+                m.indexRegionClass >= 0 ? persistVbo : m.ebo);
+        m.vaoDirty = false;
     }
 
     private void ensurePersistStore() {
-        if (persistVbo != 0) return;
-        if (!GL.getCapabilities().OpenGL44) return; // legacy path everywhere
-        
-        long[] sizes = {6L << 30, 5L << 30, 4L << 30, 3L << 30,
-            2L << 30, 1L << 30, 512L << 20, 256L << 20, 128L << 20, 64L << 20};
-        int vbo = 0;
-        int storageMode = 0; // 1 = persistent+coherent, 2 = persistent, 0 = plain
-        for (long size : sizes) {
-            int[] modes = {2, 1, 0};
-            for (int mode : modes) {
-                int flags = GL44.GL_DYNAMIC_STORAGE_BIT;
-
-                if (mode == 1) flags |= GL30.GL_MAP_WRITE_BIT
-                    | GL44.GL_MAP_PERSISTENT_BIT | GL44.GL_MAP_COHERENT_BIT;
-                else if (mode == 2) flags |= GL30.GL_MAP_WRITE_BIT | GL44.GL_MAP_PERSISTENT_BIT;
-                int cand = GL30.glGenBuffers();
-                GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, cand);
-                while (GL11.glGetError() != GL11.GL_NO_ERROR) {} // clear stale
-                GL44.glBufferStorage(GL30.GL_ARRAY_BUFFER, size, flags);
-                if (GL11.glGetError() == GL11.GL_NO_ERROR) {
-                    vbo = cand;
-                    PERSIST_BYTES = size;
-                    storageMode = mode;
-                    break;
-                }
+        if (storeAttempted) return;
+        storeAttempted = true;
+        if (!GL.getCapabilities().OpenGL32) return;
+        // A hard 6 GiB allocation caused residency/VRAM pressure even on
+        // high-end cards. Choose a bounded power-of-two arena (configurable).
+        int mb = Math.max(64, Math.min(2048, Integer.getInteger("openvoxel.meshArenaMB", 512)));
+        long requested = (long)Integer.highestOneBit(mb) << 20;
+        boolean storage = GL.getCapabilities().OpenGL44;
+        for (long size = requested; size >= (64L << 20); size >>>= 1) {
+            int cand = GL30.glGenBuffers();
+            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, cand);
+            while (GL11.glGetError() != GL11.GL_NO_ERROR) { }
+            if (storage) {
+                GL44.glBufferStorage(GL30.GL_ARRAY_BUFFER, size,
+                        GL44.GL_DYNAMIC_STORAGE_BIT | GL30.GL_MAP_WRITE_BIT
+                                | GL44.GL_MAP_PERSISTENT_BIT | GL44.GL_MAP_COHERENT_BIT);
+            } else GL30.glBufferData(GL30.GL_ARRAY_BUFFER, size, GL15.GL_STATIC_DRAW);
+            if (GL11.glGetError() != GL11.GL_NO_ERROR) {
                 GL30.glDeleteBuffers(cand);
+                continue;
             }
-            if (vbo != 0) break;
-        }
-        if (vbo == 0) return; // no size worked; legacy path everywhere
-        int mapErr = 0;
-        if (storageMode != 0) {
-            int access = GL30.GL_MAP_WRITE_BIT | GL44.GL_MAP_PERSISTENT_BIT
-                | GL30.GL_MAP_UNSYNCHRONIZED_BIT;
-            if (storageMode == 1) access |= GL44.GL_MAP_COHERENT_BIT;
-            else access |= GL30.GL_MAP_FLUSH_EXPLICIT_BIT;
-            long ptr = GL30.nglMapBufferRange(GL30.GL_ARRAY_BUFFER, 0L, PERSIST_BYTES, access);
-            mapErr = GL11.glGetError();
-            if (ptr != 0L && mapErr == GL11.GL_NO_ERROR) {
-                persistPtr = ptr;
-                persistFlush = (storageMode == 2);
+            persistVbo = cand;
+            allocator = new GpuRegionAllocator(size);
+            if (storage) {
+                long ptr = GL30.nglMapBufferRange(GL30.GL_ARRAY_BUFFER, 0L, size,
+                        GL30.GL_MAP_WRITE_BIT | GL44.GL_MAP_PERSISTENT_BIT | GL44.GL_MAP_COHERENT_BIT);
+                int err = GL11.glGetError();
+                if (ptr != 0 && err == GL11.GL_NO_ERROR) persistPtr = ptr;
             }
+            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
+            net.openvoxel.engine.rendering.RenderStats.log("MESH-ARENA bytes=" + size
+                    + " coherent=" + (persistPtr != 0));
+            return;
         }
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-        net.openvoxel.engine.rendering.RenderStats.log("PERSIST-STORE created bytes=" + PERSIST_BYTES);
-        net.openvoxel.engine.rendering.RenderStats.log(
-            "PERSIST-STORE mapped=" + (persistPtr != 0L) + " mode=" + storageMode
-            + " mapErr=0x" + Integer.toHexString(mapErr));
-        persistVbo = vbo;
-        INSTANCE = this;
-    }
-
-    private static int regionClassFor(long bytes) {
-        int c = 64 - Long.numberOfLeadingZeros(bytes - 1); // ceil log2
-        return Math.max(PERSIST_MIN_CLASS, Math.min(PERSIST_MAX_CLASS, c));
     }
 
     private void persistWrite(long offset, java.nio.ByteBuffer data) {
@@ -757,7 +567,6 @@ public final class OpenGLGfx implements Gfx {
         if (persistPtr != 0L) {
             org.lwjgl.system.MemoryUtil.memCopy(
                 org.lwjgl.system.MemoryUtil.memAddress(data), persistPtr + offset, len);
-            if (persistFlush) markFlush(offset, len);
             return;
         }
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, persistVbo);
@@ -771,7 +580,6 @@ public final class OpenGLGfx implements Gfx {
         if (persistPtr != 0L) {
             org.lwjgl.system.MemoryUtil.memCopy(
                 org.lwjgl.system.MemoryUtil.memAddress(data), persistPtr + offset, len);
-            if (persistFlush) markFlush(offset, len);
             return;
         }
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, persistVbo);
@@ -779,111 +587,46 @@ public final class OpenGLGfx implements Gfx {
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
     }
 
-    private void persistFlushRange(long offset, int len) {
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, persistVbo);
-        GL30.glFlushMappedBufferRange(GL30.GL_ARRAY_BUFFER, offset, len);
-        GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-    }
+    // Coherent writes do not require glFlushMappedBufferRange. SubData
+    // already copies before returning. Kept as an API-compatible no-op.
+    public static void flushPersistPending() { }
 
-    private void markFlush(long offset, int len) {
-        if (offset < flushLo) flushLo = offset;
-        long end = offset + len;
-        if (end > flushHi) flushHi = end;
-    }
-
-    public static void flushPersistPending() {
-        OpenGLGfx g = INSTANCE;
-        if (g == null || !g.persistFlush || g.persistVbo == 0) return;
-        if (g.flushHi <= g.flushLo) return;
-        long lo = g.flushLo, hi = g.flushHi;
-        g.flushLo = Long.MAX_VALUE;
-        g.flushHi = -1;
-        long t0 = System.nanoTime();
-        g.persistFlushRange(lo, (int) (hi - lo));
-        float ms = (System.nanoTime() - t0) / 1_000_000f;
-        net.openvoxel.engine.rendering.RenderStats.drainFlushMs += ms;
-        if (ms > net.openvoxel.engine.rendering.RenderStats.drainFlushMaxMs)
-            net.openvoxel.engine.rendering.RenderStats.drainFlushMaxMs = ms;
-    }
-
-    private void freeRegion(long offset, int c) {
-        pendingFree.add(new long[]{offset, frameCounter, c});
+    private void freeRegion(long offset, int cls) {
+        retiring.add(new long[]{offset, cls});
     }
 
     private void promotePendings() {
-        while (!pendingFree.isEmpty()) {
-            long f = pendingFree.peek()[1];
-		
-        if (f == lastUnsignaledFrame
-        && System.nanoTime() - lastFenceQueryNanos < 2_000_000L) return;
-            lastFenceQueryNanos = System.nanoTime();
-        long tF = System.nanoTime();
-        boolean signalled = fenceSignaled(f);
-        net.openvoxel.engine.rendering.RenderStats.drainFenceMs +=
-            (System.nanoTime() - tF) / 1_000_000f;
-        if (!signalled) { lastUnsignaledFrame = f; return; }
-            lastUnsignaledFrame = -1;
-            do {
-                long[] e = pendingFree.poll();
-                persistFree[(int) e[2] - PERSIST_MIN_CLASS].add(new long[]{e[0]});
-            } while (!pendingFree.isEmpty() && pendingFree.peek()[1] <= f);
+        if (retired.isEmpty()) return;
+        long now = System.nanoTime();
+        if (now - lastFencePollNs < 1_000_000L) return;
+        lastFencePollNs = now;
+        while (!retired.isEmpty()) {
+            RetiredBatch b = retired.peek();
+            int status = GL32.glClientWaitSync(b.fence, 0, 0L);
+            if (status != GL32.GL_ALREADY_SIGNALED && status != GL32.GL_CONDITION_SATISFIED) return;
+            retired.remove();
+            GL32.glDeleteSync(b.fence);
+            for (long[] r : b.regions) allocator.release(r[0], (int)r[1]);
         }
     }
 
-    private long lastUnsignaledFrame = -1;
-    private long lastFenceQueryNanos;
-
-    private long[] allocRegion(int c) {
-        long[] r = allocRegion0(c);
-        return r;
-    }
-
-    private String storeStats() {
-        long free = 0;
-        int nfree = 0;
-        for (int i = 0; i < persistFree.length; i++) {
-            int n = persistFree[i].size();
-            nfree += n;
-            free += (long) n << (PERSIST_MIN_CLASS + i);
-        }
-        return " bump=" + (bumpOffset >> 20) + "MB free=" + (free >> 20)
-            + "MB nfree=" + nfree + " pend=" + pendingFree.size();
-    }
-
-    private long[] allocRegion0(int c) {
-        long[] e = persistFree[c - PERSIST_MIN_CLASS].poll();
-        if (e == null) {
-            promotePendings();
-            e = persistFree[c - PERSIST_MIN_CLASS].poll();
-        }
-        if (e != null) return new long[]{e[0], c};
-        for (int cc = c + 1; cc <= PERSIST_MAX_CLASS; cc++) { // steal larger
-            long[] s = persistFree[cc - PERSIST_MIN_CLASS].poll();
-            if (s != null) return new long[]{s[0], cc};
-        }
-        long size = 1L << c;
-        if (bumpOffset + size <= PERSIST_BYTES) {
-            long o = bumpOffset;
-            bumpOffset += size;
-            return new long[]{o, c};
-        }
-
+    private long allocRegion(int cls) {
+        long p = allocator.allocate(cls);
+        if (p >= 0) return p;
         promotePendings();
-        for (int cc = c; cc <= PERSIST_MAX_CLASS; cc++) {
-            long[] r = persistFree[cc - PERSIST_MIN_CLASS].poll();
-            if (r != null) return new long[]{r[0], cc};
-        }
-        return null;
+        return allocator.allocate(cls);
+    }
+
+    private void logSpill(long bytes) {
+        long now = System.nanoTime();
+        if (now - lastSpillLogNanos < 1_000_000_000L) return;
+        lastSpillLogNanos = now;
+        net.openvoxel.engine.rendering.RenderStats.log("MESH-ARENA-SPILL bytes=" + bytes
+                + " resident=" + allocator.allocatedBytes + "/" + allocator.capacity);
     }
 
     private void pointAttribs(int vao, int buffer, Gfx.VertexLayout layout, long baseOffset) {
         bindVao(vao);
-        if (!attribVerified) {
-            attribVerified = true;
-            int actual = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-            net.openvoxel.engine.rendering.RenderStats.log("PERSIST-ATTRIB asked=" + vao
-                    + " actualBound=" + actual + " stVao=" + stVao);
-        }
         GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, buffer);
         int stride = layout.strideBytes;
         long off = baseOffset;
@@ -907,36 +650,12 @@ public final class OpenGLGfx implements Gfx {
         bindVao(0);
     }
 
-    private boolean fenceSignaled(long frame) {
-
-        if (frame < 0 || frameCounter - frame >= 512) return true;
-        int slot = (int) (frame & 511L);
-
-        if (fenceFrames[slot] != frame || fences[slot] == 0L) return false;
-
-        return GL32.glGetSynci(fences[slot], GL32.GL_SYNC_STATUS, null)
-                == GL32.GL_SIGNALED;
-    }
-
-
     @Override
     public void drawMesh(GfxMesh mesh, boolean asLines) {
         OpenGLMesh m = (OpenGLMesh) mesh;
         if (m.count <= 0) return;
+        ensureMeshVao(m);
         bindVao(m.vao);
-        if (drawDumps < 3 && !m.dynamic) {
-            drawDumps++;
-            int err = GL11.glGetError();
-            int bound = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-            int ab = GL11.glGetInteger(GL20.GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING);
-            int en = GL11.glGetInteger(GL20.GL_VERTEX_ATTRIB_ARRAY_ENABLED);
-            net.openvoxel.engine.rendering.RenderStats.log("PERSIST-DRAW#" + drawDumps
-                    + " vao=" + m.vao + " actualBound=" + bound
-                    + " count=" + m.count + " attrib0Buf=" + ab
-                    + " attrib0Enabled=" + en + " persistVbo=" + persistVbo
-                    + " glErr=0x" + Integer.toHexString(err)
-                    + " regionOff=" + m.regionOffset + " legacy=" + m.legacy);
-        }
         if (m.indexCount > 0) {
             GL11.glDrawElements(asLines ? GL11.GL_LINES : GL11.GL_TRIANGLES,
                     m.indexCount, GL11.GL_UNSIGNED_SHORT,
@@ -950,80 +669,152 @@ public final class OpenGLGfx implements Gfx {
     public void drawMeshRange(GfxMesh mesh, int firstVertex, int vertexCount, boolean asLines) {
         OpenGLMesh m = (OpenGLMesh) mesh;
         if (vertexCount <= 0) return;
+        ensureMeshVao(m);
         bindVao(m.vao);
         GL30.glDrawArrays(asLines ? GL11.GL_LINES : GL11.GL_TRIANGLES, firstVertex, vertexCount);
     }
 
     private int sharedVao;
     private Gfx.VertexLayout sharedLayout;
-    private int multiVbo;
-    private java.nio.ByteBuffer multiCmd;
+    private java.nio.IntBuffer multiCounts, multiBases;
+    private org.lwjgl.PointerBuffer multiOffsets;
     private int multiCount;
 
     @Override
     public boolean supportsMultiDraw() {
-        return persistVbo != 0 && GL.getCapabilities().OpenGL43;
+        return persistVbo != 0 && GL.getCapabilities().OpenGL32;
     }
 
     private void ensureSharedVao(Gfx.VertexLayout layout) {
-        if (sharedVao != 0 && sharedLayout == layout) return;
+        if (sharedVao != 0 && layout.equals(sharedLayout)) return;
         if (sharedVao == 0) sharedVao = GL30.glGenVertexArrays();
         pointAttribs(sharedVao, persistVbo, layout, 0L);
         bindVao(sharedVao);
         GL30.glBindBuffer(GL30.GL_ELEMENT_ARRAY_BUFFER, persistVbo);
-        bindVao(0);
         sharedLayout = layout;
     }
 
-    @Override
-    public void beginMultiDraw(Gfx.VertexLayout layout) {
+    @Override public void beginMultiDraw(Gfx.VertexLayout layout) {
         ensureSharedVao(layout);
         bindVao(sharedVao);
         multiCount = 0;
-        if (multiCmd != null) multiCmd.clear();
     }
 
-    @Override
-    public boolean addMultiDraw(GfxMesh mesh) {
-        OpenGLMesh m = (OpenGLMesh) mesh;
-        if (m.legacy || m.dynamic || m.indexCount <= 0) return false;
-        if (m.regionClass < 0 || m.indexRegionClass < 0) return false;
-        if (m.layout != sharedLayout) return false;
-        int need = (multiCount + 1) * 20;
-        if (multiCmd == null || multiCmd.capacity() < need) growMultiCmd(need);
-        int o = multiCount * 20;
-        multiCmd.putInt(o, m.indexCount);                                  // count
-        multiCmd.putInt(o + 4, 1);                                         // instanceCount
-        multiCmd.putInt(o + 8, (int) (m.indexRegionOffset >>> 1));         // firstIndex
-        multiCmd.putInt(o + 12, (int) (m.regionOffset / m.strideBytes));   // baseVertex
-        multiCmd.putInt(o + 16, 0);                                        // baseInstance
+    @Override public boolean addMultiDraw(GfxMesh mesh) {
+        OpenGLMesh m = (OpenGLMesh)mesh;
+        if (m.dynamic || m.indexCount <= 0 || m.regionClass < 0 || m.indexRegionClass < 0
+                || !m.layout.equals(sharedLayout)) return false;
+        if (multiCounts == null || multiCount == multiCounts.capacity()) growMultiCmd(multiCount + 1);
+        multiCounts.put(multiCount, m.indexCount);
+        multiBases.put(multiCount, (int)(m.regionOffset / m.strideBytes));
+        multiOffsets.put(multiCount, m.indexRegionOffset);
         multiCount++;
         return true;
     }
 
-    @Override
-    public void endMultiDraw() {
+    @Override public void endMultiDraw() {
         if (multiCount == 0) return;
-        if (multiVbo == 0) multiVbo = GL30.glGenBuffers();
-        multiCmd.position(0).limit(multiCount * 20);
-        GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, multiVbo);
-        GL30.glBufferData(GL43.GL_DRAW_INDIRECT_BUFFER, multiCmd, GL15.GL_STREAM_DRAW);
-        GL43.glMultiDrawElementsIndirect(GL11.GL_TRIANGLES, GL11.GL_UNSIGNED_SHORT,
-                0L, multiCount, 0);
-        GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, 0);
+        bindVao(sharedVao);
+        multiCounts.position(0).limit(multiCount);
+        multiBases.position(0).limit(multiCount);
+        multiOffsets.position(0).limit(multiCount);
+        GL32.glMultiDrawElementsBaseVertex(GL11.GL_TRIANGLES, multiCounts,
+                GL11.GL_UNSIGNED_SHORT, multiOffsets, multiBases);
+        multiCounts.clear(); multiBases.clear(); multiOffsets.clear();
+        net.openvoxel.engine.rendering.RenderStats.multiDrawCalls++;
         multiCount = 0;
     }
 
     private void growMultiCmd(int need) {
-        int cap = multiCmd == null ? 20 * 256 : multiCmd.capacity();
+        int cap = multiCounts == null ? 256 : multiCounts.capacity();
         while (cap < need) cap <<= 1;
-        java.nio.ByteBuffer nb = org.lwjgl.BufferUtils.createByteBuffer(cap);
-        if (multiCmd != null) {
-            multiCmd.clear();
-            nb.put(multiCmd);
-            nb.clear();
+        java.nio.IntBuffer counts = MemoryUtil.memAllocInt(cap);
+        java.nio.IntBuffer bases = MemoryUtil.memAllocInt(cap);
+        org.lwjgl.PointerBuffer offsets = MemoryUtil.memAllocPointer(cap);
+        if (multiCounts != null) {
+            for (int i = 0; i < multiCount; i++) {
+                counts.put(i, multiCounts.get(i)); bases.put(i, multiBases.get(i));
+                offsets.put(i, multiOffsets.get(i));
+            }
+            MemoryUtil.memFree(multiCounts); MemoryUtil.memFree(multiBases); MemoryUtil.memFree(multiOffsets);
         }
-        multiCmd = nb;
+        multiCounts = counts; multiBases = bases; multiOffsets = offsets;
+    }
+
+    private static final boolean DIRECT_MULTI_DRAW = Boolean.getBoolean("openvoxel.directMultiDraw");
+    private static final class CachedBatch {
+        final int vbo;
+        long revision = Long.MIN_VALUE;
+        int count;
+        boolean sharedOnly;
+        CachedBatch(int vbo) { this.vbo = vbo; }
+    }
+    private final java.util.IdentityHashMap<java.util.List<GfxMesh>, CachedBatch> cachedBatches =
+            new java.util.IdentityHashMap<>();
+    private ByteBuffer commandScratch;
+
+    @Override public void drawMeshBatch(Gfx.VertexLayout layout, java.util.List<GfxMesh> meshes, long revision) {
+        if (meshes.isEmpty()) return;
+        if (meshes.size() < 4 || DIRECT_MULTI_DRAW || !supportsMultiDraw() || !GL.getCapabilities().OpenGL43) {
+            Gfx.super.drawMeshBatch(layout, meshes, revision);
+            return;
+        }
+        CachedBatch batch = cachedBatches.get(meshes);
+        if (batch == null) {
+            batch = new CachedBatch(GL30.glGenBuffers());
+            cachedBatches.put(meshes, batch);
+        }
+        if (batch.revision != revision) {
+            batch.revision = revision;
+            batch.sharedOnly = true;
+            for (int i = 0; i < meshes.size(); i++) {
+                OpenGLMesh m = (OpenGLMesh)meshes.get(i);
+                if (m.dynamic || m.indexCount <= 0 || m.regionClass < 0 || m.indexRegionClass < 0
+                        || !m.layout.equals(layout)) {
+                    batch.sharedOnly = false;
+                    break;
+                }
+            }
+            if (batch.sharedOnly) {
+                int bytes = Math.multiplyExact(meshes.size(), 20);
+                if (commandScratch == null || commandScratch.capacity() < bytes) {
+                    if (commandScratch != null) MemoryUtil.memFree(commandScratch);
+                    int cap = 5120;
+                    while (cap < bytes) cap <<= 1;
+                    commandScratch = MemoryUtil.memAlloc(cap);
+                }
+                commandScratch.clear();
+                for (int i = 0; i < meshes.size(); i++) {
+                    OpenGLMesh m = (OpenGLMesh)meshes.get(i);
+                    commandScratch.putInt(m.indexCount).putInt(1)
+                            .putInt((int)(m.indexRegionOffset >>> 1))
+                            .putInt((int)(m.regionOffset / m.strideBytes)).putInt(0);
+                }
+                commandScratch.flip();
+                GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, batch.vbo);
+                // Orphan only when the visible command list actually changes.
+                GL30.glBufferData(GL43.GL_DRAW_INDIRECT_BUFFER, commandScratch, GL15.GL_STREAM_DRAW);
+                GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, 0);
+                batch.count = meshes.size();
+            }
+        }
+        if (!batch.sharedOnly) {
+            // A spill mesh needs private buffers. Preserve ordering and batch
+            // the remaining shared runs with the direct base-vertex path.
+            Gfx.super.drawMeshBatch(layout, meshes, revision);
+            return;
+        }
+        ensureSharedVao(layout);
+        bindVao(sharedVao);
+        GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, batch.vbo);
+        GL43.glMultiDrawElementsIndirect(GL11.GL_TRIANGLES, GL11.GL_UNSIGNED_SHORT, 0L, batch.count, 0);
+        GL15.glBindBuffer(GL43.GL_DRAW_INDIRECT_BUFFER, 0);
+        net.openvoxel.engine.rendering.RenderStats.multiDrawCalls++;
+    }
+
+    @Override public void releaseDrawBatch(java.util.List<GfxMesh> meshes) {
+        CachedBatch batch = cachedBatches.remove(meshes);
+        if (batch != null) GL15.glDeleteBuffers(batch.vbo);
     }
 
     public void warmMeshPool(int[] attribSizes, int count) {
@@ -1039,45 +830,61 @@ public final class OpenGLGfx implements Gfx {
                         + " count=" + count);
     }
 
-    @Override
-    public void deleteMesh(GfxMesh mesh) {
-        OpenGLMesh m = (OpenGLMesh) mesh;
-        if (stVao == m.vao) stVao = 0; // GL unbinds a deleted VAO implicitly
-        if (!m.dynamic && !m.legacy && m.regionClass >= 0) {
+    @Override public void deleteMesh(GfxMesh mesh) {
+        OpenGLMesh m = (OpenGLMesh)mesh;
+        if (m.regionClass >= 0) {
             freeRegion(m.regionBase, m.regionClass);
-            m.regionClass = -1;
-            m.regionBase = -1;
-            m.regionOffset = -1;
+            m.regionClass = -1; m.regionBase = m.regionOffset = -1;
         }
         if (m.indexRegionClass >= 0) {
             freeRegion(m.indexRegionBase, m.indexRegionClass);
-            m.indexRegionClass = -1;
-            m.indexRegionBase = -1;
-            m.indexRegionOffset = -1;
+            m.indexRegionClass = -1; m.indexRegionBase = m.indexRegionOffset = -1;
         }
-        long key = meshPoolKey(m.layout.encoded,
-                m.usage == GL15.GL_DYNAMIC_DRAW);
-        java.util.ArrayDeque<OpenGLMesh> pool =
-                meshPool.computeIfAbsent(key, k -> new java.util.ArrayDeque<>());
-        if (pool.size() < MESH_POOL_MAX_PER_KEY) {
-            m.count = 0;
-            m.indexCount = 0; // EBO object kept; next uploadIndexData refills
-            if (m.vbo != 0) {
-                GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, m.vbo);
-                GL30.glBufferData(GL30.GL_ARRAY_BUFFER, 0L, m.usage);
-                GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
-                m.vboBytes = 0;
+        if (m.dynamic) {
+            long key = meshPoolKey(m.layout.encoded, true);
+            java.util.ArrayDeque<OpenGLMesh> pool = meshPool.computeIfAbsent(key, k -> new java.util.ArrayDeque<>());
+            if (pool.size() < 16) {
+                m.count = 0; m.indexCount = 0;
+                pool.add(m);
+                return;
             }
-            pool.add(m);
-            return;
         }
-        GL30.glDeleteVertexArrays(m.vao);
+        destroyMeshObjects(m);
+    }
+
+    private void destroyMeshObjects(OpenGLMesh m) {
+        if (m.vao != 0) {
+            if (stVao == m.vao) { GL30.glBindVertexArray(0); stVao = 0; }
+            GL30.glDeleteVertexArrays(m.vao);
+        }
         if (m.vbo != 0) GL30.glDeleteBuffers(m.vbo);
         if (m.ebo != 0) GL30.glDeleteBuffers(m.ebo);
     }
 
+    @Override public void dispose() {
+        // Context is still current. Drain GPU ownership before destroying the arena.
+        GL11.glFinish();
+        for (RetiredBatch b : retired) GL32.glDeleteSync(b.fence);
+        retired.clear(); retiring.clear();
+        for (java.util.ArrayDeque<OpenGLMesh> pool : meshPool.values())
+            for (OpenGLMesh m : pool) destroyMeshObjects(m);
+        meshPool.clear();
+        if (sharedVao != 0) GL30.glDeleteVertexArrays(sharedVao);
+        if (persistVbo != 0) {
+            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, persistVbo);
+            if (persistPtr != 0L) GL30.glUnmapBuffer(GL30.GL_ARRAY_BUFFER);
+            GL30.glBindBuffer(GL30.GL_ARRAY_BUFFER, 0);
+            GL30.glDeleteBuffers(persistVbo);
+        }
+        if (multiCounts != null) { MemoryUtil.memFree(multiCounts); MemoryUtil.memFree(multiBases); MemoryUtil.memFree(multiOffsets); }
+        for (CachedBatch batch : cachedBatches.values()) GL15.glDeleteBuffers(batch.vbo);
+        cachedBatches.clear();
+        if (commandScratch != null) MemoryUtil.memFree(commandScratch);
+    }
+
     private static final class OpenGLMesh implements GfxMesh {
-        final int vao;
+        int vao;
+        boolean vaoDirty;
         int vbo; // created lazily for legacy (non-persistent) static meshes
         long vboBytes; // driver-side capacity of vbo - SubData while it fits
         final int usage;

@@ -19,6 +19,11 @@ import net.openvoxel.engine.world.block.Block;
 
 public final class ChunkMesher {
     static final int BYTES_PER_VERTEX = 20;
+    /** Upper four bits contain the four geometric edge flags; the layer
+     * itself occupies only nine bits. No vertex stride growth. */
+    private static final int EDGE_LAYER_SHIFT = 12;
+    private static final boolean GREEDY = !Boolean.getBoolean("openvoxel.disableGreedy");
+    private static final ThreadLocal<GreedyFaces> TL_GREEDY = ThreadLocal.withInitial(GreedyFaces::new);
     private static final int MAX_BATCH_VERTS = 65535 - 6;
     private static final float[] FACE_SHADE = { 1.0f, 0.5f, 0.6f, 0.6f, 0.8f, 0.8f };
     private static float faceShade(int face) {
@@ -113,9 +118,9 @@ public final class ChunkMesher {
 
     private static final class Batch {
         final Texture texture;
-        byte[] data = takeArray(256 * 6 * BYTES_PER_VERTEX);
+        byte[] data = takeArray(1024);
         int size;
-        byte[] idx = takeArray(256 * 12);
+        byte[] idx = takeArray(1024);
         int idxSize;
         float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         Batch(Texture texture) { this.texture = texture; }
@@ -150,6 +155,7 @@ public final class ChunkMesher {
     public final List<Piece> cutout;
         public final int[] neighborLightVersions = new int[4];
         public final int[] neighborBlockVersions = new int[4];
+        public final int[] diagonalBlockVersions = new int[4];
         public final int blockVersionAtBuild;
         public final float minY;
         public final float maxY;
@@ -157,13 +163,14 @@ public final class ChunkMesher {
      *  chunk is a solid occluder and nothing behind it can be seen through it. */
     public final boolean solid;
     Result(List<Piece> opaque, List<Piece> translucent, List<Piece> cutout,
-               int[] neighborLightVersions, int[] neighborBlockVersions,
+               int[] neighborLightVersions, int[] neighborBlockVersions, int[] diagonalBlockVersions,
     int blockVersionAtBuild, float minY, float maxY, boolean solid) {
             this.opaque = opaque;
             this.translucent = translucent;
         this.cutout = cutout;
             System.arraycopy(neighborLightVersions, 0, this.neighborLightVersions, 0, 4);
             System.arraycopy(neighborBlockVersions, 0, this.neighborBlockVersions, 0, 4);
+            System.arraycopy(diagonalBlockVersions, 0, this.diagonalBlockVersions, 0, 4);
             this.blockVersionAtBuild = blockVersionAtBuild;
             this.minY = minY;
             this.maxY = maxY;
@@ -172,6 +179,10 @@ public final class ChunkMesher {
     }
 
     private static final int[][] NB = {{0,-1},{0,1},{-1,0},{1,0}};
+    static final int[][] DIAGONALS = {{-1,-1},{-1,1},{1,-1},{1,1}};
+    static int edgeNeighborVersion(Chunk chunk) {
+        return chunk == null || !chunk.isFilled() ? -1 : chunk.blockVersion();
+    }
 
     private final World world;
     private final LightEngine lightEngine;
@@ -202,6 +213,13 @@ public final class ChunkMesher {
             Chunk c = chunkAt(wx, wz);
             return c == null ? AIR_STATE : c.getState(wx & 15, wy, wz & 15);
         }
+        private long edgeState(int wx, int wy, int wz) {
+            if (wy < 0 || wy >= Chunk.HEIGHT) return AIR_STATE;
+            Chunk c = chunkAt(wx, wz);
+            return c == null || !c.isFilled() ? BlockEdges.UNKNOWN : c.getState(wx & 15, wy, wz & 15);
+        }
+        final FaceRenderer.StateProbe edgeProbe = this::edgeState;
+
         long neighbor(int x, int y, int z, int face) {
             int[] dir = FaceDirection.get(face);
             int ny = y + dir[1];
@@ -303,6 +321,13 @@ public final class ChunkMesher {
             if (nb == null) missingMask |= 1 << i;
         }
 
+        // The corner topology samples diagonally adjacent cells too.
+        int[] diagonalBlockVersions = new int[4];
+        for (int i=0;i<4;i++) {
+            int[] d=DIAGONALS[i];
+            diagonalBlockVersions[i]=edgeNeighborVersion(ctx.n9[(d[0]+1)*3+d[1]+1]);
+        }
+
         Map<Texture, Batch> opaque = TL_OPAQUE.get(); opaque.clear();
         Map<Texture, Batch> trans  = TL_TRANS.get();  trans.clear();
         Map<Texture, Batch> cutout = TL_CUTOUT.get(); cutout.clear();
@@ -316,7 +341,11 @@ public final class ChunkMesher {
         boolean anyTranslucent = false;
         boolean anyCutout = false;
 
-        for (int y = 0; y < Chunk.HEIGHT; y++) {
+        GreedyFaces greedy = GREEDY ? TL_GREEDY.get() : null;
+        if (greedy != null) greedy.reset();
+        for (int sectionY = 0; sectionY < Chunk.HEIGHT; sectionY += 16) {
+            if (!chunk.sectionMayContainBlocks(sectionY)) continue;
+            for (int y = sectionY; y < Math.min(sectionY + 16, Chunk.HEIGHT); y++) {
             for (int z = 0; z < Chunk.SIZE; z++) {
                 for (int x = 0; x < Chunk.SIZE; x++) {
                     long state = chunk.getState(x, y, z);
@@ -360,13 +389,31 @@ public final class ChunkMesher {
                                     : (pass == 1 ? cutout : opaque);
                             List<Batch> overflowList = pass == 2 ? transOverflow
                                     : (pass == 1 ? cutoutOverflow : opaqueOverflow);
+                            boolean cubeTile = pass != 2 && model.fullCube && model.quads.length == 6
+                                    && cullFace >= 0 && !type.isLiquid()
+                                    && tex.batchKey() == BlockTextureArray.ARRAY
+                                    && (greedy != null ? greedy.canonical(model.quads[q], cullFace)
+                                            : Arrays.equals(model.quads[q], GreedyFaces.template(cullFace)));
+                            int edges = cubeTile && pass == 0
+                                    ? BlockEdges.mask(ctx.edgeProbe, wx, wy, wz, cullFace) : 0;
+                            if (greedy != null && cubeTile
+                                    && queueGreedy(ctx, greedy, x, y, z, wx, wy, wz, cullFace, type, tex, pass, edges))
+                                continue;
                             Batch b = roomFor(batchMap, overflowList,
                                     tex, batchMap.get(tex.batchKey()));
                             emitModelQuad(ctx, b, model.quads[q], x, y, z, wx, wy, wz,
-                                    cullFace, topOffset, type, state, tex);
+                                    cullFace, topOffset, type, state, tex, GreedyFaces.textureEdges(cullFace, edges));
                         }
                     }
                 }
+            }
+            }
+            if (greedy != null) {
+                final int sy = sectionY;
+                greedy.flush((face, plane, u, v, width, height, key) ->
+                        emitGreedy(ctx, (key & (1 << 26)) == 0 ? opaque : cutout,
+                                (key & (1 << 26)) == 0 ? opaqueOverflow : cutoutOverflow,
+                                sy, face, plane, u, v, width, height, key));
             }
         }
 
@@ -398,7 +445,7 @@ public final class ChunkMesher {
         if (minY > maxY) { minY = 0f; maxY = 0f; } 
         boolean solid = !anyTranslucent && !anyCutout
             && solidCount == Chunk.SIZE * Chunk.HEIGHT * Chunk.SIZE;
-        return new Result(o, t, c, neighborLightVersions, neighborBlockVersions,
+        return new Result(o, t, c, neighborLightVersions, neighborBlockVersions, diagonalBlockVersions,
             blockVersionAtBuild, minY, maxY, solid);
     }
 
@@ -470,9 +517,81 @@ public final class ChunkMesher {
         return !nType.occludes(nState);
     }
 
+    private boolean queueGreedy(Ctx ctx, GreedyFaces greedy, int x, int y, int z,
+                                int wx, int wy, int wz, int face, Block type, Texture tex, int pass, int edges) {
+        int[] n = FaceDirection.get(face);
+        int gx = wx + n[0], gy = wy + n[1], gz = wz + n[2];
+        float[] q = GreedyFaces.template(face);
+        boolean useAO = type.renderLayer() != RenderLayer.TRANSLUCENT && !type.isFoliage();
+        int ao = -1;
+        float shade = faceShade(face);
+        for (int i = 0; i < 4; i++) {
+            int at = DEDUP_VERTS[i] * 5;
+            int a = quant8((useAO ? FaceRenderer.vertexAO(ctx, gx, gy, gz, face,
+                    q[at], q[at+1], q[at+2]) : 1f) * shade);
+            if (ao < 0) ao = a;
+            else if (ao != a) return false;
+        }
+        int layer = tex.arrayLayerIndex();
+        if (layer < 0 || layer >= BlockTextureArray.MAX_LAYERS) return false;
+        int sky = Math.round(ctx.sky01(gx, gy, gz) * 15f);
+        int block = Math.round(ctx.block01(gx, gy, gz) * 15f);
+        return greedy.put(face, x, y & 15, z, GreedyFaces.key(layer, ao, sky, block) | (pass << 26) | (edges << GreedyFaces.EDGE_SHIFT));
+    }
+
+    private void emitGreedy(Ctx ctx, Map<Texture, Batch> opaque, List<Batch> overflow,
+                            int sy, int face, int plane, int u, int v,
+                            int width, int height, int key) {
+        Batch b = roomFor(opaque, overflow, BlockTextureArray.ARRAY, opaque.get(BlockTextureArray.ARRAY));
+        // The pseudo texture's batchKey() is itself (no array layer).
+        int layer = (key & 1023) - 1;
+        int ao = (key >>> 10) & 255;
+        int sky = ((key >>> 18) & 15) * 17;
+        int light = ((key >>> 22) & 15) * 17;
+        int x = face < 2 || face >= 4 ? u : plane;
+        int y = sy + (face < 2 ? plane : v);
+        int z = face < 2 ? v : face < 4 ? u : plane;
+        float sx = face < 2 || face >= 4 ? width : 1;
+        float syScale = face < 2 ? 1 : height;
+        float sz = face < 2 ? height : face < 4 ? width : 1;
+        float[] q = GreedyFaces.template(face);
+        b.ensure(4 * BYTES_PER_VERTEX);
+        b.ensureIdx(12);
+        int base = b.size / BYTES_PER_VERTEX;
+        int repeats = (width - 1) | ((height - 1) << 4);
+        int packedLayer = layer | (GreedyFaces.textureEdges(face, GreedyFaces.edges(key)) << EDGE_LAYER_SHIFT);
+        for (int i = 0; i < 4; i++) {
+            int at = DEDUP_VERTS[i] * 5;
+            float py = y + q[at + 1] * syScale;
+            b.minY = Math.min(b.minY, py);
+            b.maxY = Math.max(b.maxY, py);
+            int p = b.size;
+            putU16(b.data, p, quant16((x + q[at] * sx) * (1f / 16f)));
+            putU16(b.data, p + 2, quant16(py * (1f / 512f)));
+            putU16(b.data, p + 4, quant16((z + q[at + 2] * sz) * (1f / 16f)));
+            putU16(b.data, p + 6, quant16(q[at + 3]));
+            putU16(b.data, p + 8, quant16(q[at + 4]));
+            putU16(b.data, p + 10, packedLayer);
+            b.data[p + 12] = (byte)ao;
+            b.data[p + 13] = (byte)sky;
+            b.data[p + 14] = (byte)light;
+            b.data[p + 15] = (byte)repeats;
+            putU16(b.data, p + 16, ctx.cx + 32768);
+            putU16(b.data, p + 18, ctx.cz + 32768);
+            b.size += BYTES_PER_VERTEX;
+        }
+        putU16(b.idx, b.idxSize, base);
+        putU16(b.idx, b.idxSize + 2, base + 1);
+        putU16(b.idx, b.idxSize + 4, base + 2);
+        putU16(b.idx, b.idxSize + 6, base);
+        putU16(b.idx, b.idxSize + 8, base + 2);
+        putU16(b.idx, b.idxSize + 10, base + 3);
+        b.idxSize += 12;
+    }
+
     private void emitModelQuad(Ctx ctx, Batch b, float[] verts, float lx0, float ly0, float lz0,
                                int wx, int wy, int wz,
-                               int cullFace, float topOffset, Block type, long state, Texture tex) {
+                               int cullFace, float topOffset, Block type, long state, Texture tex, int edges) {
         int gx = wx, gy = wy, gz = wz;
         if (cullFace >= 0) {
             int[] nrm = FaceDirection.get(cullFace);
@@ -487,7 +606,8 @@ public final class ChunkMesher {
         float layer = layerOf(tex);
         float uvRot = (type.isLiquid() && cullFace == 0)
                 ? liquidFlowAngle(ctx, (int) lx0, (int) ly0, (int) lz0, state, type) : 0f;
-        final float rotCos = (float) Math.cos(uvRot), rotSin = (float) Math.sin(uvRot);
+        final float rotCos = uvRot == 0f ? 1f : (float)Math.cos(uvRot);
+        final float rotSin = uvRot == 0f ? 0f : (float)Math.sin(uvRot);
 
         boolean dedupe = verts[15] == verts[0] && verts[16] == verts[1] && verts[17] == verts[2]
                 && verts[18] == verts[3] && verts[19] == verts[4]
@@ -518,7 +638,7 @@ public final class ChunkMesher {
             putU16(b.data, p + 4,  quant16((verts[src + 2] + lz0) * (1f / 16f)));
             putU16(b.data, p + 6,  quant16(u));
             putU16(b.data, p + 8,  quant16(vv));
-            putU16(b.data, p + 10, (int) layer); // raw array-layer index
+            putU16(b.data, p + 10, (int) layer | (edges << EDGE_LAYER_SHIFT));
             b.data[p + 12] = (byte) quant8(ao);
             b.data[p + 13] = (byte) quant8(skylight);
             b.data[p + 14] = (byte) quant8(blockLight);

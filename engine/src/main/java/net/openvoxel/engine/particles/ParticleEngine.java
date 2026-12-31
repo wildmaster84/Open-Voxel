@@ -29,6 +29,7 @@ public final class ParticleEngine {
     private static final float[] vy = new float[MAX];
     private static final float[] vz = new float[MAX];
     private static final float[] age = new float[MAX];
+    private static final java.util.BitSet alive = new java.util.BitSet(MAX);
     private static final float[] life = new float[MAX];
     private static final float[] size = new float[MAX];
     private static final boolean[] shrink = new boolean[MAX];
@@ -134,10 +135,9 @@ public final class ParticleEngine {
         drainQueue();
         if (dt <= 0) return;
         net.openvoxel.engine.light.LightEngine le = net.openvoxel.engine.VoxelEngine.getLightEngine();
-        for (int i = 0; i < MAX; i++) {
-            if (age[i] <= 0) continue;
+        for (int i = alive.nextSetBit(0); i >= 0; i = alive.nextSetBit(i + 1)) {
             age[i] += dt;
-            if (age[i] >= life[i]) { age[i] = 0; continue; }
+            if (age[i] >= life[i]) { age[i] = 0; alive.clear(i); continue; }
             vy[i] -= grav[i] * dt;
             float dp = (float) Math.pow(drag[i], dt * 60);
             vx[i] *= dp; vy[i] *= dp; vz[i] *= dp;
@@ -151,7 +151,7 @@ public final class ParticleEngine {
                         : BlockRegistry.byId(BlockState.typeId(ab.getState()));
                 if (t != null && t.isSolid()) {
                     if (dieG[i]) {
-                        age[i] = 0;
+                        age[i] = 0; alive.clear(i);
                         continue;
                     }
                     ny = py[i];
@@ -195,6 +195,7 @@ public final class ParticleEngine {
                     vy[i] = d.velY + (float) (rand.nextDouble() * 2 - 1) * d.spreadY;
                     vz[i] = d.velZ + (float) (rand.nextDouble() * 2 - 1) * d.spreadZ;
                 }
+                alive.set(i);
                 age[i] = 1e-6f; // alive (0 is the dead sentinel)
                 life[i] = d.lifeMin + (d.lifeMax > d.lifeMin
                         ? rand.nextFloat() * (d.lifeMax - d.lifeMin) : 0);
@@ -228,6 +229,7 @@ public final class ParticleEngine {
     private static float clamp01(float v) { return v < 0 ? 0 : Math.min(v, 1f); }
 
     public static void render(Camera camera, Matrix4f projection, Matrix4f view) {
+        if (alive.isEmpty()) return;
         if (shader == null) init();
         float rx = view.m00(), ry = view.m10(), rz = view.m20();
         float ux = view.m01(), uy = view.m11(), uz = view.m21();
@@ -238,8 +240,7 @@ public final class ParticleEngine {
         int fc = 0;
         FloatBuffer buf = verts;
         buf.clear();
-        for (int i = 0; i < MAX; i++) {
-            if (age[i] <= 0) continue;
+        for (int i = alive.nextSetBit(0); i >= 0; i = alive.nextSetBit(i + 1)) {
             float t = age[i] / life[i];
             float hs = size[i] * (shrink[i] ? 1f - t : 1f) * 0.5f;
             if (hs <= 0.0005f) continue;
@@ -307,15 +308,13 @@ public final class ParticleEngine {
     private static void init() {
         shader = new ShaderProgram(ShaderSources.WORLDQUADS_VERT, ShaderSources.WORLDQUADS_FRAG);
         mesh = Gfx.get().createMesh(new int[]{3, 2, 4}, true);
-        verts = MemoryUtil.memAllocFloat(MAX * 9);
+        verts = MemoryUtil.memAllocFloat(MAX * 6 * 9);
         ByteBuffer px1 = ByteBuffer.allocateDirect(4).put(new byte[]{-1, -1, -1, -1});
         px1.flip();
         whiteTex = Gfx.get().createTextureRGBA(1, 1, px1, true);
     }
 
     public static int aliveCount() {
-        int n = 0;
-        for (int i = 0; i < MAX; i++) if (age[i] > 0) n++;
-        return n;
+        return alive.cardinality();
     }
 }

@@ -279,7 +279,8 @@ public final class VulkanGfx implements Gfx {
 
     // ---- descriptors ----
     private long uboLayout, samplerLayout;
-    private long samplerNearest, samplerLinear;
+    private long samplerNearest, samplerLinear, samplerBlocks;
+    private float blockAnisotropy = 1f, blockMipBias;
     private final List<DescPool> descPools = new ArrayList<>();
 
     private static final class DescPool {
@@ -421,6 +422,7 @@ public final class VulkanGfx implements Gfx {
         newDescriptorPool();
         samplerNearest = createSampler(true);
         samplerLinear = createSampler(false);
+        samplerBlocks = createBlockSampler();
         whiteTexture = createWhiteTexture();
         presentMode = choosePresentMode(net.openvoxel.engine.Settings.get().vsync);
         if (!recreateSwapchain()) {
@@ -530,6 +532,18 @@ public final class VulkanGfx implements Gfx {
                     .sType(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
                     .pQueueCreateInfos(qcis)
                     .ppEnabledExtensionNames(pExts);
+            org.lwjgl.vulkan.VkPhysicalDeviceFeatures supported = org.lwjgl.vulkan.VkPhysicalDeviceFeatures.calloc(stack);
+            vkGetPhysicalDeviceFeatures(pdevice, supported);
+            VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties.malloc(stack);
+            vkGetPhysicalDeviceProperties(pdevice, props);
+            if (BlockMipmaps.ENABLED) {
+                float maxBias = props.limits().maxSamplerLodBias();
+                blockMipBias = Math.max(-maxBias, Math.min(maxBias, BlockMipmaps.BIAS));
+                if (supported.samplerAnisotropy() && BlockMipmaps.ANISOTROPY > 1) {
+                    blockAnisotropy = Math.min(props.limits().maxSamplerAnisotropy(), BlockMipmaps.ANISOTROPY);
+                    ci.pEnabledFeatures(org.lwjgl.vulkan.VkPhysicalDeviceFeatures.calloc(stack).samplerAnisotropy(true));
+                }
+            }
             PointerBuffer pDev = stack.mallocPointer(1);
             check(vkCreateDevice(pdevice, ci, null, pDev), "vkCreateDevice");
             device = new VkDevice(pDev.get(0), pdevice, ci);
@@ -734,6 +748,25 @@ public final class VulkanGfx implements Gfx {
                     .compareEnable(false).minLod(0f).maxLod(0f);
             LongBuffer ph = stack.mallocLong(1);
             check(vkCreateSampler(device, sci, null, ph), "vkCreateSampler");
+            return ph.get(0);
+        }
+    }
+
+    private long createBlockSampler() {
+        if (!BlockMipmaps.ENABLED) return createSampler(true);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkSamplerCreateInfo sci = VkSamplerCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
+                    .magFilter(VK_FILTER_NEAREST).minFilter(VK_FILTER_NEAREST)
+                    .mipmapMode(VK_SAMPLER_MIPMAP_MODE_LINEAR)
+                    .addressModeU(VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .addressModeV(VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .addressModeW(VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .mipLodBias(blockMipBias).anisotropyEnable(blockAnisotropy > 1f)
+                    .maxAnisotropy(blockAnisotropy).compareEnable(false)
+                    .minLod(0f).maxLod(VK_LOD_CLAMP_NONE);
+            LongBuffer ph = stack.mallocLong(1);
+            check(vkCreateSampler(device, sci, null, ph), "vkCreateSampler (blocks)");
             return ph.get(0);
         }
     }
@@ -1557,7 +1590,7 @@ public final class VulkanGfx implements Gfx {
         if (set != 0) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkDescriptorImageInfo.Buffer ii = VkDescriptorImageInfo.calloc(1, stack);
-                ii.get(0).sampler(samplerNearest) // block tiles: NEAREST, same as GL
+                ii.get(0).sampler(samplerBlocks)
                         .imageView(iview[0])
                         .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                 VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(1, stack);
@@ -1577,19 +1610,17 @@ public final class VulkanGfx implements Gfx {
     public void uploadTextureArrayLayer(long handle, int layer, java.nio.ByteBuffer rgbaPixels, int width, int height) {
         VkTexture t = textures.get(handle);
         if (t == null) return;
-        long size = (long) width * height * 4;
+        int levels = BlockMipmaps.levels(width, height);
+        long size = BlockMipmaps.bytes(width, height, levels);
         long[] smem = new long[1];
         ByteBuffer[] smap = new ByteBuffer[1];
         long[] saddr = new long[1];
         long staging = createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 smem, smap, saddr);
-        {
-            // Do not consume the caller's buffer position (see
-            // createTextureRGBANow; callers free with memAddress(buffer),
-            // which includes position).
-            smap[0].put(rgbaPixels.duplicate());
-        }
+        ByteBuffer chain = BlockMipmaps.build(rgbaPixels, width, height, levels);
+        try { smap[0].put(chain); }
+        finally { MemoryUtil.memFree(chain); }
         VkCommandBuffer cmd = beginOneOff();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
@@ -1600,21 +1631,24 @@ public final class VulkanGfx implements Gfx {
                     .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .image(t.image)
-                    // Per-layer layouts are tracked independently, so
-                    // UNDEFINED is valid for this layer even if other layers
-                    // are already SHADER_READ.
                     .subresourceRange(VkImageSubresourceRange.calloc(stack)
                             .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).baseMipLevel(0)
-                            .levelCount(1).baseArrayLayer(layer).layerCount(1));
+                            .levelCount(levels).baseArrayLayer(layer).layerCount(1));
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
-            VkBufferImageCopy.Buffer copies = VkBufferImageCopy.calloc(1, stack);
-            copies.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0)
-                    .imageSubresource(VkImageSubresourceLayers.calloc(stack)
-                            .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0)
-                            .baseArrayLayer(layer).layerCount(1))
-                    .imageOffset(org.lwjgl.vulkan.VkOffset3D.calloc(stack).set(0, 0, 0))
-                    .imageExtent(VkExtent3D.calloc(stack).set(width, height, 1));
+            VkBufferImageCopy.Buffer copies = VkBufferImageCopy.calloc(levels, stack);
+            int w = width, h = height;
+            long off = 0;
+            for (int mip = 0; mip < levels; mip++) {
+                copies.get(mip).bufferOffset(off).bufferRowLength(0).bufferImageHeight(0)
+                        .imageSubresource(VkImageSubresourceLayers.calloc(stack)
+                                .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(mip)
+                                .baseArrayLayer(layer).layerCount(1))
+                        .imageOffset(org.lwjgl.vulkan.VkOffset3D.calloc(stack).set(0, 0, 0))
+                        .imageExtent(VkExtent3D.calloc(stack).set(w, h, 1));
+                off += (long)w * h * 4;
+                w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
+            }
             vkCmdCopyBufferToImage(cmd, staging, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);
             barrier.get(0).srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                     .dstAccessMask(VK_ACCESS_SHADER_READ_BIT)
@@ -1643,7 +1677,7 @@ public final class VulkanGfx implements Gfx {
                     .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
                     .imageType(VK_IMAGE_TYPE_2D).format(VK_FORMAT_R8G8B8A8_UNORM)
                     .extent(VkExtent3D.calloc(stack).set(w, h, 1))
-                    .mipLevels(1).arrayLayers(layers).samples(VK_SAMPLE_COUNT_1_BIT)
+                    .mipLevels(BlockMipmaps.levels(w, h)).arrayLayers(layers).samples(VK_SAMPLE_COUNT_1_BIT)
                     .tiling(VK_IMAGE_TILING_OPTIMAL)
                     .usage(VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
@@ -1666,7 +1700,7 @@ public final class VulkanGfx implements Gfx {
                     .format(VK_FORMAT_R8G8B8A8_UNORM)
                     .subresourceRange(VkImageSubresourceRange.calloc(stack)
                             .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).baseMipLevel(0)
-                            .levelCount(1).baseArrayLayer(0).layerCount(layers));
+                            .levelCount(BlockMipmaps.levels(w, h)).baseArrayLayer(0).layerCount(layers));
             check(vkCreateImageView(device, vi, null, ph), "vkCreateImageView (array)");
             viewOut[0] = ph.get(0);
             return image;
@@ -2362,6 +2396,7 @@ public final class VulkanGfx implements Gfx {
         vkDestroyDescriptorSetLayout(device, samplerLayout, null);
         vkDestroySampler(device, samplerNearest, null);
         vkDestroySampler(device, samplerLinear, null);
+        vkDestroySampler(device, samplerBlocks, null);
         destroySwapchainObjects();
         vkDestroyRenderPass(device, passFull, null);
         vkDestroyRenderPass(device, passDepth, null);

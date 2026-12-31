@@ -11,12 +11,13 @@ public final class ShaderSources {
         "layout(location = 3) in vec4 lightPack;\n" +
         "layout(location = 4) in vec2 chunkXZ;\n" +
         "out vec2 vTexCoord;\n" +
-        "out float vLayer;\n" +
+        "flat out float vLayer;\n" +
+        "flat out int vEdgeMask;\n" +
+        "flat out vec2 vTileCount;\n" +
         "out float vAO;\n" +
         "out float vSkylight;\n" +
         "out float vBlockLight;\n" +
-        "uniform mat4 projection;\n" +
-        "uniform mat4 view;\n" +
+        "uniform mat4 projectionView;\n" +
         "uniform vec3 uChunkOffset;\n" +
         "uniform vec4 uCamFrac;\n" +
         "void main() {\n" +
@@ -25,9 +26,13 @@ public final class ShaderSources {
         "  localPos.x += (cc.x - uChunkOffset.x) * 16.0 - uCamFrac.x;\n" +
         "  localPos.y += uChunkOffset.y;\n" +
         "  localPos.z += (cc.y - uChunkOffset.z) * 16.0 - uCamFrac.y;\n" +
-        "  gl_Position = projection * view * vec4(localPos, 1.0);\n" +
-        "  vTexCoord = texCoord;\n" +
-        "  vLayer = texLayer * 65535.0;\n" +
+        "  gl_Position = projectionView * vec4(localPos, 1.0);\n" +
+        "  float tiles = floor(lightPack.w * 255.0 + 0.5);\n" +
+        "  vTileCount = vec2(mod(tiles, 16.0) + 1.0, floor(tiles / 16.0) + 1.0);\n" +
+        "  vTexCoord = texCoord * vTileCount;\n" +
+        "  int packedLayer = int(floor(texLayer * 65535.0 + 0.5));\n" +
+        "  vEdgeMask = packedLayer >> 12;\n" +
+        "  vLayer = float(packedLayer & 4095);\n" +
         "  vAO = lightPack.x;\n" +
         "  vSkylight = lightPack.y;\n" +
         "  vBlockLight = lightPack.z;\n" +
@@ -35,7 +40,9 @@ public final class ShaderSources {
     public static final String CHUNK_FRAG =
         "#version 330 core\n" +
         "in vec2 vTexCoord;\n" +
-        "in float vLayer;\n" +
+        "flat in float vLayer;\n" +
+        "flat in int vEdgeMask;\n" +
+        "flat in vec2 vTileCount;\n" +
         "in float vAO;\n" +
         "in float vSkylight;\n" +
         "in float vBlockLight;\n" +
@@ -43,11 +50,23 @@ public final class ShaderSources {
         "uniform sampler2DArray blockTexture;\n" +
         "uniform float uFrameOffset;\n" +
         "uniform float uDayFactor;\n" +
+        "uniform float uBlockEdgeStrength;\n" +
         "void main() {\n" +
         "  vec4 tex = texture(blockTexture, vec3(vTexCoord.xy, vLayer + uFrameOffset));\n" +
         "  float ao = clamp(vAO, 0.0, 1.0);\n" +
         "  float brightness = max(vSkylight * (0.2 + 0.8 * uDayFactor), vBlockLight) * ao;\n" +
         "  brightness = max(brightness, 0.12);\n" +
+        // Only mesher-verified corners and steps, never repeating UV seams
+        // or arbitrary boundaries between greedy rectangles.
+        "  if (vEdgeMask != 0 && uBlockEdgeStrength > 0.0) {\n" +
+        "    vec2 footprint = fwidth(vTexCoord);\n" +
+        "    vec2 visibility = smoothstep(vec2(0.035), vec2(0.09), footprint) * (1.0 - smoothstep(vec2(0.24), vec2(0.50), footprint));\n" +
+        "    vec2 lo = vec2((vEdgeMask & 1) != 0 ? vTexCoord.x : 32.0, (vEdgeMask & 4) != 0 ? vTexCoord.y : 32.0);\n" +
+        "    vec2 hi = vec2((vEdgeMask & 2) != 0 ? vTileCount.x - vTexCoord.x : 32.0, (vEdgeMask & 8) != 0 ? vTileCount.y - vTexCoord.y : 32.0);\n" +
+        "    vec2 edge = min(lo, hi);\n" +
+        "    vec2 seam = (1.0 - smoothstep(footprint * 0.15, max(vec2(0.001), footprint * 1.10), edge)) * visibility;\n" +
+        "    brightness *= 1.0 - uBlockEdgeStrength * max(seam.x, seam.y);\n" +
+        "  }\n" +
         "  FragColor = vec4(tex.rgb * brightness, tex.a);\n" +
         "}";
 
@@ -58,7 +77,7 @@ public final class ShaderSources {
     public static final String CHUNK_FRAG_CUTOUT =
         "#version 330 core\n" +
         "in vec2 vTexCoord;\n" +
-        "in float vLayer;\n" +
+        "flat in float vLayer;\n" +
         "in float vAO;\n" +
         "in float vSkylight;\n" +
         "in float vBlockLight;\n" +

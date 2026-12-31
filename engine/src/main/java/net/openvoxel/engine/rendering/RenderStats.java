@@ -17,6 +17,14 @@ public final class RenderStats {
     public static float gcMs;
 
     public static int chunksTested, chunksDrawn;
+    public static int regionsTested, regionsDrawn, buildProbes;
+    public static boolean visibilityRebuilt;
+    private static final boolean PROFILE = Boolean.getBoolean("openvoxel.renderProfile");
+    public static boolean detailedProfiling() {
+        return PROFILE || net.openvoxel.engine.ui.DebugOverlay.isVisible();
+    }
+    private static long lastGcSampleNs;
+    private static long lastGcTotal;
     /** Vertices submitted this frame (all passes). */
     public static long frameVerts;
     /** Vertices per pass: opaque / cutout / translucent. */
@@ -27,7 +35,7 @@ public final class RenderStats {
     public static int drawCalls, texBinds, uniIssued, uniSkipped;
     public static int arrayBinds;
     public static int transDraws;
-    /** Indirect multi-draw calls issued this frame (0 = backend fell back). */
+    /** Batched multi-draw calls issued this frame (0 = backend fell back). */
     public static int multiDrawCalls;
     public static float transDrawMs;
     public static int genQueue, genInvalidated, genBuilt;
@@ -44,11 +52,11 @@ public final class RenderStats {
     private static final java.lang.management.ThreadMXBean THREAD_MX =
             java.lang.management.ManagementFactory.getThreadMXBean();
     static {
-        if (THREAD_MX.isThreadCpuTimeSupported())
+        if (PROFILE && THREAD_MX.isThreadCpuTimeSupported())
             THREAD_MX.setThreadCpuTimeEnabled(true);
     }
     static long threadCpuNow() {
-        return THREAD_MX.isCurrentThreadCpuTimeSupported()
+        return PROFILE && THREAD_MX.isCurrentThreadCpuTimeSupported()
                 ? THREAD_MX.getCurrentThreadCpuTime() : 0L;
     }
     public static float drainAllocMs, drainAttribMs, drainSubMs;
@@ -84,11 +92,20 @@ public final class RenderStats {
     private RenderStats() {}
 
     public static void beginFrame() {
-        long t = 0;
-        for (GarbageCollectorMXBean b : GC_BEANS) t += b.getCollectionTime();
-        gcTotalAtFrameStart = t;
+        // JMX GC counters were queried twice per rendered frame. Sample at
+        // most once per second; never query them on the steady hot loop.
+        long now = System.nanoTime();
+        if (now - lastGcSampleNs >= 1_000_000_000L) {
+            long total = 0;
+            for (GarbageCollectorMXBean bean : GC_BEANS) total += Math.max(0L, bean.getCollectionTime());
+            gcMs = lastGcSampleNs == 0 ? 0f : Math.max(0L, total - lastGcTotal);
+            lastGcTotal = total; lastGcSampleNs = now;
+        }
         java.util.Arrays.fill(ms, 0f);
         chunksTested = 0; chunksDrawn = 0;
+        regionsTested = regionsDrawn = buildProbes = scanCandidates = 0;
+        visibilityRebuilt = false; scanPass1Ms = scanBuildMs = 0;
+        genInvalidated = 0;
         frameVerts = 0;
         frameVertsOpaque = 0; frameVertsCutout = 0; frameVertsTrans = 0;
         scanMeshMs = 0; scanLookupMs = 0; scanFrustumMs = 0;
@@ -111,14 +128,11 @@ public final class RenderStats {
     drainFlushMs = 0; drainFlushMaxMs = 0;
 drainCreateMs = 0; drainCopyMs = 0;
 drainCreateMaxMs = 0; drainCopyMaxMs = 0;
-        transDraws = 0;
+        transDraws = 0; transDrawMs = 0;
+        drainBytes = 0; drainLegAllocMs = 0; drainLegSubMs = 0;
     }
 
     public static void endFrame() {
-        long t = 0;
-        for (GarbageCollectorMXBean b : GC_BEANS) t += b.getCollectionTime();
-        gcMs = Math.max(0f, (t - gcTotalAtFrameStart));
-
         float total = 0;
         for (int i = 0; i < SEC.length; i++) {
             emaMs[i] += (ms[i] - emaMs[i]) * 0.15f;
@@ -145,8 +159,10 @@ drainCreateMaxMs = 0; drainCopyMaxMs = 0;
             worstAge = 0;
             worstCapturedNs = System.nanoTime();
         }
-        if (total > thresholdMs) dumpSlowFrame(total);
-        dumpSteady();
+        if (detailedProfiling()) {
+            if (total > thresholdMs) dumpSlowFrame(total);
+            dumpSteady();
+        }
     }
 
     private static java.io.PrintWriter logWriter;
@@ -230,7 +246,9 @@ drainCreateMaxMs = 0; drainCopyMaxMs = 0;
         sb.append(" draws=").append(drawCalls).append(" md=").append(multiDrawCalls)
         .append(" trans=").append(transDraws)
           .append(" chunks=").append(chunksDrawn).append('/').append(chunksTested);
-        sb.append(" cand=").append(scanCandidates);
+        sb.append(" cand=").append(scanCandidates).append(" probes=").append(buildProbes)
+          .append(" regions=").append(regionsDrawn).append('/').append(regionsTested)
+          .append(" cached=").append(!visibilityRebuilt);
         sb.append(" p1=").append(String.format("%.2f", scanPass1Ms))
             .append(" pb=").append(String.format("%.2f", scanBuildMs))
             .append(" built=").append(genBuilt).append(" up=").append(drainUploads);

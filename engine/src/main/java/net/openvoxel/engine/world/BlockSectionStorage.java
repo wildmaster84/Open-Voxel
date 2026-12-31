@@ -65,6 +65,13 @@ final class BlockSectionStorage {
         return v.direct ? index : v.inverse[(int) index];
     }
 
+    boolean mayContainBlocks() {
+        View v = view;
+        // Palette retains removed values, so this can overestimate but never
+        // incorrectly discard a non-empty section. Direct storage is unknown.
+        return v.direct || v.inverse.length != 1 || v.inverse[0] != 0L;
+    }
+
     boolean possibleEmission() {
         View v = view;
         if (v.direct) return true;

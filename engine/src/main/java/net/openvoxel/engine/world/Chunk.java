@@ -148,6 +148,12 @@ public class Chunk {
         lightVersion.incrementAndGet();
     }
 
+    /** Conservative test for the mesher: skip absent/all-air palette sections. */
+    public boolean sectionMayContainBlocks(int y) {
+        BlockSectionStorage s = sections[y >>> 4];
+        return s != null && s.mayContainBlocks();
+    }
+
     public boolean sectionPossibleEmission(int y) {
         BlockSectionStorage s = sections[y >>> 4];
         return s != null && s.possibleEmission();

@@ -126,7 +126,7 @@ public interface Gfx {
     void drawMeshRange(GfxMesh mesh, int firstVertex, int vertexCount, boolean asLines);
 
     /** True when the backend can collapse many static indexed meshes into one
-     *  indirect multi-draw call. Backends that return false keep the per-mesh
+     *  multi-draw call. Backends that return false keep the per-mesh
      *  drawMesh path (the renderer falls back automatically). */
     default boolean supportsMultiDraw() { return false; }
     /** Opens a multi-draw batch for meshes sharing this vertex layout. */
@@ -137,6 +137,30 @@ public interface Gfx {
     default boolean addMultiDraw(GfxMesh mesh) { return false; }
     /** Issues everything queued since beginMultiDraw in one call. */
     default void endMultiDraw() {}
+
+    /** Draws an immutable ordered list for the given revision. The caller
+     * reuses list identities and increments revision whenever contents change.
+     * Backends may cache command buffers for unchanged lists. */
+    default void drawMeshBatch(VertexLayout layout, java.util.List<GfxMesh> meshes, long revision) {
+        if (meshes.isEmpty()) return;
+        if (!supportsMultiDraw()) {
+            for (int i = 0; i < meshes.size(); i++) drawMesh(meshes.get(i), false);
+            return;
+        }
+        beginMultiDraw(layout);
+        for (int i = 0; i < meshes.size(); i++) {
+            GfxMesh m = meshes.get(i);
+            if (!addMultiDraw(m)) {
+                endMultiDraw();
+                drawMesh(m, false);
+                beginMultiDraw(layout);
+            }
+        }
+        endMultiDraw();
+    }
+
+    /** Release any backend-owned commands associated with a retired list. */
+    default void releaseDrawBatch(java.util.List<GfxMesh> meshes) {}
 
     void deleteMesh(GfxMesh mesh);
 }
