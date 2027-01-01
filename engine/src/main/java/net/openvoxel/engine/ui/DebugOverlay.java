@@ -156,6 +156,17 @@ public final class DebugOverlay {
                 net.openvoxel.engine.rendering.RenderStats.genQueue,
                 net.openvoxel.engine.rendering.RenderStats.genInvalidated,
                 net.openvoxel.engine.rendering.RenderStats.genBuilt));
+        lines.add(String.format("Terrain occlusion: %d hidden | visibility plan: %s",
+                net.openvoxel.engine.rendering.RenderStats.chunksOccluded,
+                net.openvoxel.engine.rendering.RenderStats.visibilityRebuilt ? "rebuilt" : "reused"));
+        lines.add(String.format("Terrain meshes: %d/%d MiB | radius: %d/%d%s",
+                net.openvoxel.engine.rendering.RenderStats.meshResidentBytes>>20,
+                net.openvoxel.engine.rendering.RenderStats.meshBudgetBytes>>20,
+                net.openvoxel.engine.rendering.RenderStats.meshRadius,
+                net.openvoxel.engine.rendering.RenderStats.meshRequestedRadius,
+                net.openvoxel.engine.rendering.RenderStats.meshRadius<net.openvoxel.engine.rendering.RenderStats.meshRequestedRadius?" (memory limit)":""));
+        if(engine.getMemoryViewDistanceCap()!=Integer.MAX_VALUE)
+            lines.add("World heap safety radius: "+engine.getMemoryViewDistanceCap()+" (setting unchanged)");
         if (net.openvoxel.engine.rendering.RenderStats.worstTotal > 0) {
             lines.add(String.format("Worst %.2fms (%df ago): sky %.2f drn %.2f scn %.2f drw %.2f trn %.2f cld %.2f prt %.2f mcs %.2f | GC %.1f | draws %d chunks %d/%d texB %d uni %d q %d inv %d",
                     net.openvoxel.engine.rendering.RenderStats.worstTotal,

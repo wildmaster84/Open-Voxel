@@ -9,7 +9,8 @@ import org.lwjgl.glfw.GLFW;
 import java.util.ArrayList;
 import java.util.List;
 
-public abstract class Screen extends net.openvoxel.engine.gui.GUI {
+public abstract class Screen extends net.openvoxel.engine.gui.GUI
+        implements net.openvoxel.engine.ui.WidgetHost {
     protected final Camera camera;
     protected int windowWidth;
     protected int windowHeight;
@@ -44,6 +45,11 @@ public abstract class Screen extends net.openvoxel.engine.gui.GUI {
         java.util.List<T> out = new java.util.ArrayList<>();
         for (Widget w : widgets) w.collectOf(type, out);
         return out;
+    }
+
+    @Override
+    public void setOutsideClickHook(java.util.function.IntConsumer hook) {
+        outsideClickHook = hook;
     }
 
     protected abstract void build(float w, float h);

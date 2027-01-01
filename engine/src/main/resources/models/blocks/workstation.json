@@ -1,0 +1,107 @@
+{
+  "textures": {
+    "top": "textures/blocks/workbench_top.png",
+    "side": "textures/blocks/workbench_side.png",
+    "leg": "textures/blocks/workbench_leg.png",
+    "front": "textures/blocks/workbench_front.png"
+  },
+  "elements": [
+    {
+      "name": "tabletop",
+      "from": [0, 12, 0],
+      "to": [16, 16, 16],
+      "faces": {
+        "up":    { "uv": [0, 0, 16, 16], "texture": "#top" },
+        "down":  { "uv": [0, 0, 16, 16], "texture": "#side" },
+        "north": { "uv": [0, 0, 16, 4],  "texture": "#side" },
+        "south": { "uv": [0, 0, 16, 4],  "texture": "#side" },
+        "west":  { "uv": [0, 0, 16, 4],  "texture": "#side" },
+        "east":  { "uv": [0, 0, 16, 4],  "texture": "#side" }
+      }
+    },
+    {
+      "name": "leg_nw",
+      "from": [1, 0, 1],
+      "to": [3, 12, 3],
+      "faces": {
+        "down":  { "uv": [0, 0, 2, 2],   "texture": "#leg" },
+        "north": { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "south": { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "west":  { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "east":  { "uv": [0, 0, 2, 12],  "texture": "#leg" }
+      }
+    },
+    {
+      "name": "leg_ne",
+      "from": [13, 0, 1],
+      "to": [15, 12, 3],
+      "faces": {
+        "down":  { "uv": [0, 0, 2, 2],   "texture": "#leg" },
+        "north": { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "south": { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "west":  { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "east":  { "uv": [0, 0, 2, 12],  "texture": "#leg" }
+      }
+    },
+    {
+      "name": "leg_sw",
+      "from": [1, 0, 13],
+      "to": [3, 12, 15],
+      "faces": {
+        "down":  { "uv": [0, 0, 2, 2],   "texture": "#leg" },
+        "north": { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "south": { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "west":  { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "east":  { "uv": [0, 0, 2, 12],  "texture": "#leg" }
+      }
+    },
+    {
+      "name": "leg_se",
+      "from": [13, 0, 13],
+      "to": [15, 12, 15],
+      "faces": {
+        "down":  { "uv": [0, 0, 2, 2],   "texture": "#leg" },
+        "north": { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "south": { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "west":  { "uv": [0, 0, 2, 12],  "texture": "#leg" },
+        "east":  { "uv": [0, 0, 2, 12],  "texture": "#leg" }
+      }
+    },
+    {
+      "name": "shelf",
+      "from": [3, 4, 3],
+      "to": [13, 6, 13],
+      "faces": {
+        "up":    { "uv": [0, 0, 10, 10], "texture": "#side" },
+        "down":  { "uv": [0, 0, 10, 10], "texture": "#side" },
+        "north": { "uv": [0, 0, 10, 2],  "texture": "#side" },
+        "south": { "uv": [0, 0, 10, 2],  "texture": "#side" },
+        "west":  { "uv": [0, 0, 10, 2],  "texture": "#side" },
+        "east":  { "uv": [0, 0, 10, 2],  "texture": "#side" }
+      }
+    },
+    {
+      "name": "drawer",
+      "from": [3, 5, 14],
+      "to": [13, 11, 16],
+      "faces": {
+        "up":    { "uv": [0, 0, 10, 2],  "texture": "#side" },
+        "down":  { "uv": [0, 0, 10, 2],  "texture": "#side" },
+        "north": { "uv": [0, 0, 10, 6],  "texture": "#side" },
+        "south": { "uv": [0, 0, 10, 6],  "texture": "#front" },
+        "west":  { "uv": [0, 0, 2, 6],   "texture": "#side" },
+        "east":  { "uv": [0, 0, 2, 6],   "texture": "#side" }
+      }
+    }
+  ],
+  "openvoxel:collision_boxes": [
+    [0, 0.75, 0, 1, 1, 1],
+    [0.0625, 0, 0.0625, 0.1875, 0.75, 0.1875],
+    [0.8125, 0, 0.0625, 0.9375, 0.75, 0.1875],
+    [0.0625, 0, 0.8125, 0.1875, 0.75, 0.9375],
+    [0.8125, 0, 0.8125, 0.9375, 0.75, 0.9375],
+    [0.1875, 0.25, 0.1875, 0.8125, 0.375, 0.8125],
+    [0.1875, 0.3125, 0.875, 0.8125, 0.6875, 1]
+  ],
+  "openvoxel:no_cull": true
+}

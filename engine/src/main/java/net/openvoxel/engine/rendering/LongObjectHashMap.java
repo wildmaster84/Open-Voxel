@@ -91,26 +91,22 @@ public final class LongObjectHashMap<V> {
     }
 
     private int start(long key) {
-        int h = (int) (key ^ (key >>> 32));
-        h *= 0x9E3779B9;
-        return (h ^ (h >>> 16)) & mask;
+        return net.openvoxel.engine.world.ChunkKey.hash(key) & mask;
     }
 
     private int findSlot(long key) {
-        int i = start(key);
-        while (true) {
-            Object v = vals[i];
-            if (v == null) {
-                if (keys[i] != TOMBSTONE) return i;
-            } else if (keys[i] == key) {
-                return i;
-            }
-            i = (i + 1) & mask;
+        int first=-1;
+        for(int i=start(key);;i=(i+1)&mask){
+            Object v=vals[i];
+            if(v==null){
+                if(keys[i]!=TOMBSTONE)return first>=0?first:i;
+                if(first<0)first=i;
+            }else if(keys[i]==key)return i;
         }
     }
 
     private void insert(int i, long key, V value) {
-        if (vals[i] == null) used++;
+        if (vals[i] == null && keys[i]!=TOMBSTONE) used++;
         keys[i] = key;
         vals[i] = value;
         size++;
@@ -118,7 +114,7 @@ public final class LongObjectHashMap<V> {
     }
 
     private void grow() {
-        rehash(keys.length << 1);
+        rehash(size>=keys.length/2?keys.length<<1:keys.length);
     }
 
     private void rehash(int capacityPow2) {
@@ -139,7 +135,7 @@ public final class LongObjectHashMap<V> {
     }
 
     private void maybeShrink() {
-        if (used >= size * 4 && keys.length > 1024) {
+        if (used >= size * 4 && used>64) {
             int cap = Math.max(1024, Integer.highestOneBit(Math.max(1, size * 4 - 1)) << 1);
             rehash(cap);
         }

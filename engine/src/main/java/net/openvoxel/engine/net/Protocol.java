@@ -133,8 +133,10 @@ public final class Protocol {
         in.readFully(first);
         if ((flags & CHUNK_MORE) == 0) return first;
 
-        java.io.ByteArrayOutputStream acc = new java.io.ByteArrayOutputStream(Math.max(len * 2, 64));
-        acc.write(first);
+        // Read continuation bytes directly into a growing array rather than
+        // allocating a separate 1 KiB array for every wire fragment.
+        byte[] acc = java.util.Arrays.copyOf(first, Math.max(len * 2, 64));
+        int size = len;
         while (true) {
             int clen;
             try {
@@ -144,11 +146,14 @@ public final class Protocol {
             }
             if (clen < 0 || clen > CHUNK_SIZE) throw new IOException("bad chunk length " + clen);
             int cflags = in.readUnsignedByte();
-            if (acc.size() + clen > MAX_FRAME) throw new IOException("frame exceeds MAX_FRAME");
-            byte[] chunk = new byte[clen];
-            in.readFully(chunk);
-            acc.write(chunk);
-            if ((cflags & CHUNK_MORE) == 0) return acc.toByteArray();
+            if (size + clen > MAX_FRAME) throw new IOException("frame exceeds MAX_FRAME");
+            int end = size + clen;
+            if (end > acc.length)
+                acc = java.util.Arrays.copyOf(acc, Math.min(MAX_FRAME, Math.max(end, acc.length * 2)));
+            in.readFully(acc, size, clen);
+            size = end;
+            if ((cflags & CHUNK_MORE) == 0)
+                return size == acc.length ? acc : java.util.Arrays.copyOf(acc, size);
         }
     }
 

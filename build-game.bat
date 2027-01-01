@@ -4,7 +4,7 @@ REM no stale .m2 engine jar) and deploy the client as a LOCAL launcher
 REM version. Local versions are never sha-checked or re-downloaded, so what
 REM you build is always what Play runs.
 cd /d %~dp0
-call mvn -q package -DskipTests
+call mvn -q package -DskipTests -Dmaven.test.skip=true
 if errorlevel 1 (
     echo BUILD FAILED
     exit /b 1

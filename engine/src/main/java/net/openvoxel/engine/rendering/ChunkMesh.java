@@ -15,7 +15,6 @@ public class ChunkMesh {
             new int[]{Gfx.VertexLayout.T_USHORT_NORM, Gfx.VertexLayout.T_USHORT_NORM,
                     Gfx.VertexLayout.T_USHORT_NORM, Gfx.VertexLayout.T_UBYTE_NORM,
                     Gfx.VertexLayout.T_USHORT_NORM});
-    private static long lastSlowAddNanos;
 
     static final class Batch {
         final Texture texture;
@@ -35,6 +34,9 @@ public class ChunkMesh {
     private float minY = 0f;
     private float maxY = net.openvoxel.engine.world.Chunk.HEIGHT;
     public float sortDistSq;
+    int chunkX,chunkZ;
+    long residentBytes;
+    long[] occluders = OccluderFaces.EMPTY;
 
     public int blockVersionAtBuild = -1;
 
@@ -50,6 +52,8 @@ public class ChunkMesh {
     /** True when the chunk is completely opaque - an occluder for the flood fill. */
     public boolean isSolid() { return solid; }
 
+    public boolean hasGeometry() { return !opaqueBatches.isEmpty() || !cutoutBatches.isEmpty() || !transBatches.isEmpty(); }
+
     public boolean hasTranslucent() { return !transBatches.isEmpty(); }
     public boolean hasCutout() { return !cutoutBatches.isEmpty(); }
 
@@ -60,28 +64,25 @@ public class ChunkMesh {
     /** Translucent batches, for the renderer's multi-draw batching. */
     List<Batch> transBatches() { return transBatches; }
 
-    private static final int STAGING_RING = 16;
-    private static final ThreadLocal<java.nio.ByteBuffer[]> staging =
-            ThreadLocal.withInitial(() -> new java.nio.ByteBuffer[STAGING_RING]);
-    private static final ThreadLocal<int[]> stagingSlot =
-            ThreadLocal.withInitial(() -> new int[1]);
-
+    // Both backends consume/copy upload data before returning. One
+    // reusable staging buffer is enough; the old 16 x 2MB ring retained
+    // tens of MB and grew separately for every slot.
+    private static final ThreadLocal<java.nio.ByteBuffer> staging = new ThreadLocal<>();
     private static java.nio.ByteBuffer stagingFit(int n) {
-        java.nio.ByteBuffer[] ring = staging.get();
-        int[] slot = stagingSlot.get();
-        java.nio.ByteBuffer buf = ring[slot[0]];
-        if (buf == null) {
-            buf = org.lwjgl.BufferUtils.createByteBuffer(1 << 21);
-            ring[slot[0]] = buf;
-        }
-        if (buf.capacity() < n) {
-            int cap = buf.capacity();
+        java.nio.ByteBuffer buf = staging.get();
+        if (buf == null || buf.capacity() < n) {
+            int cap = 65536;
             while (cap < n) cap <<= 1;
-            buf = org.lwjgl.BufferUtils.createByteBuffer(cap);
-            ring[slot[0]] = buf;
+            if (buf != null) org.lwjgl.system.MemoryUtil.memFree(buf);
+            buf = org.lwjgl.system.MemoryUtil.memAlloc(cap);
+            staging.set(buf);
         }
-        slot[0] = (slot[0] + 1) & (STAGING_RING - 1);
         return buf;
+    }
+    static void disposeStaging() {
+        java.nio.ByteBuffer buf = staging.get();
+        if (buf != null) org.lwjgl.system.MemoryUtil.memFree(buf);
+        staging.remove();
     }
 
     private GfxProgram program;
@@ -109,62 +110,24 @@ public class ChunkMesh {
     private void add(List<Batch> batches, Texture texture, ChunkMesher.Verts vertices) {
         if (vertices == null || vertices.size == 0) return;
         int byteCount = vertices.size;
-        long tw0 = System.nanoTime();
-        float innerPre = RenderStats.drainAllocMs + RenderStats.drainAttribMs
-                + RenderStats.drainSubMs;
-        float allocPre = RenderStats.drainAllocMs;
-        float attribPre = RenderStats.drainAttribMs;
-        float subPre = RenderStats.drainSubMs;
-        long t0 = System.nanoTime();
-        GfxMesh mesh = Gfx.get().createMesh(PACKED, false);
-        float createMs = (System.nanoTime() - t0) / 1_000_000f;
-        RenderStats.drainCreateMs += createMs;
-        if (createMs > RenderStats.drainCreateMaxMs) RenderStats.drainCreateMaxMs = createMs;
-        t0 = System.nanoTime();
-        var buf = stagingFit(byteCount);
-        buf.clear();
-        buf.put(vertices.data, 0, byteCount).flip();
-        float copyMs = (System.nanoTime() - t0) / 1_000_000f;
-        RenderStats.drainCopyMs += copyMs;
-        if (copyMs > RenderStats.drainCopyMaxMs) RenderStats.drainCopyMaxMs = copyMs;
-        long tu0 = System.nanoTime();
-        Gfx.get().uploadMeshData(mesh, buf, byteCount);
-        if (vertices.idxSize > 0) {
+        Gfx gfx = Gfx.get();
+        GfxMesh mesh = gfx.createMesh(PACKED, false);
+        boolean success = false;
+        try {
+            java.nio.ByteBuffer buf = stagingFit(Math.max(byteCount, vertices.idxSize));
             buf.clear();
-            buf.put(vertices.idx, 0, vertices.idxSize).flip();
-            Gfx.get().uploadIndexData(mesh, buf, vertices.idxSize / 2);
-        }
-        float uploadMs = (System.nanoTime() - tu0) / 1_000_000f;
-        RenderStats.drainUploadWholeMs += uploadMs;
-        if (uploadMs > RenderStats.drainUploadWholeMaxMs) RenderStats.drainUploadWholeMaxMs = uploadMs;
-        long tb0 = System.nanoTime();
-        batches.add(new Batch(texture, mesh, byteCount / STRIDE));
-        float bAddMs = (System.nanoTime() - tb0) / 1_000_000f;
-        RenderStats.drainBAddMs += bAddMs;
-        if (bAddMs > RenderStats.drainBAddMaxMs) RenderStats.drainBAddMaxMs = bAddMs;
-        float innerPost = RenderStats.drainAllocMs + RenderStats.drainAttribMs
-                + RenderStats.drainSubMs;
-        float whole = (System.nanoTime() - tw0) / 1_000_000f;
-        float resid = whole - createMs - copyMs - (innerPost - innerPre);
-        RenderStats.addCalls++;
-        RenderStats.drainAddWholeMs += whole;
-        if (whole > RenderStats.drainAddWholeMaxMs) RenderStats.drainAddWholeMaxMs = whole;
-        if (resid > RenderStats.drainAddResidMaxMs) RenderStats.drainAddResidMaxMs = resid;
-        if (whole > 3f && System.nanoTime() - lastSlowAddNanos > 1_000_000_000L) {
-            lastSlowAddNanos = System.nanoTime();
-            RenderStats.log("SLOW-ADD whole=" + String.format("%.2f", whole)
-                    + " create=" + String.format("%.2f", createMs)
-                    + " copy=" + String.format("%.2f", copyMs)
-                    + " upload=" + String.format("%.2f", uploadMs)
-                    + " (alloc/attrib/sub " + String.format("%.2f/%.2f/%.2f",
-                            RenderStats.drainAllocMs, RenderStats.drainAttribMs, RenderStats.drainSubMs)
-                    + " deltas " + String.format("%.2f/%.2f/%.2f",
-                            RenderStats.drainAllocMs - allocPre, RenderStats.drainAttribMs - attribPre,
-                            RenderStats.drainSubMs - subPre)
-                    + ") bAdd=" + String.format("%.2f", bAddMs)
-                    + " resid=" + String.format("%.2f", resid)
-            + " fence=" + String.format("%.2f", RenderStats.drainFenceMs)
-                    + " bytes=" + byteCount + " idxBytes=" + vertices.idxSize);
+            buf.put(vertices.data, 0, byteCount).flip();
+            gfx.uploadMeshData(mesh, buf, byteCount);
+            if (vertices.idxSize > 0) {
+                buf.clear();
+                buf.put(vertices.idx, 0, vertices.idxSize).flip();
+                gfx.uploadIndexData(mesh, buf, vertices.idxSize / 2);
+            }
+            batches.add(new Batch(texture, mesh, byteCount / STRIDE));
+            RenderStats.addCalls++;
+            success = true;
+        } finally {
+            if (!success) gfx.deleteMesh(mesh);
         }
     }
 

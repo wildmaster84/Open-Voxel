@@ -14,6 +14,9 @@ import org.lwjgl.vulkan.VkBufferCreateInfo;
 import org.lwjgl.vulkan.VkBufferImageCopy;
 import org.lwjgl.vulkan.VkBufferMemoryBarrier;
 import org.lwjgl.vulkan.VkClearDepthStencilValue;
+import org.lwjgl.vulkan.VkClearAttachment;
+import org.lwjgl.vulkan.VkClearRect;
+import org.lwjgl.vulkan.VkFormatProperties;
 import org.lwjgl.vulkan.VkClearColorValue;
 import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkCommandBuffer;
@@ -112,7 +115,7 @@ import net.openvoxel.engine.world.block.Block;
  * shaders and matrices are untouched):
  *  - viewport height is negative (Vulkan 1.1 / VK_KHR_maintenance1),
  *    flipping Vulkan's top-down NDC y to GL's bottom-up; front face is
- *    therefore CW (facing is determined in framebuffer space).
+ *    therefore CCW (matching the existing world winding).
  *  - VulkanShaders appends gl_Position.z = (z+w)*0.5 after every
  *    gl_Position assignment, remapping GL's [-w,w] clip z to
  *    Vulkan's [0,w]; including the z=w far-plane overlay trick.
@@ -265,7 +268,18 @@ public final class VulkanGfx implements Gfx {
     private long[] framebuffers;
     private int imageIndex;
     private int swapW, swapH;
-    private long depthImage, depthMemory, depthView;
+    // One attachment pair per in-flight frame; never share writable depth/MSAA across slots.
+    private final long[] depthImages = new long[FRAMES], depthMemories = new long[FRAMES], depthViews = new long[FRAMES];
+    private final long[] msaaImages = new long[FRAMES], msaaMemories = new long[FRAMES], msaaViews = new long[FRAMES];
+    private int samples = VK_SAMPLE_COUNT_1_BIT;
+    private int shadowFormat;
+    private boolean shadowLinear;
+    private long shadowPass, shadowSampler;
+    private ShadowTarget shadowTarget, shadowFallback;
+    private final Set<ShadowTarget> retiredShadowTargets = new HashSet<>();
+    private boolean shadowActive, mainStarted;
+    private boolean savedBlend, savedDepthTest, savedDepthWrite, savedLequal, savedCull, savedPoly;
+    private float savedPolyUnits;
     private int depthFormat;
     private int colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
     private boolean swapchainDirty = false;
@@ -273,13 +287,12 @@ public final class VulkanGfx implements Gfx {
 
     // ---- render passes ----
     private long passFull;   // color CLEAR + depth CLEAR (normal frame start)
-    private long passDepth;  // color LOAD + depth CLEAR (PlayerPreview's
-                             // mid-frame clear(false,true); pipelines are
-                             // compatible across both passes)
+    private long passResume; // preserves both attachments across a shadow refresh
 
     // ---- descriptors ----
     private long uboLayout, samplerLayout;
-    private long samplerNearest, samplerLinear;
+    private long samplerNearest, samplerLinear, samplerBlocks;
+    private float blockAnisotropy = 1f, blockMipBias;
     private final List<DescPool> descPools = new ArrayList<>();
 
     private static final class DescPool {
@@ -416,12 +429,24 @@ public final class VulkanGfx implements Gfx {
         initCommandAndSync();
         depthFormat = chooseDepthFormat();
         colorFormat = chooseSurfaceFormat();
+        samples = chooseSamples(net.openvoxel.engine.Settings.get().antiAliasingSamples);
+        shadowFormat = chooseShadowFormat();
         initRenderPasses();
+        System.out.println("[gfx][vulkan] MSAA: " + samples + "x; sun shadows: " + (shadowFormat != 0));
         initDescriptorLayouts();
         newDescriptorPool();
         samplerNearest = createSampler(true);
         samplerLinear = createSampler(false);
+        samplerBlocks = createBlockSampler();
         whiteTexture = createWhiteTexture();
+        if (shadowFormat != 0) {
+            shadowSampler = createShadowSampler();
+            shadowFallback = createShadowTarget(1);
+            VkCommandBuffer init = beginOneOff();
+            recordShadowBegin(init, shadowFallback);
+            vkCmdEndRenderPass(init);
+            endOneOff(init);
+        }
         presentMode = choosePresentMode(net.openvoxel.engine.Settings.get().vsync);
         if (!recreateSwapchain()) {
             throw new RuntimeException("[vulkan] initial swapchain creation failed (minimized?)");
@@ -530,6 +555,18 @@ public final class VulkanGfx implements Gfx {
                     .sType(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
                     .pQueueCreateInfos(qcis)
                     .ppEnabledExtensionNames(pExts);
+            org.lwjgl.vulkan.VkPhysicalDeviceFeatures supported = org.lwjgl.vulkan.VkPhysicalDeviceFeatures.calloc(stack);
+            vkGetPhysicalDeviceFeatures(pdevice, supported);
+            VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties.malloc(stack);
+            vkGetPhysicalDeviceProperties(pdevice, props);
+            if (BlockMipmaps.ENABLED) {
+                float maxBias = props.limits().maxSamplerLodBias();
+                blockMipBias = Math.max(-maxBias, Math.min(maxBias, BlockMipmaps.BIAS));
+                if (supported.samplerAnisotropy() && BlockMipmaps.ANISOTROPY > 1) {
+                    blockAnisotropy = Math.min(props.limits().maxSamplerAnisotropy(), BlockMipmaps.ANISOTROPY);
+                    ci.pEnabledFeatures(org.lwjgl.vulkan.VkPhysicalDeviceFeatures.calloc(stack).samplerAnisotropy(true));
+                }
+            }
             PointerBuffer pDev = stack.mallocPointer(1);
             check(vkCreateDevice(pdevice, ci, null, pDev), "vkCreateDevice");
             device = new VkDevice(pDev.get(0), pdevice, ci);
@@ -599,50 +636,120 @@ public final class VulkanGfx implements Gfx {
         }
     }
 
-    private void initRenderPasses() {
+    private int imageSampleCounts(int format, int usage) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkAttachmentDescription.Buffer atts = VkAttachmentDescription.calloc(2, stack);
-            atts.get(0).format(colorFormat).samples(VK_SAMPLE_COUNT_1_BIT)
+            VkImageFormatProperties props = VkImageFormatProperties.malloc(stack);
+            return vkGetPhysicalDeviceImageFormatProperties(pdevice, format, VK_IMAGE_TYPE_2D,
+                    VK_IMAGE_TILING_OPTIMAL, usage, 0, props) == VK_SUCCESS ? props.sampleCounts() : 0;
+        }
+    }
+
+    static int selectSamples(int requested, int supported) {
+        for (int n : new int[]{8, 4, 2}) if (n <= requested && (supported & n) != 0) return n;
+        return VK_SAMPLE_COUNT_1_BIT;
+    }
+
+    private int chooseSamples(int requested) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties.malloc(stack);
+            vkGetPhysicalDeviceProperties(pdevice, props);
+            int mask = props.limits().framebufferColorSampleCounts() & props.limits().framebufferDepthSampleCounts();
+            mask &= imageSampleCounts(colorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+            mask &= imageSampleCounts(depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            return selectSamples(requested, mask);
+        }
+    }
+
+    private int chooseShadowFormat() {
+        // Depth-only formats avoid stencil-layout complications for sampled images.
+        for (int f : new int[]{VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM})
+            if ((imageSampleCounts(f, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
+                    & VK_SAMPLE_COUNT_1_BIT) != 0) return f;
+        return 0;
+    }
+
+    public boolean supportsSunShadows() { return shadowFormat != 0; }
+    public int activeMsaaSamples() { return samples; }
+    public boolean sunShadowLinearFiltering() { return shadowLinear; }
+
+    private void initRenderPasses() {
+        boolean msaa = samples != VK_SAMPLE_COUNT_1_BIT;
+        int present = KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        int depthStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        int mainStages = depthStages | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        int mainWrites = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkAttachmentDescription.Buffer atts = VkAttachmentDescription.calloc(msaa ? 3 : 2, stack);
+            atts.get(0).format(colorFormat).samples(samples)
                     .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
-                    .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
-                    .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                    .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE).stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
                     .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
-                    .finalLayout(KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-            atts.get(1).format(depthFormat).samples(VK_SAMPLE_COUNT_1_BIT)
-                    .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR).storeOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
-                    .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
-                    .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
-                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED)
-                    .finalLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+                    .finalLayout(msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : present);
+            atts.get(1).format(depthFormat).samples(samples)
+                    .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
+                    .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE).stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED).finalLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
             VkAttachmentReference.Buffer colorRef = VkAttachmentReference.calloc(1, stack);
             colorRef.get(0).attachment(0).layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             VkAttachmentReference depthRef = VkAttachmentReference.calloc(stack);
             depthRef.attachment(1).layout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
             VkSubpassDescription.Buffer subpass = VkSubpassDescription.calloc(1, stack);
             subpass.get(0).pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS)
-                    .colorAttachmentCount(1).pColorAttachments(colorRef)
-                    .pDepthStencilAttachment(depthRef);
-            VkSubpassDependency.Buffer dep = VkSubpassDependency.calloc(1, stack);
+                    .colorAttachmentCount(1).pColorAttachments(colorRef).pDepthStencilAttachment(depthRef);
+            if (msaa) {
+                atts.get(2).format(colorFormat).samples(VK_SAMPLE_COUNT_1_BIT)
+                        .loadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
+                        .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE).stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                        .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED).finalLayout(present);
+                VkAttachmentReference.Buffer resolve = VkAttachmentReference.calloc(1, stack);
+                resolve.get(0).attachment(2).layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                subpass.get(0).pResolveAttachments(resolve);
+            }
+            VkSubpassDependency.Buffer dep = VkSubpassDependency.calloc(2, stack);
             dep.get(0).srcSubpass(VK_SUBPASS_EXTERNAL).dstSubpass(0)
-                    .srcStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
-                    .dstStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
-                    .srcAccessMask(0)
-                    .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+                    .srcStageMask(mainStages).dstStageMask(mainStages).srcAccessMask(mainWrites)
+                    .dstAccessMask(mainWrites | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+            dep.get(1).srcSubpass(0).dstSubpass(VK_SUBPASS_EXTERNAL)
+                    .srcStageMask(mainStages).dstStageMask(mainStages).srcAccessMask(mainWrites)
+                    .dstAccessMask(mainWrites | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
             VkRenderPassCreateInfo rpci = VkRenderPassCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
-                    .pAttachments(atts)
-                    .pSubpasses(subpass)
-                    .pDependencies(dep);
-            LongBuffer pPass = stack.mallocLong(1);
-            check(vkCreateRenderPass(device, rpci, null, pPass), "vkCreateRenderPass");
-            passFull = pPass.get(0);
-            // passDepth: continue rendering into the color attachment
-            // (LOAD; image is in PRESENT_SRC from the previous pass end),
-            // clear depth only - PlayerPreview's clear(false, true).
+                    .pAttachments(atts).pSubpasses(subpass).pDependencies(dep);
+            LongBuffer ph = stack.mallocLong(1);
+            check(vkCreateRenderPass(device, rpci, null, ph), "main render pass");
+            passFull = ph.get(0);
             atts.get(0).loadOp(VK_ATTACHMENT_LOAD_OP_LOAD)
-                    .initialLayout(KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-            check(vkCreateRenderPass(device, rpci, null, pPass), "vkCreateRenderPass (depth)");
-            passDepth = pPass.get(0);
+                    .initialLayout(msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : present);
+            atts.get(1).loadOp(VK_ATTACHMENT_LOAD_OP_LOAD).initialLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            check(vkCreateRenderPass(device, rpci, null, ph), "resume render pass");
+            passResume = ph.get(0);
+        }
+        if (shadowFormat == 0 || shadowPass != 0) return;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkAttachmentDescription.Buffer atts = VkAttachmentDescription.calloc(1, stack);
+            atts.get(0).format(shadowFormat).samples(VK_SAMPLE_COUNT_1_BIT)
+                    .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR).storeOp(VK_ATTACHMENT_STORE_OP_STORE)
+                    .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE).stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED).finalLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+            VkAttachmentReference ref = VkAttachmentReference.calloc(stack)
+                    .attachment(0).layout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            VkSubpassDescription.Buffer sub = VkSubpassDescription.calloc(1, stack);
+            sub.get(0).pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS).pDepthStencilAttachment(ref);
+            VkSubpassDependency.Buffer dep = VkSubpassDependency.calloc(2, stack);
+            // Previous frames may still sample the cached map. Synchronize those reads
+            // with the next write, then make the new depth values visible to terrain.
+            dep.get(0).srcSubpass(VK_SUBPASS_EXTERNAL).dstSubpass(0)
+                    .srcStageMask(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | depthStages).dstStageMask(depthStages)
+                    .srcAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+            dep.get(1).srcSubpass(0).dstSubpass(VK_SUBPASS_EXTERNAL)
+                    .srcStageMask(depthStages).dstStageMask(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)
+                    .srcAccessMask(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT).dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
+            VkRenderPassCreateInfo ci = VkRenderPassCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO)
+                    .pAttachments(atts).pSubpasses(sub).pDependencies(dep);
+            LongBuffer ph = stack.mallocLong(1);
+            check(vkCreateRenderPass(device, ci, null, ph), "sun shadow render pass");
+            shadowPass = ph.get(0);
         }
     }
 
@@ -738,6 +845,25 @@ public final class VulkanGfx implements Gfx {
         }
     }
 
+    private long createBlockSampler() {
+        if (!BlockMipmaps.ENABLED) return createSampler(true);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkSamplerCreateInfo sci = VkSamplerCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
+                    .magFilter(VK_FILTER_NEAREST).minFilter(VK_FILTER_NEAREST)
+                    .mipmapMode(VK_SAMPLER_MIPMAP_MODE_LINEAR)
+                    .addressModeU(VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .addressModeV(VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .addressModeW(VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .mipLodBias(blockMipBias).anisotropyEnable(blockAnisotropy > 1f)
+                    .maxAnisotropy(blockAnisotropy).compareEnable(false)
+                    .minLod(0f).maxLod(VK_LOD_CLAMP_NONE);
+            LongBuffer ph = stack.mallocLong(1);
+            check(vkCreateSampler(device, sci, null, ph), "vkCreateSampler (blocks)");
+            return ph.get(0);
+        }
+    }
+
     private VkTexture createWhiteTexture() {
         ByteBuffer px = ByteBuffer.allocate(4);
         px.put((byte) -1).put((byte) -1).put((byte) -1).put((byte) -1).flip();
@@ -804,29 +930,42 @@ public final class VulkanGfx implements Gfx {
     /** Creates an OPTIMAL-tiling 2D image in device-local memory. */
     private long createImage2D(int w, int h, int format, int usage, int aspect,
                                long[] memOut, long[] viewOut) {
+        return createImage2D(w, h, format, usage, aspect, memOut, viewOut, VK_SAMPLE_COUNT_1_BIT);
+    }
+
+    private long createImage2D(int w, int h, int format, int usage, int aspect,
+                               long[] memOut, long[] viewOut, int sampleCount) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageCreateInfo ci = VkImageCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
                     .imageType(VK_IMAGE_TYPE_2D).format(format)
                     .extent(VkExtent3D.calloc(stack).set(w, h, 1))
-                    .mipLevels(1).arrayLayers(1).samples(VK_SAMPLE_COUNT_1_BIT)
+                    .mipLevels(1).arrayLayers(1).samples(sampleCount)
                     .tiling(VK_IMAGE_TILING_OPTIMAL).usage(usage)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
                     .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
             LongBuffer ph = stack.mallocLong(1);
             check(vkCreateImage(device, ci, null, ph), "vkCreateImage");
             long image = ph.get(0);
-            VkMemoryRequirements mr = VkMemoryRequirements.malloc(stack);
-            vkGetImageMemoryRequirements(device, image, mr);
-            int type = findMemoryType(mr.memoryTypeBits(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            VkMemoryAllocateInfo mai = VkMemoryAllocateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
-                    .allocationSize(mr.size()).memoryTypeIndex(type);
-            check(vkAllocateMemory(device, mai, null, ph), "vkAllocateMemory");
-            memOut[0] = ph.get(0);
-            check(vkBindImageMemory(device, image, memOut[0], 0), "vkBindImageMemory");
-            if (viewOut != null) viewOut[0] = createImageView(image, format, aspect);
-            return image;
+            memOut[0] = 0;
+            if (viewOut != null) viewOut[0] = 0;
+            try {
+                VkMemoryRequirements mr = VkMemoryRequirements.malloc(stack);
+                vkGetImageMemoryRequirements(device, image, mr);
+                int type = findMemoryType(mr.memoryTypeBits(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                VkMemoryAllocateInfo mai = VkMemoryAllocateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO).allocationSize(mr.size()).memoryTypeIndex(type);
+                check(vkAllocateMemory(device, mai, null, ph), "vkAllocateMemory");
+                memOut[0] = ph.get(0);
+                check(vkBindImageMemory(device, image, memOut[0], 0), "vkBindImageMemory");
+                if (viewOut != null) viewOut[0] = createImageView(image, format, aspect);
+                return image;
+            } catch (RuntimeException e) {
+                vkDestroyImage(device, image, null);
+                if (memOut[0] != 0) vkFreeMemory(device, memOut[0], null);
+                memOut[0] = 0;
+                throw e;
+            }
         }
     }
 
@@ -867,12 +1006,20 @@ public final class VulkanGfx implements Gfx {
 
     // ---- swapchain ----
 
+    private void destroyAttachment(long[] images, long[] memories, long[] views, int slot) {
+        if (views[slot] != 0) vkDestroyImageView(device, views[slot], null);
+        if (images[slot] != 0) vkDestroyImage(device, images[slot], null);
+        if (memories[slot] != 0) vkFreeMemory(device, memories[slot], null);
+        images[slot] = memories[slot] = views[slot] = 0;
+    }
+
     private void destroySwapchainObjects() {
         if (framebuffers != null) for (long fb : framebuffers) vkDestroyFramebuffer(device, fb, null);
         if (swapViews != null) for (long v : swapViews) vkDestroyImageView(device, v, null);
-        if (depthView != 0) { vkDestroyImageView(device, depthView, null); depthView = 0; }
-        if (depthImage != 0) { vkDestroyImage(device, depthImage, null); depthImage = 0; }
-        if (depthMemory != 0) { vkFreeMemory(device, depthMemory, null); depthMemory = 0; }
+        for (int slot = 0; slot < FRAMES; slot++) {
+            destroyAttachment(depthImages, depthMemories, depthViews, slot);
+            destroyAttachment(msaaImages, msaaMemories, msaaViews, slot);
+        }
         if (renderFinished != null) {
             for (long s : renderFinished) vkDestroySemaphore(device, s, null);
             renderFinished = null;
@@ -917,6 +1064,31 @@ public final class VulkanGfx implements Gfx {
      *  device is idle. Returns false when the surface is unavailable
      *  (minimized); retry next frame. */
     private boolean recreateSwapchain() {
+        for (;;) {
+            try {
+                return recreateSwapchainOnce();
+            } catch (RuntimeException e) {
+                String message = e.getMessage();
+                // Never crash merely because the requested sample count exceeds available VRAM.
+                if (samples == VK_SAMPLE_COUNT_1_BIT || message == null
+                        || !(message.endsWith("failed: " + VK_ERROR_OUT_OF_DEVICE_MEMORY)
+                        || message.endsWith("failed: " + VK_ERROR_OUT_OF_HOST_MEMORY))) throw e;
+                vkDeviceWaitIdle(device);
+                destroySwapchainObjects();
+                for (VkProgram p : programs) {
+                    for (long pipeline : p.pipelines.values()) vkDestroyPipeline(device, pipeline, null);
+                    p.pipelines.clear();
+                }
+                vkDestroyRenderPass(device, passFull, null);
+                vkDestroyRenderPass(device, passResume, null);
+                samples = chooseSamples(samples / 2);
+                initRenderPasses();
+                System.err.println("[gfx][vulkan] MSAA allocation failed; falling back to " + samples + "x");
+            }
+        }
+    }
+
+    private boolean recreateSwapchainOnce() {
         vkDeviceWaitIdle(device);
         if (swapchain != 0) destroySwapchainObjects();
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -968,25 +1140,32 @@ public final class VulkanGfx implements Gfx {
             }
             swapImages = new long[n];
             swapViews = new long[n];
-            framebuffers = new long[n];
+            framebuffers = new long[n * FRAMES];
             for (int i = 0; i < n; i++) {
                 swapImages[i] = imgs.get(i);
                 swapViews[i] = createImageView(swapImages[i], colorFormat, VK_IMAGE_ASPECT_COLOR_BIT);
             }
             long[] mem = new long[1];
             long[] view = new long[1];
-            depthImage = createImage2D(w, h, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                    VK_IMAGE_ASPECT_DEPTH_BIT, mem, view);
-            depthMemory = mem[0];
-            depthView = view[0];
-            for (int i = 0; i < n; i++) {
-                LongBuffer att = stack.mallocLong(2).put(0, swapViews[i]).put(1, depthView);
-                VkFramebufferCreateInfo fci = VkFramebufferCreateInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO)
-                        .renderPass(passFull).attachmentCount(2).pAttachments(att)
-                        .width(w).height(h).layers(1);
-                check(vkCreateFramebuffer(device, fci, null, ph), "vkCreateFramebuffer");
-                framebuffers[i] = ph.get(0);
+            boolean msaa = samples != VK_SAMPLE_COUNT_1_BIT;
+            for (int slot = 0; slot < FRAMES; slot++) {
+                depthImages[slot] = createImage2D(w, h, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                        VK_IMAGE_ASPECT_DEPTH_BIT, mem, view, samples);
+                depthMemories[slot] = mem[0]; depthViews[slot] = view[0];
+                if (msaa) {
+                    msaaImages[slot] = createImage2D(w, h, colorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                            VK_IMAGE_ASPECT_COLOR_BIT, mem, view, samples);
+                    msaaMemories[slot] = mem[0]; msaaViews[slot] = view[0];
+                }
+                for (int i = 0; i < n; i++) {
+                    LongBuffer att = msaa ? stack.longs(msaaViews[slot], depthViews[slot], swapViews[i])
+                                          : stack.longs(swapViews[i], depthViews[slot]);
+                    VkFramebufferCreateInfo fci = VkFramebufferCreateInfo.calloc(stack)
+                            .sType(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO)
+                            .renderPass(passFull).attachmentCount(att.remaining()).pAttachments(att).width(w).height(h).layers(1);
+                    check(vkCreateFramebuffer(device, fci, null, ph), "vkCreateFramebuffer");
+                    framebuffers[slot*n+i] = ph.get(0);
+                }
             }
             swapW = w; swapH = h;
             viewport(0, 0, w, h);
@@ -1070,6 +1249,8 @@ public final class VulkanGfx implements Gfx {
         }
         frameActive = true;
         passActive = false;
+        mainStarted = false;
+        shadowActive = false;
         return true;
     }
 
@@ -1085,7 +1266,8 @@ public final class VulkanGfx implements Gfx {
         // lazy flush still need their copies submitted (and the staging
         // fence armed) before the slot cycles.
         flushUploads();
-        if (!passActive) beginPass(true);
+        if (shadowActive) endSunShadow();
+        if (!passActive) beginPass();
         vkCmdEndRenderPass(cmds[slot]);
         check(vkEndCommandBuffer(cmds[slot]), "end cmd");
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -1120,10 +1302,9 @@ public final class VulkanGfx implements Gfx {
         frameSlot = (frameSlot + 1) % FRAMES;
     }
 
-    /** Begins a render pass; both passes clear depth. passDepth preserves
-     *  color for mid-frame depth-only clears. */
-    private void beginPass(boolean colorClear) {
-        long pass = colorClear ? passFull : passDepth;
+    /** Open lazily so the sun map can render first without resolving an empty main pass. */
+    private void beginPass() {
+        long pass = mainStarted ? passResume : passFull;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkClearValue.Buffer clears = VkClearValue.calloc(2, stack);
             clears.get(0).color(VkClearColorValue.calloc(stack)
@@ -1131,7 +1312,7 @@ public final class VulkanGfx implements Gfx {
             clears.get(1).depthStencil(VkClearDepthStencilValue.calloc(stack).set(1f, 0));
             VkRenderPassBeginInfo bi = VkRenderPassBeginInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
-                    .renderPass(pass).framebuffer(framebuffers[imageIndex])
+                    .renderPass(pass).framebuffer(framebuffers[frameSlot * swapImages.length + imageIndex])
                     .renderArea(VkRect2D.calloc(stack)
                             .offset(VkOffset2D.calloc(stack).set(0, 0))
                             .extent(VkExtent2D.calloc(stack).set(swapW, swapH)))
@@ -1140,13 +1321,14 @@ public final class VulkanGfx implements Gfx {
         }
         applyViewportScissor();
         passActive = true;
+        mainStarted = true;
     }
 
     /** Applies tracked viewport/scissor as dynamic state. GL viewport
      *  coords are bottom-left origin; Vulkan's are top-down, so the
      *  viewport uses a NEGATIVE height (Vulkan 1.1 / maintenance1) with
      *  y measured from the bottom; reproducing GL's exact NDC mapping.
-     *  Facing is determined in framebuffer space, hence CW front faces. */
+     *  The existing world winding uses CCW front faces. */
     private void applyViewportScissor() {
         VkCommandBuffer cmd = cmds[frameSlot];
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -1169,12 +1351,31 @@ public final class VulkanGfx implements Gfx {
 
     @Override
     public void clear(boolean color, boolean depth) {
-        if (!frameActive || (!color && !depth)) return;
-        if (passActive) {
-            vkCmdEndRenderPass(cmds[frameSlot]);
-            passActive = false;
+        if (!frameActive || (!color && !depth) || shadowActive) return;
+        // The initial render pass clears both attachments. In-frame clears
+        // (player preview/UI) must preserve MSAA samples and the other attachment.
+        if (!passActive && !mainStarted) return;
+        if (!passActive) beginPass();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkClearAttachment.Buffer atts = VkClearAttachment.calloc((color ? 1 : 0) + (depth ? 1 : 0), stack);
+            int i = 0;
+            if (color) atts.get(i++).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(0)
+                    .clearValue(VkClearValue.calloc(stack).color(VkClearColorValue.calloc(stack)
+                            .float32(stack.floats(clearR, clearG, clearB, clearA))));
+            if (depth) atts.get(i).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT)
+                    .clearValue(VkClearValue.calloc(stack).depthStencil(VkClearDepthStencilValue.calloc(stack).set(1f, 0)));
+            int x = 0, y = 0, w = swapW, h = swapH;
+            if (scissorEnabled) {
+                x = Math.max(0, scissor[0]); y = Math.max(0, swapH - scissor[1] - scissor[3]);
+                w = Math.min(swapW, scissor[0] + scissor[2]) - x;
+                h = Math.min(swapH, swapH - scissor[1]) - y;
+            }
+            if (w <= 0 || h <= 0) return;
+            VkClearRect.Buffer rect = VkClearRect.calloc(1, stack);
+            rect.get(0).rect(VkRect2D.calloc(stack).offset(VkOffset2D.calloc(stack).set(x,y))
+                    .extent(VkExtent2D.calloc(stack).set(w,h))).baseArrayLayer(0).layerCount(1);
+            vkCmdClearAttachments(cmds[frameSlot], atts, rect);
         }
-        beginPass(color); // both passes clear depth; unused (true,false) over-clears
     }
 
     @Override
@@ -1185,7 +1386,7 @@ public final class VulkanGfx implements Gfx {
     @Override
     public void viewport(int x, int y, int w, int h) {
         viewport[0] = x; viewport[1] = y; viewport[2] = w; viewport[3] = h;
-        if (frameActive && passActive) applyViewportScissor();
+        if (frameActive && passActive && !shadowActive) applyViewportScissor();
     }
 
     @Override
@@ -1197,7 +1398,7 @@ public final class VulkanGfx implements Gfx {
     public void setScissor(boolean enabled, int x, int y, int w, int h) {
         scissorEnabled = enabled;
         scissor[0] = x; scissor[1] = y; scissor[2] = w; scissor[3] = h;
-        if (frameActive && passActive) applyViewportScissor();
+        if (frameActive && passActive && !shadowActive) applyViewportScissor();
     }
 
     @Override
@@ -1265,7 +1466,8 @@ public final class VulkanGfx implements Gfx {
     private final class VkProgram implements GfxProgram {
         final Map<String, VulkanShaders.Uniform> uniforms;
         final int blockSize;
-        final boolean hasSampler;
+        final String[] samplerNames, samplerTypes;
+        final int[] samplerUnits;
         final boolean hasUbo;
         long vsModule, fsModule;
         long pipelineLayout;
@@ -1287,7 +1489,9 @@ public final class VulkanGfx implements Gfx {
         VkProgram(VulkanShaders.Compiled c) {
             uniforms = c.uniforms;
             blockSize = c.blockSize;
-            hasSampler = c.hasSampler;
+            samplerNames = c.samplers.keySet().toArray(new String[0]);
+            samplerTypes = c.samplers.values().toArray(new String[0]);
+            samplerUnits = new int[samplerNames.length];
             hasUbo = c.blockSize > 0;
             sliceStride = hasUbo ? alignUp(blockSize, minUboAlign) : 0;
             uniformCache = new byte[Math.max(blockSize, 1)];
@@ -1295,6 +1499,150 @@ public final class VulkanGfx implements Gfx {
         }
         @Override public int nativeId() { return 0; }
     }
+
+    // ---- sun shadow depth target (single sample, cached across frames) ----
+    private static final long SHADOW_HANDLE = -1L;
+    private static final class ShadowTarget {
+        long image, memory, view, framebuffer, set;
+        DescPool pool;
+        int size;
+    }
+
+    private long createShadowSampler() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkFormatProperties props = VkFormatProperties.malloc(stack);
+            vkGetPhysicalDeviceFormatProperties(pdevice, shadowFormat, props);
+            shadowLinear = (props.optimalTilingFeatures() & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+            int filter = shadowLinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+            VkSamplerCreateInfo ci = VkSamplerCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
+                    .minFilter(filter).magFilter(filter).mipmapMode(VK_SAMPLER_MIPMAP_MODE_NEAREST)
+                    .addressModeU(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER)
+                    .addressModeV(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER)
+                    .addressModeW(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER)
+                    .borderColor(VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE)
+                    .compareEnable(true).compareOp(VK_COMPARE_OP_LESS_OR_EQUAL).minLod(0f).maxLod(0f);
+            LongBuffer ph = stack.mallocLong(1);
+            check(vkCreateSampler(device, ci, null, ph), "sun shadow comparison sampler");
+            return ph.get(0);
+        }
+    }
+
+    private ShadowTarget createShadowTarget(int size) {
+        ShadowTarget t = new ShadowTarget();
+        t.size = size;
+        long[] mem = new long[1], view = new long[1];
+        try {
+            t.image = createImage2D(size, size, shadowFormat,
+                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                    VK_IMAGE_ASPECT_DEPTH_BIT, mem, view);
+            t.memory = mem[0]; t.view = view[0];
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                LongBuffer ph = stack.mallocLong(1);
+                VkFramebufferCreateInfo fb = VkFramebufferCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO).renderPass(shadowPass)
+                        .attachmentCount(1).pAttachments(stack.longs(t.view)).width(size).height(size).layers(1);
+                check(vkCreateFramebuffer(device, fb, null, ph), "sun shadow framebuffer");
+                t.framebuffer = ph.get(0);
+                DescPool[] pool = new DescPool[1];
+                t.set = allocDescriptorSet(samplerLayout, true, pool); t.pool = pool[0];
+                VkDescriptorImageInfo.Buffer info = VkDescriptorImageInfo.calloc(1, stack);
+                info.get(0).sampler(shadowSampler).imageView(t.view)
+                        .imageLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+                VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
+                write.get(0).sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstSet(t.set).dstBinding(0)
+                        .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1).pImageInfo(info);
+                vkUpdateDescriptorSets(device, write, null);
+            }
+            return t;
+        } catch (RuntimeException e) {
+            destroyShadowTarget(t);
+            throw e;
+        }
+    }
+
+    private void destroyShadowTarget(ShadowTarget t) {
+        if (t == null) return;
+        if (t.set != 0) { freeDescriptorSet(t.pool, t.set); t.pool.sampUsed--; }
+        if (t.framebuffer != 0) vkDestroyFramebuffer(device, t.framebuffer, null);
+        if (t.view != 0) vkDestroyImageView(device, t.view, null);
+        if (t.image != 0) vkDestroyImage(device, t.image, null);
+        if (t.memory != 0) vkFreeMemory(device, t.memory, null);
+    }
+
+    public boolean ensureSunShadow(int size) {
+        if (!supportsSunShadows()) return false;
+        if (shadowTarget != null && shadowTarget.size == size) return true;
+        disposeSunShadow();
+        try {
+            shadowTarget = createShadowTarget(size);
+            return true;
+        } catch (RuntimeException e) {
+            System.err.println("[vulkan] sun shadow allocation: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public void disposeSunShadow() {
+        ShadowTarget old = shadowTarget;
+        shadowTarget = null;
+        boundTexture[1] = 0;
+        if (old != null) {
+            if (frameActive) {
+                retiredShadowTargets.add(old);
+                queueDelete(() -> { if (retiredShadowTargets.remove(old)) destroyShadowTarget(old); });
+            } else {
+                // No current submission will fence older slots; wait before retiring.
+                vkDeviceWaitIdle(device);
+                destroyShadowTarget(old);
+            }
+        }
+    }
+
+    private void recordShadowBegin(VkCommandBuffer cmd, ShadowTarget t) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkClearValue.Buffer clear = VkClearValue.calloc(1, stack);
+            clear.get(0).depthStencil(VkClearDepthStencilValue.calloc(stack).set(1f, 0));
+            VkRenderPassBeginInfo bi = VkRenderPassBeginInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO)
+                    .renderPass(shadowPass).framebuffer(t.framebuffer)
+                    .renderArea(VkRect2D.calloc(stack).offset(VkOffset2D.calloc(stack).set(0,0))
+                            .extent(VkExtent2D.calloc(stack).set(t.size,t.size))).clearValueCount(1).pClearValues(clear);
+            vkCmdBeginRenderPass(cmd, bi, VK_SUBPASS_CONTENTS_INLINE);
+        }
+    }
+
+    public void beginSunShadow() {
+        if (!frameActive || shadowActive || shadowTarget == null) throw new IllegalStateException("No sun shadow target/frame");
+        VkCommandBuffer cmd = cmds[frameSlot];
+        if (passActive) vkCmdEndRenderPass(cmd);
+        shadowActive = passActive = true;
+        savedBlend = blendOn; savedDepthTest = depthTestOn; savedDepthWrite = depthWriteOn;
+        savedLequal = lequal; savedCull = cullOn; savedPoly = polyOn; savedPolyUnits = polyUnits;
+        blendOn = false; depthTestOn = depthWriteOn = cullOn = polyOn = true;
+        lequal = false; polyUnits = 1.5f;
+        int size = shadowTarget.size;
+        recordShadowBegin(cmd, shadowTarget);
+        // Positive height deliberately matches the GL shadow UV convention:
+        // NDC -1 maps to texel coordinate 0. Reverse front winding for this pass.
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkViewport.Buffer vp = VkViewport.calloc(1, stack);
+            vp.get(0).set(0,0,size,size,0f,1f);
+            vkCmdSetViewport(cmd,0,vp);
+            VkRect2D.Buffer sc = VkRect2D.calloc(1,stack);
+            sc.get(0).offset(VkOffset2D.calloc(stack).set(0,0)).extent(VkExtent2D.calloc(stack).set(size,size));
+            vkCmdSetScissor(cmd,0,sc);
+        }
+    }
+
+    public void endSunShadow() {
+        if (!shadowActive) return;
+        vkCmdEndRenderPass(cmds[frameSlot]);
+        shadowActive = passActive = false;
+        blendOn = savedBlend; depthTestOn = savedDepthTest; depthWriteOn = savedDepthWrite;
+        lequal = savedLequal; cullOn = savedCull; polyOn = savedPoly; polyUnits = savedPolyUnits;
+    }
+
+    public void bindSunShadow() { boundTexture[1] = shadowTarget == null ? 0 : SHADOW_HANDLE; }
 
     // ---- programs ----
 
@@ -1312,10 +1660,11 @@ public final class VulkanGfx implements Gfx {
             mci.pCode(c.fragmentSpv);
             check(vkCreateShaderModule(device, mci, null, ph), "fragment shader module");
             p.fsModule = ph.get(0);
-            int n = (p.hasUbo ? 1 : 0) + (p.hasSampler ? 1 : 0);
+            int n = (p.hasUbo ? 1 : 0) + p.samplerNames.length;
             LongBuffer setLayouts = stack.mallocLong(n);
             if (p.hasUbo) { setLayouts.put(uboLayout); p.uboSetIndex = 0; }
-            if (p.hasSampler) { p.samplerSetIndex = setLayouts.position(); setLayouts.put(samplerLayout); }
+            if (p.samplerNames.length > 0) { p.samplerSetIndex = setLayouts.position();
+                for (String ignored : p.samplerNames) setLayouts.put(samplerLayout); }
             setLayouts.flip();
             VkPipelineLayoutCreateInfo lci = VkPipelineLayoutCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
@@ -1405,7 +1754,11 @@ public final class VulkanGfx implements Gfx {
     public void uniform1i(GfxProgram gp, String name, int v) {
         VkProgram p = (VkProgram) gp;
         VulkanShaders.Uniform u = p.uniforms.get(name);
-        if (u == null) return; // sampler names: fixed binding 0
+        if (u == null) {
+            for (int i = 0; i < p.samplerNames.length; i++)
+                if (p.samplerNames[i].equals(name) && v >= 0 && v < boundTexture.length) p.samplerUnits[i] = v;
+            return;
+        }
         p.cacheView.position(u.offset).putInt(v);
         p.dirty = true;
     }
@@ -1557,7 +1910,7 @@ public final class VulkanGfx implements Gfx {
         if (set != 0) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkDescriptorImageInfo.Buffer ii = VkDescriptorImageInfo.calloc(1, stack);
-                ii.get(0).sampler(samplerNearest) // block tiles: NEAREST, same as GL
+                ii.get(0).sampler(samplerBlocks)
                         .imageView(iview[0])
                         .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                 VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(1, stack);
@@ -1577,19 +1930,17 @@ public final class VulkanGfx implements Gfx {
     public void uploadTextureArrayLayer(long handle, int layer, java.nio.ByteBuffer rgbaPixels, int width, int height) {
         VkTexture t = textures.get(handle);
         if (t == null) return;
-        long size = (long) width * height * 4;
+        int levels = BlockMipmaps.levels(width, height);
+        long size = BlockMipmaps.bytes(width, height, levels);
         long[] smem = new long[1];
         ByteBuffer[] smap = new ByteBuffer[1];
         long[] saddr = new long[1];
         long staging = createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 smem, smap, saddr);
-        {
-            // Do not consume the caller's buffer position (see
-            // createTextureRGBANow; callers free with memAddress(buffer),
-            // which includes position).
-            smap[0].put(rgbaPixels.duplicate());
-        }
+        ByteBuffer chain = BlockMipmaps.build(rgbaPixels, width, height, levels);
+        try { smap[0].put(chain); }
+        finally { MemoryUtil.memFree(chain); }
         VkCommandBuffer cmd = beginOneOff();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
@@ -1600,21 +1951,24 @@ public final class VulkanGfx implements Gfx {
                     .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .image(t.image)
-                    // Per-layer layouts are tracked independently, so
-                    // UNDEFINED is valid for this layer even if other layers
-                    // are already SHADER_READ.
                     .subresourceRange(VkImageSubresourceRange.calloc(stack)
                             .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).baseMipLevel(0)
-                            .levelCount(1).baseArrayLayer(layer).layerCount(1));
+                            .levelCount(levels).baseArrayLayer(layer).layerCount(1));
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
-            VkBufferImageCopy.Buffer copies = VkBufferImageCopy.calloc(1, stack);
-            copies.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0)
-                    .imageSubresource(VkImageSubresourceLayers.calloc(stack)
-                            .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0)
-                            .baseArrayLayer(layer).layerCount(1))
-                    .imageOffset(org.lwjgl.vulkan.VkOffset3D.calloc(stack).set(0, 0, 0))
-                    .imageExtent(VkExtent3D.calloc(stack).set(width, height, 1));
+            VkBufferImageCopy.Buffer copies = VkBufferImageCopy.calloc(levels, stack);
+            int w = width, h = height;
+            long off = 0;
+            for (int mip = 0; mip < levels; mip++) {
+                copies.get(mip).bufferOffset(off).bufferRowLength(0).bufferImageHeight(0)
+                        .imageSubresource(VkImageSubresourceLayers.calloc(stack)
+                                .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(mip)
+                                .baseArrayLayer(layer).layerCount(1))
+                        .imageOffset(org.lwjgl.vulkan.VkOffset3D.calloc(stack).set(0, 0, 0))
+                        .imageExtent(VkExtent3D.calloc(stack).set(w, h, 1));
+                off += (long)w * h * 4;
+                w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
+            }
             vkCmdCopyBufferToImage(cmd, staging, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);
             barrier.get(0).srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                     .dstAccessMask(VK_ACCESS_SHADER_READ_BIT)
@@ -1643,7 +1997,7 @@ public final class VulkanGfx implements Gfx {
                     .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
                     .imageType(VK_IMAGE_TYPE_2D).format(VK_FORMAT_R8G8B8A8_UNORM)
                     .extent(VkExtent3D.calloc(stack).set(w, h, 1))
-                    .mipLevels(1).arrayLayers(layers).samples(VK_SAMPLE_COUNT_1_BIT)
+                    .mipLevels(BlockMipmaps.levels(w, h)).arrayLayers(layers).samples(VK_SAMPLE_COUNT_1_BIT)
                     .tiling(VK_IMAGE_TILING_OPTIMAL)
                     .usage(VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
@@ -1666,7 +2020,7 @@ public final class VulkanGfx implements Gfx {
                     .format(VK_FORMAT_R8G8B8A8_UNORM)
                     .subresourceRange(VkImageSubresourceRange.calloc(stack)
                             .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).baseMipLevel(0)
-                            .levelCount(1).baseArrayLayer(0).layerCount(layers));
+                            .levelCount(BlockMipmaps.levels(w, h)).baseArrayLayer(0).layerCount(layers));
             check(vkCreateImageView(device, vi, null, ph), "vkCreateImageView (array)");
             viewOut[0] = ph.get(0);
             return image;
@@ -2017,14 +2371,15 @@ public final class VulkanGfx implements Gfx {
         int total = m.byteCounts[slot] / m.strideBytes;
         int count = requestedCount >= 0 ? requestedCount : total - firstVertex;
         if (count <= 0 || firstVertex < 0 || firstVertex + count > total) return;
-        if (!passActive) clear(true, true);
+        if (!passActive) beginPass();
         if (p.hasUbo && p.dirty) snapshotUniforms(p);
         scratchKey.set(m.attribs, asLines, blendOn, depthTestOn, depthWriteOn,
                 lequal, cullOn, polyOn, polyUnits);
+        scratchKey.shadow = shadowActive;
         Long pipelineBoxed = p.pipelines.get(scratchKey);
         long pipeline = pipelineBoxed == null
                 ? createPipeline(p, new PipeKey(m.attribs, asLines, blendOn, depthTestOn,
-                        depthWriteOn, lequal, cullOn, polyOn, polyUnits))
+                        depthWriteOn, lequal, cullOn, polyOn, polyUnits).target(shadowActive))
                 : pipelineBoxed;
         VkCommandBuffer cmd = cmds[slot];
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -2034,12 +2389,22 @@ public final class VulkanGfx implements Gfx {
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.pipelineLayout,
                     p.uboSetIndex, pSet1, pOff1);
         }
-        if (p.hasSampler) {
-            VkTexture t = textures.get(boundTexture[0]);
-            if (t == null) t = whiteTexture;
-            pSet2.put(0, t.set);
+        for (int i = 0; i < p.samplerNames.length; i++) {
+            int unit = p.samplerUnits[i];
+            long set;
+            if (p.samplerTypes[i].endsWith("Shadow")) {
+                ShadowTarget target = boundTexture[unit] == SHADOW_HANDLE && shadowTarget != null
+                        ? shadowTarget : shadowFallback;
+                if (target == null) throw new IllegalStateException("Comparison texture unavailable");
+                set = target.set;
+            } else {
+                VkTexture t = textures.get(boundTexture[unit]);
+                if (t == null) t = whiteTexture;
+                set = t.set;
+            }
+            pSet2.put(0, set);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.pipelineLayout,
-                    p.samplerSetIndex, pSet2, null);
+                    p.samplerSetIndex + i, pSet2, null);
         }
         pVb1.put(0, m.dynamic ? arenaBuf[slot] : m.buffers[slot]);
         pVbOff1.put(0, m.dynamic
@@ -2095,7 +2460,8 @@ public final class VulkanGfx implements Gfx {
 
     private static final class PipeKey {
         int[] attribs;
-        boolean lines, blend, depthTest, depthWrite, lequal, cull, polyOn;
+        boolean lines, blend, depthTest, depthWrite, lequal, cull, polyOn, shadow;
+        PipeKey target(boolean shadow) { this.shadow = shadow; return this; }
         float polyUnits;
         /** Fields are non-final so a single scratch instance can serve all
          *  lookups (one PipeKey per drawMesh call was ~100+ allocations per
@@ -2127,7 +2493,7 @@ public final class VulkanGfx implements Gfx {
             return Arrays.equals(attribs, k.attribs) && lines == k.lines
                     && blend == k.blend && depthTest == k.depthTest
                     && depthWrite == k.depthWrite && lequal == k.lequal
-                    && cull == k.cull && polyOn == k.polyOn
+                    && cull == k.cull && polyOn == k.polyOn && shadow == k.shadow
                     && Float.compare(polyUnits, k.polyUnits) == 0;
         }
         @Override
@@ -2135,7 +2501,7 @@ public final class VulkanGfx implements Gfx {
             int h = 31 * Arrays.hashCode(attribs)
                     + (lines ? 1 : 0) + (blend ? 2 : 0) + (depthTest ? 4 : 0)
                     + (depthWrite ? 8 : 0) + (lequal ? 16 : 0)
-                    + (cull ? 32 : 0) + (polyOn ? 64 : 0);
+                    + (cull ? 32 : 0) + (polyOn ? 64 : 0) + (shadow ? 128 : 0);
             return 31 * h + Float.floatToRawIntBits(polyUnits);
         }
     }
@@ -2225,7 +2591,7 @@ public final class VulkanGfx implements Gfx {
                             // coordinates is NOT flipped: front stays counter-clockwise.
                             // (CLOCKWISE here culls the front faces - the world renders
                             // inside-out, which is what happened when culling got turned on.)
-                            .frontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE)
+                            .frontFace(key.shadow ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE)
                             .lineWidth(1f)
                             .depthBiasEnable(key.polyOn && !key.lines) // GL POLYGON_OFFSET_FILL is fill-only
                             .depthBiasConstantFactor(key.polyUnits)
@@ -2233,7 +2599,7 @@ public final class VulkanGfx implements Gfx {
             VkPipelineMultisampleStateCreateInfo ms =
                     VkPipelineMultisampleStateCreateInfo.calloc(stack)
                             .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)
-                            .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);
+                            .rasterizationSamples(key.shadow ? VK_SAMPLE_COUNT_1_BIT : samples);
             VkPipelineDepthStencilStateCreateInfo ds =
                     VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                             .sType(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
@@ -2254,7 +2620,8 @@ public final class VulkanGfx implements Gfx {
             VkPipelineColorBlendStateCreateInfo cb =
                     VkPipelineColorBlendStateCreateInfo.calloc(stack)
                             .sType(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO)
-                            .logicOpEnable(false).attachmentCount(1).pAttachments(cba);
+                            .logicOpEnable(false);
+            if (!key.shadow) cb.attachmentCount(1).pAttachments(cba);
             VkPipelineDynamicStateCreateInfo dyn =
                     VkPipelineDynamicStateCreateInfo.calloc(stack)
                             .sType(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)
@@ -2271,7 +2638,7 @@ public final class VulkanGfx implements Gfx {
                     .pColorBlendState(cb)
                     .pDynamicState(dyn)
                     .layout(p.pipelineLayout)
-                    .renderPass(passFull) // compatible with passDepth
+                    .renderPass(key.shadow ? shadowPass : passFull)
                     .subpass(0);
             VkGraphicsPipelineCreateInfo.Buffer bufs = VkGraphicsPipelineCreateInfo.calloc(1, stack);
             bufs.put(0, gpi); // indexed put: put(gpi) would advance position,
@@ -2356,15 +2723,22 @@ public final class VulkanGfx implements Gfx {
             }
         }
         programs.clear();
+        for (ShadowTarget old : retiredShadowTargets) destroyShadowTarget(old);
+        retiredShadowTargets.clear();
+        destroyShadowTarget(shadowTarget);
+        destroyShadowTarget(shadowFallback);
+        if (shadowSampler != 0) vkDestroySampler(device, shadowSampler, null);
+        if (shadowPass != 0) vkDestroyRenderPass(device, shadowPass, null);
         for (DescPool dp : descPools) vkDestroyDescriptorPool(device, dp.handle, null);
         descPools.clear();
         vkDestroyDescriptorSetLayout(device, uboLayout, null);
         vkDestroyDescriptorSetLayout(device, samplerLayout, null);
         vkDestroySampler(device, samplerNearest, null);
         vkDestroySampler(device, samplerLinear, null);
+        vkDestroySampler(device, samplerBlocks, null);
         destroySwapchainObjects();
         vkDestroyRenderPass(device, passFull, null);
-        vkDestroyRenderPass(device, passDepth, null);
+        vkDestroyRenderPass(device, passResume, null);
         for (int i = 0; i < FRAMES; i++) {
             vkDestroySemaphore(device, imageAvailable[i], null);
             vkDestroyFence(device, fences[i], null);

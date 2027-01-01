@@ -59,11 +59,19 @@ public class VoxelEngine {
 	private BlockEditSink blockEditSink;
 	private Runnable worldTickHook;
 	private java.util.function.Consumer<Block> pickBlockHook;
+
+	/** Client-side hook for right-clicking a block that has no world-side use
+	 *  (a GUI block). Return true to consume the click (no block placement). */
+	public interface BlockUseHook {
+		boolean use(int x, int y, int z, long state);
+	}
+	private BlockUseHook blockUseHook;
     private Runnable exitToMenuHandler;
 	private Runnable frameHook;
 
 	public void setBlockEditSink(BlockEditSink sink) { this.blockEditSink = sink; }
 	public void setPickBlockHook(java.util.function.Consumer<Block> hook) { this.pickBlockHook = hook; }
+	public void setBlockUseHook(BlockUseHook hook) { this.blockUseHook = hook; }
     public void setWorldTickHook(Runnable hook) { this.worldTickHook = hook; }
 
     private Runnable interactHook;
@@ -119,6 +127,13 @@ public class VoxelEngine {
 	}
 
 	private int serverViewDistanceCap = Integer.MAX_VALUE;
+    private int memoryViewDistanceCap=Integer.MAX_VALUE;
+    public int getMemoryViewDistanceCap(){return memoryViewDistanceCap;}
+    public void setMemoryViewDistanceCap(int cap){
+        if(memoryViewDistanceCap==cap)return;
+        memoryViewDistanceCap=cap;
+        applyRenderDistance();
+    }
 
 	public void setServerViewDistanceCap(int cap) {
 		this.serverViewDistanceCap = cap;
@@ -149,7 +164,7 @@ public class VoxelEngine {
 	private int effectiveRenderDistance() {
 		int requested = Settings.get().renderDistance > 0
 				? Settings.get().renderDistance : renderDistance;
-		return Math.max(2, Math.min(requested, serverViewDistanceCap));
+		return Math.max(2,Math.min(requested,Math.min(serverViewDistanceCap,memoryViewDistanceCap)));
 	}
 
 	public void setVersion(String v) { this.version = v; }
@@ -280,10 +295,12 @@ public class VoxelEngine {
 
 	public void exitWorld() {
 		if (!worldActive) return;
+        memoryViewDistanceCap=Integer.MAX_VALUE;
 		worldActive = false;
 		worldTickHook = null;
 		blockEditSink = null;
 		pickBlockHook = null;
+		blockUseHook = null;
 		UIManager.get().closeAll();
 		installMenuInput();
 		renderer.cleanup();
@@ -560,6 +577,8 @@ private static final int MIN_BREAKABLE_Y = 1;
 				if (h != null) {
 					final Block clickedType = BlockRegistry.byId(BlockState.typeId(clickedState));
 					if (clickedType.onUse(editSink(), h.x, h.y, h.z, clickedState)) return;
+					if (blockUseHook != null
+							&& blockUseHook.use(h.x, h.y, h.z, clickedState)) return;
 				}
 
 					final AbstractBlock inHand = camera.getBlockInHand();

@@ -17,10 +17,9 @@ import java.util.Locale;
  *       elements (design px → panel percent)</li>
  *   <li>box containers (VBox/HBox/ScrollBox) become automatic vertical
  *       flow; the server UI's native layout</li>
- *   <li>panels become solid rects; checkbox→toggle, slider→progress
+ *   <li>panels/windows become container elements with their children inGroup()-ed; vbox/hbox/scrollbox become stacking containers (slot weight/padding/cross-align carry over)</li>
  *       (read-only), images go through Ui assets</li>
- *   <li>widget types with no server-UI equivalent (itemslot, pingbars,
- *       playerpreview) are skipped with a comment</li>
+ *   <li>checkbox->toggle, slider->slider, invgrid->inventoryGrid, itemslot->itemSlot, pingbars->pingBars, playerpreview->playerPreview; images go through Ui assets</li>
  * </ul>
  */
 public final class PluginUiExporter {
@@ -41,11 +40,7 @@ public final class PluginUiExporter {
         designW = model.designW;
         designH = model.designH;
         for (WidgetModel m : model.widgets) {
-            if (!m.visible) {
-                body.append("\t\t// skipped hidden widget: ").append(m.id).append('\n');
-                continue;
-            }
-            emitAbsolute(m, body, anyPositioned);
+            emit(m, null, false, 0f, 0f, designW, designH, body, anyPositioned);
         }
 
         StringBuilder sb = new StringBuilder();
@@ -85,53 +80,37 @@ public final class PluginUiExporter {
 
     // ---------------------------------------------------------- emission
 
-    /** Root widgets and panel children: absolute positions, converted from
-     *  design px to panel percent. Panel children carry absolute design
-     *  coordinates (model x/y are panel-relative), so no offset math is
-     *  needed beyond what the canvas already stores. */
-    private static void emitAbsolute(WidgetModel m, StringBuilder sb, boolean[] anyPositioned) {
-        if (m.isContainer() && !m.isCanvasContainer()) {
-            // box container: children flow vertically in document order
-            sb.append("\t\t// ").append(m.id).append(" (").append(m.type).append(") -> automatic flow:\n");
-            for (WidgetModel c : m.children) {
-                if (c.visible) emitFlow(c, sb);
-            }
+    /**
+     * Emits one widget and, for containers, its subtree.
+     *
+     * @param groupId  enclosing container/window id, or null at the root
+     * @param inGroup  true when the widget is a child of a stacking
+     *                 container (no position: the container arranges it)
+     * @param sx, sy   origin of the enclosing space in design px
+     * @param sw, sh   size of the enclosing space in design px
+     */
+    private static void emit(WidgetModel m, String groupId, boolean inGroup,
+                             float sx, float sy, float sw, float sh,
+                             StringBuilder sb, boolean[] anyPositioned) {
+        if (!m.visible) {
+            sb.append("\t\t// skipped hidden widget: ").append(m.id).append('\n');
             return;
         }
-        emitElement(m, m.x, m.y, true, sb);
-        if (m.isCanvasContainer()) {
-            for (WidgetModel c : m.children) {
-                if (c.visible) emitAbsolute(c, sb, anyPositioned);
-            }
-            return;
-        }
-        if (positionable(m)) anyPositioned[0] = true;
-    }
-
-    /** Box children: automatic vertical flow, no positions. */
-    private static void emitFlow(WidgetModel m, StringBuilder sb) {
         if (m.isContainer()) {
-            sb.append("\t\t// ").append(m.id).append(" (").append(m.type).append(") -> flow:\n");
-            for (WidgetModel c : m.children) {
-                if (c.visible) emitFlow(c, sb);
-            }
+            emitContainer(m, groupId, inGroup, sx, sy, sw, sh, sb, anyPositioned);
             return;
         }
-        emitElement(m, 0, 0, false, sb);
-    }
-
-    /** One element line for a leaf widget (or a panel rect). */
-    private static void emitElement(WidgetModel m, float ax, float ay,
-                                    boolean positioned, StringBuilder sb) {
         String id = m.id;
         switch (m.type) {
             case "button":
                 sb.append("\t\tb.button(").append(quote(id)).append(", ")
                   .append(quote(m.prop("text"))).append(')');
+                emitButtonStyle(m, sb);
                 break;
             case "label":
                 sb.append("\t\tb.label(").append(quote(id)).append(", ")
                   .append(quote(m.prop("text"))).append(')');
+                emitLabelStyle(m, sb);
                 break;
             case "textfield":
                 sb.append("\t\tb.textField(").append(quote(id)).append(", ")
@@ -148,17 +127,15 @@ public final class PluginUiExporter {
                 float val = WidgetFactory.parseFloat(m.prop("value"), 50f);
                 float frac = max > min ? (val - min) / (max - min) : 0f;
                 frac = Math.max(0f, Math.min(1f, frac));
-                sb.append("\t\tb.progress(").append(quote(id)).append(", \"\", ")
+                sb.append("\t\tb.slider(").append(quote(id)).append(", \"\", ")
                   .append(JavaExporter.num(frac)).append("f)");
-                sb.append(" // slider -> progress (server UIs have no interactive slider)");
                 break;
             }
             case "image": {
                 String src = m.prop("src").trim();
                 if (src.isEmpty()) {
-                    sb.append("\t\t// image ").append(id).append(" skipped: no src");
-                    positioned = false;
-                    break;
+                    sb.append("\t\t// image ").append(id).append(" skipped: no src\n");
+                    return;
                 }
                 String assetId = "img_" + id.replaceAll("[^A-Za-z0-9_.-]", "_");
                 sb.append("\t\tb.asset(").append(quote(assetId))
@@ -166,53 +143,200 @@ public final class PluginUiExporter {
                 sb.append("\t\tb.image(").append(quote(id)).append(", ").append(quote(assetId)).append(')');
                 break;
             }
+            case "spacer":
+                if (inGroup) {
+                    sb.append("\t\tb.spacer()");
+                } else {
+                    sb.append("\t\t// spacer ").append(id).append(" skipped (invisible)\n");
+                    return;
+                }
+                break;
+            case "itemslot": {
+                String binding = m.prop("slotId").trim();
+                if (!binding.isEmpty()) {
+                    sb.append("\t\tb.itemSlot(").append(quote(id)).append(", ")
+                      .append(quote(binding)).append(')');
+                } else {
+                    String item = m.prop("item").trim();
+                    int count = (int) WidgetFactory.parseFloat(m.prop("count"), 0f);
+                    if (!item.isEmpty()) {
+                        sb.append("\t\tb.itemSlot(").append(quote(id)).append(", ")
+                          .append(quote(item)).append(", ").append(Math.max(1, count)).append(')');
+                    } else {
+                        sb.append("\t\tb.itemSlot(").append(quote(id)).append(", \"\")");
+                    }
+                }
+                break;
+            }
+            case "invgrid": {
+                int count = (int) WidgetFactory.parseFloat(m.prop("count"), 10f);
+                int slotSize = Math.round(WidgetFactory.parseFloat(m.prop("slotSize"), 30f));
+                int spacing = Math.round(WidgetFactory.parseFloat(m.prop("spacing"), 4f));
+                int start = (int) WidgetFactory.parseFloat(m.prop("slotStart"), 0f);
+                boolean vertical = "vertical".equalsIgnoreCase(m.prop("direction").trim());
+                sb.append("\t\tb.inventoryGrid(").append(quote(id)).append(", ")
+                  .append(quote(m.prop("slotBase"))).append(", ").append(start)
+                  .append(", ").append(count).append(", ").append(slotSize)
+                  .append(", ").append(spacing).append(", ").append(vertical).append(')');
+                break;
+            }
+            case "pingbars": {
+                int level = (int) WidgetFactory.parseFloat(m.prop("level"), 5f);
+                sb.append("\t\tb.pingBars(").append(quote(id)).append(", ").append(level).append(')');
+                break;
+            }
+            case "playerpreview": {
+                sb.append("\t\tb.playerPreview(").append(quote(id)).append(')');
+                String pose = m.prop("pose").trim();
+                sb.append(".previewPose(").append(quote(pose.isEmpty() ? "idle" : pose)).append(')');
+                sb.append(".previewSpin(").append(Boolean.parseBoolean(m.prop("spin"))).append(')');
+                if (!m.prop("yaw").trim().isEmpty()) {
+                    sb.append(".previewYaw(")
+                      .append(JavaExporter.num(WidgetFactory.parseFloat(m.prop("yaw"), 180f)))
+                      .append("f)");
+                }
+                sb.append(".previewZoom(")
+                  .append(JavaExporter.num(WidgetFactory.parseFloat(m.prop("zoom"), 1f)))
+                  .append("f)");
+                if (!m.prop("skin").trim().isEmpty()) {
+                    sb.append(".previewSkin(").append(quote(m.prop("skin"))).append(')');
+                }
+                if (!m.prop("model").trim().isEmpty()) {
+                    sb.append(".previewModel(").append(quote(m.prop("model"))).append(')');
+                }
+                break;
+            }
+            default:
+                sb.append("\t\t// '").append(m.type).append("' ").append(id)
+                  .append(" has no server-UI equivalent; skipped\n");
+                return;
+        }
+        emitSlotAndPosition(m, groupId, inGroup, sx, sy, sw, sh, sb, anyPositioned);
+        sb.append(";\n");
+    }
+
+    /** Emits a container declaration and then its children (which target it
+     *  through inGroup()). */
+    private static void emitContainer(WidgetModel m, String groupId, boolean inGroup,
+                                      float sx, float sy, float sw, float sh,
+                                      StringBuilder sb, boolean[] anyPositioned) {
+        String id = m.id;
+        switch (m.type) {
             case "panel": {
                 ColorValue bg = ColorValue.parse(m.prop("bg"), Theme.PANEL);
-                sb.append("\t\tb.rect(").append(quote(id)).append(", ")
-                  .append(quote(hex(bg))).append(')');
-                break;
-            }
-            case "window": {
-                // server UIs are declarative and not draggable: approximate
-                // the window as a bg rect + title label
-                ColorValue bg = ColorValue.parse(m.prop("bg"), Theme.PANEL);
-                sb.append("\t\tb.rect(").append(quote(id)).append(", ")
-                  .append(quote(hex(bg))).append(");\n");
-                sb.append("\t\tb.label(").append(quote(id + "_title")).append(", ")
-                  .append(quote(m.prop("title"))).append(", ")
-                  .append(JavaExporter.num(m.x + 8f)).append(", ")
-                  .append(JavaExporter.num(m.y + 6f)).append(");")
-                  .append(" // window chrome only (server UIs are not draggable)");
-                break;
-            }
-            case "spacer":
-                if (positioned) {
-                    sb.append("\t\t// spacer ").append(id).append(" skipped (invisible)");
-                    positioned = false;
-                } else {
-                    sb.append("\t\tb.spacer()");
+                float bw = WidgetFactory.parseFloat(m.prop("borderWidth"), 0f);
+                sb.append("\t\tb.panel(").append(quote(id)).append(", ").append(quote(hex(bg)));
+                if (bw > 0f) {
+                    ColorValue bc = ColorValue.parse(m.prop("border"), Theme.BORDER);
+                    sb.append(", ").append(quote(hex(bc))).append(", ").append(Math.round(bw));
                 }
+                sb.append(')');
+                break;
+            }
+            case "window":
+                sb.append("\t\tb.window(").append(quote(id)).append(", ")
+                  .append(quote(m.prop("title"))).append(')');
+                break;
+            case "vbox":
+                sb.append("\t\tb.vbox(").append(quote(id)).append(')');
+                break;
+            case "hbox":
+                sb.append("\t\tb.hbox(").append(quote(id)).append(')');
+                break;
+            case "scrollbox":
+                sb.append("\t\tb.scrollBox(").append(quote(id)).append(", ")
+                  .append(Math.round(WidgetFactory.parseFloat(m.prop("spacing"), 4f)))
+                  .append(')');
                 break;
             default:
                 sb.append("\t\t// '").append(m.type).append("' ").append(id)
-                  .append(" has no server-UI equivalent; skipped");
-                positioned = false;
-                break;
+                  .append(" has no server-UI equivalent; skipped\n");
+                return;
         }
-        if (positioned && positionable(m)) {
-            sb.append(".at(").append(pct(ax, designW)).append(", ")
-              .append(pct(ay, designH)).append(", ")
-              .append(pctSize(m.width, designW)).append(", ")
-              .append(pctSize(m.height, designH)).append(')');
-        }
+        emitSlotAndPosition(m, groupId, inGroup, sx, sy, sw, sh, sb, anyPositioned);
         sb.append(";\n");
+        boolean stacking = !m.isCanvasContainer();
+        // Canvas children carry absolute design coords; the container's own
+        // box is their coordinate space. Box children flow (no positions).
+        for (WidgetModel c : m.children) {
+            if (stacking) {
+                emit(c, id, true, 0, 0, 0, 0, sb, anyPositioned);
+            } else {
+                emit(c, id, false, m.x, m.y, m.width, m.height, sb, anyPositioned);
+            }
+        }
+    }
+
+    /** Appends the slot options (weight/padding/cross-align) and the
+     *  inGroup()/at() positioning suffix. */
+    private static void emitSlotAndPosition(WidgetModel m, String groupId, boolean inGroup,
+                                            float sx, float sy, float sw, float sh,
+                                            StringBuilder sb, boolean[] anyPositioned) {
+        if (inGroup) {
+            sb.append(".inGroup(").append(quote(groupId)).append(')');
+            int w = Math.round(m.slotWeight * 100f);
+            if (w > 0) sb.append(".weight(").append(Math.min(100, w)).append(')');
+            int pad = Math.round(m.slotPad);
+            if (pad > 0) sb.append(".padding(").append(Math.min(64, pad)).append(')');
+            String align = m.parent != null && m.parent.type.equals("hbox")
+                    ? m.slotVAlign : m.slotHAlign;
+            int ca = crossAlign(align);
+            if (ca > 0) sb.append(".crossAlign(").append(ca).append(')');
+            return;
+        }
+        if (!positionable(m)) return;
+        sb.append(".at(").append(pct(m.x - sx, sw)).append(", ")
+          .append(pct(m.y - sy, sh)).append(", ")
+          .append(pctSize(m.width, sw)).append(", ")
+          .append(pctSize(m.height, sh)).append(')');
+        anyPositioned[0] = true;
+    }
+
+    private static int crossAlign(String name) {
+        switch (name == null ? "" : name.trim().toLowerCase(Locale.ROOT)) {
+            case "start": return 1;
+            case "center": return 2;
+            case "end": return 3;
+            default: return 0; // fill
+        }
+    }
+
+    private static void emitButtonStyle(WidgetModel m, StringBuilder sb) {
+        ColorValue bg = ColorValue.parse(m.prop("bg"), Theme.PANEL);
+        ColorValue hv = ColorValue.parse(m.prop("hover"), Theme.HOVER);
+        sb.append(".colors(").append(quote(hex(bg))).append(", ")
+          .append(quote(hex(hv))).append(')');
+        int ts = Math.round(WidgetFactory.parseFloat(m.prop("textScale"), 1f) * 100f);
+        if (ts != 100) sb.append(".textScale(").append(Math.max(50, Math.min(250, ts))).append(')');
+    }
+
+    private static void emitLabelStyle(WidgetModel m, StringBuilder sb) {
+        ColorValue c = ColorValue.parse(m.prop("color"), Theme.TEXT);
+        sb.append(".textColor(").append(rgb(c)).append(')');
+        String align = m.prop("align").trim();
+        if (align.equals("center")) sb.append(".align(1)");
+        else if (align.equals("right")) sb.append(".align(2)");
+        int ts = Math.round(WidgetFactory.parseFloat(m.prop("textScale"), 1f) * 100f);
+        if (ts != 100) sb.append(".textScale(").append(Math.max(50, Math.min(250, ts))).append(')');
+    }
+
+    private static int rgb(ColorValue c) {
+        float[] v = { c.r, c.g, c.b, c.a };
+        if (c.themeName != null) {
+            float[] t = ColorValue.themeByName(c.themeName);
+            if (t != null) v = t;
+        }
+        int r = Math.round(v[0] * 255), g = Math.round(v[1] * 255), b = Math.round(v[2] * 255);
+        return (r << 16) | (g << 8) | b;
     }
 
     /** Whether this widget type produces a positionable element. */
     private static boolean positionable(WidgetModel m) {
         switch (m.type) {
             case "button": case "label": case "textfield": case "checkbox":
-            case "slider": case "panel":
+            case "slider": case "panel": case "window": case "vbox":
+            case "hbox": case "scrollbox": case "itemslot": case "invgrid":
+            case "pingbars": case "playerpreview":
                 return true;
             case "image":
                 return !m.prop("src").trim().isEmpty();

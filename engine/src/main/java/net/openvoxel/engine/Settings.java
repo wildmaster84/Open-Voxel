@@ -28,6 +28,12 @@ public final class Settings {
     public int volume = 100;             // 0..100; live once audio exists
     public String renderer = "opengl";   // "opengl" | "vulkan"
     public boolean vsync = true;         // GL swap interval; Vulkan present mode
+    public boolean atmosphericFog = true;
+    public boolean directionalLighting = true;
+    public boolean waterEffects = true;
+    // 0 off, 1 low (1024/48), 2 medium (1536/72), 3 high (2048/96)
+    public int sunShadows = 1;
+    public int antiAliasingSamples = 2;  // OpenGL/Vulkan framebuffer; restart
     public final Map<String, Integer> binds = new HashMap<>(DEFAULT_BINDS);
 
     private File file;
@@ -57,6 +63,12 @@ public final class Settings {
             if (r != null && (r.equals("opengl") || r.equals("vulkan"))) renderer = r;
             String v = p.getProperty("vsync");
             if (v != null) vsync = Boolean.parseBoolean(v);
+            atmosphericFog = Boolean.parseBoolean(p.getProperty("atmosphericFog", "true"));
+            directionalLighting = Boolean.parseBoolean(p.getProperty("directionalLighting", "true"));
+            waterEffects = Boolean.parseBoolean(p.getProperty("waterEffects", "true"));
+            sunShadows = clampInt(parseInt(p, "sunShadows", sunShadows), 0, 3);
+            int samples = parseInt(p, "antiAliasingSamples", antiAliasingSamples);
+            antiAliasingSamples = samples == 2 || samples == 4 || samples == 8 ? samples : 0;
             for (String action : DEFAULT_BINDS.keySet()) {
                 int code = parseInt(p, "bind." + action, DEFAULT_BINDS.get(action));
                 binds.put(action, code);
@@ -78,6 +90,11 @@ public final class Settings {
         p.setProperty("volume", String.valueOf(volume));
         p.setProperty("renderer", renderer);
         p.setProperty("vsync", String.valueOf(vsync));
+        p.setProperty("atmosphericFog", String.valueOf(atmosphericFog));
+        p.setProperty("directionalLighting", String.valueOf(directionalLighting));
+        p.setProperty("waterEffects", String.valueOf(waterEffects));
+        p.setProperty("sunShadows", String.valueOf(sunShadows));
+        p.setProperty("antiAliasingSamples", String.valueOf(antiAliasingSamples));
         for (Map.Entry<String, Integer> e : binds.entrySet()) {
             p.setProperty("bind." + e.getKey(), String.valueOf(e.getValue()));
         }

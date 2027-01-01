@@ -1,6 +1,9 @@
 package net.openvoxel.engine.rendering;
 
 import net.openvoxel.engine.VoxelEngine;
+import net.openvoxel.engine.Settings;
+import net.openvoxel.engine.gfx.Gfx;
+import net.openvoxel.engine.gfx.OpenGLGfx;
 import net.openvoxel.engine.input.InputHandler;
 import net.openvoxel.engine.rendering.FaceRenderer.FaceDirection;
 import net.openvoxel.engine.world.Chunk;
@@ -24,9 +27,25 @@ public class Renderer {
     private final Camera camera;
 
     private ShaderProgram shader;
-    /** Discard-enabled variant for the cutout (foliage) and translucent passes. */
-    private ShaderProgram cutoutShader;
+    /** Discard-enabled cutout program; translucent water/glass have their own material path. */
+    private ShaderProgram cutoutShader, transShader;
     private ShaderProgram skyShader;
+    private SunShadowMap sunMap;
+    private ShaderProgram depthShader, depthCutoutShader;
+    private final DrawPlan shadowOpaque = new DrawPlan(), shadowCutout = new DrawPlan();
+    private final ArrayList<ChunkMesh> shadowCasters = new ArrayList<>(256);
+    private final Matrix4f cachedLightVP = new Matrix4f(), lightVP = new Matrix4f();
+    private final FrustumIntersection lightFrustum = new FrustumIntersection();
+    private long shadowLastNs, shadowMeshRevision = -1, shadowPlanRevision;
+    private double shadowX, shadowY, shadowZ;
+    private int shadowSunStep;
+    private int shadowQuality, shadowFailedQuality;
+    private boolean shadowReady;
+    // vRelativePos is relative to the player's eye. The third-person view
+    // additionally translates the real rendering eye by this offset.
+    private final org.joml.Vector3f viewEye = new org.joml.Vector3f();
+    private Block viewedLiquid;
+    private float viewedLiquidDepth;
     private ShaderProgram overlayShader;
 
     private net.openvoxel.engine.gfx.GfxMesh skyMesh;
@@ -37,20 +56,87 @@ public class Renderer {
     private final Matrix4f tmpModel = new Matrix4f();
 
     /** Visible chunks collected during the scan, drawn grouped by texture. */
+    private final ArrayList<ChunkMesh> visibilityCandidates = new ArrayList<>(2048);
+    private final VisibilityGuard visibilityGuard = new VisibilityGuard();
+    private final TerrainOcclusion terrainOcclusion = new TerrainOcclusion();
+    private static final boolean GUARD_ENABLED = !Boolean.getBoolean("openvoxel.disableVisibilityGuard");
+    private static final boolean OCCLUSION_ENABLED = !Boolean.getBoolean("openvoxel.disableTerrainOcclusion");
+    private boolean guardActive;
     private final java.util.ArrayList<ChunkMesh> visibleOpaque = new java.util.ArrayList<>(1024);
     private final java.util.ArrayList<ChunkMesh> visibleTrans = new java.util.ArrayList<>(256);
     private final java.util.ArrayList<ChunkMesh> visibleCutout = new java.util.ArrayList<>(256);
-    /** Flood-fill scratch: visit stamps and the BFS queue (relative chunk
-     *  offsets within the render radius). Grown on demand. */
-    private int[] fillVisit = new int[0];
-    private int[] fillQx = new int[0];
-    private int[] fillQz = new int[0];
-    private int fillStamp = 0;
-    private static final int[] FILL_DX = {0, 0, -1, 1};
-    private static final int[] FILL_DZ = {-1, 1, 0, 0};
-    private final java.util.ArrayList<Texture> groupTex = new java.util.ArrayList<>(4);
-    private final java.util.ArrayList<java.util.ArrayList<net.openvoxel.engine.gfx.GfxMesh>> groupMesh =
-            new java.util.ArrayList<>(4);
+    private final DrawPlan opaquePlan = new DrawPlan();
+    private final DrawPlan cutoutPlan = new DrawPlan();
+    private final DrawPlan transPlan = new DrawPlan();
+    private long drawPlanRevision;
+
+    private static final class DrawGroup {
+        Texture texture;
+        final ArrayList<net.openvoxel.engine.gfx.GfxMesh> meshes = new ArrayList<>(64);
+    }
+    private static final class DrawPlan {
+        final ArrayList<DrawGroup> groups = new ArrayList<>(4);
+        int count, draws;
+        long verts;
+        long revision;
+        void rebuild(List<ChunkMesh> visible, int kind, long rev) {
+            for (int i = 0; i < count; i++) groups.get(i).meshes.clear();
+            count = draws = 0; verts = 0; revision = rev;
+            for (int mi = 0; mi < visible.size(); mi++) {
+                ChunkMesh m = visible.get(mi);
+                List<ChunkMesh.Batch> batches = kind == 2 ? m.transBatches()
+                        : kind == 1 ? m.cutoutBatches() : m.opaqueBatches();
+                for (int bi = 0; bi < batches.size(); bi++) {
+                    ChunkMesh.Batch b = batches.get(bi);
+                    if (b.vertexCount <= 0) continue;
+                    int at = count;
+                    if (kind == 2) { // consecutive runs only: preserve blending order
+                        if (count > 0 && groups.get(count - 1).texture == b.texture) at = count - 1;
+                    } else {
+                        for (int i = 0; i < count; i++) if (groups.get(i).texture == b.texture) { at = i; break; }
+                    }
+                    if (at == count) {
+                        if (groups.size() == count) groups.add(new DrawGroup());
+                        groups.get(count).texture = b.texture;
+                        count++;
+                    }
+                    groups.get(at).meshes.add(b.mesh);
+                    verts += b.vertexCount; draws++;
+                }
+            }
+        }
+        void draw(int kind, ShaderProgram program) {
+            net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+            RenderStats.frameVerts += verts;
+            if (kind == 2) { RenderStats.frameVertsTrans += verts; RenderStats.transDraws += draws; }
+            else {
+                RenderStats.drawCalls += draws;
+                if (kind == 1) RenderStats.frameVertsCutout += verts;
+                else RenderStats.frameVertsOpaque += verts;
+            }
+            for (int i = 0; i < count; i++) {
+                DrawGroup g = groups.get(i);
+                ChunkMesh.bindForDraw(g.texture, program.handle());
+                gfx.drawMeshBatch(ChunkMesh.PACKED, g.meshes, revision);
+            }
+        }
+        void drawDepth(ShaderProgram program, boolean cutout) {
+            Gfx gfx = Gfx.get();
+            for (int i = 0; i < count; i++) {
+                DrawGroup g = groups.get(i);
+                if (cutout) ChunkMesh.bindForDraw(g.texture, program.handle());
+                gfx.drawMeshBatch(ChunkMesh.PACKED, g.meshes, revision);
+            }
+        }
+        void dispose() {
+            net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
+            for (DrawGroup g : groups) {
+                gfx.releaseDrawBatch(g.meshes);
+                g.meshes.clear(); g.texture = null;
+            }
+            groups.clear(); count = draws = 0; verts = 0;
+        }
+    }
     private final Matrix4f tmpProjView = new Matrix4f();
     private static final org.joml.Vector3f REL_PLAYER_POS =
             new org.joml.Vector3f(0f, (float) -Camera.EYE_OFFSET, 0f);
@@ -62,6 +148,14 @@ public class Renderer {
             java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
     private final LongObjectHashMap<ChunkMesh> meshCache = new LongObjectHashMap<>(2048);
+    private final TerrainMeshBudget terrainBudget=new TerrainMeshBudget();
+    private final LongOpenHashSet budgetBlocked=new LongOpenHashSet();
+    private long lastRadiusGrowth;
+    private volatile long meshPauseUntilNs;
+    private final java.util.concurrent.atomic.AtomicBoolean meshMemoryPressure=new java.util.concurrent.atomic.AtomicBoolean();
+    private final Matrix4f lastBuildView=new Matrix4f();
+    private boolean buildViewValid;
+    private double prefetchX,prefetchY,prefetchZ;
 
     // Dense mirror of meshCache for the per-frame scan. The scan visits
     // ~16.6k chunks in distance order, and a hash probe per chunk cost
@@ -79,13 +173,50 @@ public class Renderer {
     private final float[] gridMinY = new float[GRID * GRID];
     private final float[] gridMaxY = new float[GRID * GRID];
 
-    // Build candidates collected by the scan (loaded but unmeshed), sorted
-    // by squared distance so the nearest get built first.
-    private static final int MAX_SCAN_CELLS = (GRID * GRID);
-    private final Chunk[] candChunk = new Chunk[MAX_SCAN_CELLS];
-    private final int[] candCx = new int[MAX_SCAN_CELLS];
-    private final int[] candCz = new int[MAX_SCAN_CELLS];
-    private final long[] candSort = new long[MAX_SCAN_CELLS];
+    // 8x8 chunk clusters in the toroidal grid. Bounds are recomputed only
+    // on mesh publication/eviction, not on camera movement.
+    private static final int REGION_SHIFT = 3;
+    private static final int REGION_SIZE = 1 << REGION_SHIFT;
+    private static final int REGION_GRID = GRID / REGION_SIZE;
+    private final float[] regionMinY = new float[REGION_GRID * REGION_GRID];
+    private final float[] regionMaxY = new float[REGION_GRID * REGION_GRID];
+    private final boolean[] regionPresent = new boolean[REGION_GRID * REGION_GRID];
+    private long meshRevision, visibleRevision = -1;
+    private double visibleX, visibleY, visibleZ;
+    private int visibleRadius;
+    private final Matrix4f visibleProjectionView = new Matrix4f();
+    private int visibleTested, visibleDrawn, visibleOccluded, visibleCoverage;
+    private int buildRadius = -1, buildCamX, buildCamZ;
+    private int[] buildOffsets = new int[0];
+    private int buildCursor;
+    private long nextBuildSearchNs;
+    private int evictX = Integer.MIN_VALUE, evictZ, evictRadius = -1;
+    private volatile long meshEpoch;
+    private volatile boolean closing;
+
+    private int regionIndex(int rx, int rz) {
+        return ((rx & (REGION_GRID - 1)) * REGION_GRID) | (rz & (REGION_GRID - 1));
+    }
+
+    private void updateRegion(int cx, int cz) {
+        int rx = cx >> REGION_SHIFT, rz = cz >> REGION_SHIFT;
+        int ri = regionIndex(rx, rz);
+        float lo = Float.POSITIVE_INFINITY, hi = Float.NEGATIVE_INFINITY;
+        int gx = (rx << REGION_SHIFT) & GRID_MASK;
+        int gz = (rz << REGION_SHIFT) & GRID_MASK;
+        for (int x = gx; x < gx + REGION_SIZE; x++) {
+            int i = x * GRID + gz;
+            for (int z = 0; z < REGION_SIZE; z++, i++) {
+                ChunkMesh m = meshGrid[i];
+                if (m == null || !m.hasGeometry()) continue;
+                lo = Math.min(lo, gridMinY[i]);
+                hi = Math.max(hi, gridMaxY[i]);
+            }
+        }
+        regionPresent[ri] = lo <= hi;
+        regionMinY[ri] = lo;
+        regionMaxY[ri] = hi;
+    }
 
     private static int gridIndex(int cx, int cz) {
         return ((cx & GRID_MASK) << 8) | (cz & GRID_MASK);
@@ -96,12 +227,16 @@ public class Renderer {
         meshGridKey[i] = key;
         gridMinY[i] = m.minY();
         gridMaxY[i] = m.maxY();
+        meshRevision++;
+        updateRegion((int)(key >> 32), (int)key);
     }
     private void gridRemove(long key) {
         int i = gridIndex((int) (key >> 32), (int) (key & 0xFFFFFFFFL));
         if (meshGridKey[i] == key) {
             meshGrid[i] = null;
             meshGridKey[i] = GRID_EMPTY_KEY;
+            meshRevision++;
+            updateRegion((int)(key >> 32), (int)key);
         }
     }
     private static final long GRID_EMPTY_KEY = Long.MIN_VALUE;
@@ -120,11 +255,11 @@ public class Renderer {
     private final LongOpenHashSet dirtyAgainGen = new LongOpenHashSet();
     private final LongOpenHashSet dirtyAgainEdit = new LongOpenHashSet();
 
-    private final Map<Long, int[]> uploadedLightVersions = new HashMap<>();
+    private final LongObjectHashMap<int[]> uploadedLightVersions = new LongObjectHashMap<>(2048);
 
     private final AtomicInteger mesherThreadSeq = new AtomicInteger();
     private final ExecutorService mesherPool = Executors.newFixedThreadPool(
-            Math.max(1, Runtime.getRuntime().availableProcessors() / 2), r -> {
+            Math.max(1, Math.min(8, (Runtime.getRuntime().availableProcessors() - 1) / 2)), r -> {
         Thread t = new Thread(r, "chunk-mesher-" + mesherThreadSeq.incrementAndGet());
         t.setDaemon(true);
         return t;
@@ -140,15 +275,15 @@ public class Renderer {
 
     private static final float DRAIN_BUDGET_MS = 1.0f;
     private static final int MAX_BUILDS_PER_FRAME = 2;
-    private static final int MAX_PENDING_MESHES = 48;
+    private static final int MAX_PENDING_MESHES = 32;
     private final ConcurrentLinkedQueue<Long> deferredInvalidations = new ConcurrentLinkedQueue<>();
-    private final Set<Long> deferredInvalidationSet = ConcurrentHashMap.newKeySet();
+    private final LongOpenHashSet deferredInvalidationSet = new LongOpenHashSet();
     private final java.util.concurrent.Semaphore genMeshPermits =
             new java.util.concurrent.Semaphore(MAX_PENDING_MESHES);
+    private static final int MAX_EDIT_MESHES=6;
+    private final java.util.concurrent.Semaphore editMeshPermits=new java.util.concurrent.Semaphore(MAX_EDIT_MESHES);
     private long lastDrainNanos;
     private volatile int camChunkX, camChunkZ, renderRadiusCached;
-    private long lastSlowLogNanos;
-    private long lastGcCountSeen;
 
     private final OutlineRenderer outline = new OutlineRenderer();
     private boolean showChunkBorders = false;
@@ -201,12 +336,16 @@ public class Renderer {
         final int cx, cz;
         final ChunkMesher.Result result;
         final boolean genPermit;
-        PendingMesh(long key, int cx, int cz, ChunkMesher.Result result, boolean genPermit) {
+        final Chunk source;
+        final long epoch;
+        PendingMesh(long key, int cx, int cz, ChunkMesher.Result result, boolean genPermit, Chunk source, long epoch) {
             this.key = key;
             this.cx = cx;
             this.cz = cz;
             this.result = result;
             this.genPermit = genPermit;
+            this.source = source;
+            this.epoch = epoch;
         }
     }
 
@@ -222,10 +361,7 @@ public class Renderer {
         setupSkybox();
         setupUnderwaterOverlay();
         outline.init();
-        if (net.openvoxel.engine.gfx.Gfx.get() instanceof net.openvoxel.engine.gfx.OpenGLGfx) {
-            ((net.openvoxel.engine.gfx.OpenGLGfx) net.openvoxel.engine.gfx.Gfx.get())
-                    .warmMeshPool(ChunkMesh.PACKED, 1536);
-        }
+
     }
 
     private static float dayAmount(float t) {
@@ -240,16 +376,39 @@ public class Renderer {
     }
 
     private void setupShaders() {
-        shader = new ShaderProgram(ShaderSources.CHUNK_VERT, ShaderSources.CHUNK_FRAG);
+        boolean shadows = Gfx.get() instanceof OpenGLGfx
+                || (Gfx.get() instanceof net.openvoxel.engine.gfx.VulkanGfx
+                && ((net.openvoxel.engine.gfx.VulkanGfx) Gfx.get()).supportsSunShadows());
+        shader = new ShaderProgram(ShaderSources.CHUNK_VERT, shadows ? ShaderSources.CHUNK_FRAG_SHADOW : ShaderSources.CHUNK_FRAG);
         cutoutShader = new ShaderProgram(ShaderSources.CHUNK_VERT, ShaderSources.CHUNK_FRAG_CUTOUT);
+        transShader = new ShaderProgram(ShaderSources.CHUNK_VERT, shadows ? ShaderSources.CHUNK_FRAG_TRANSLUCENT_SHADOW : ShaderSources.CHUNK_FRAG_TRANSLUCENT);
+        if (shadows) {
+            sunMap = new SunShadowMap();
+            depthShader = new ShaderProgram(ShaderSources.CHUNK_VERT, ShaderSources.SHADOW_DEPTH);
+            depthCutoutShader = new ShaderProgram(ShaderSources.CHUNK_VERT, ShaderSources.SHADOW_DEPTH_CUTOUT);
+        }
         cloudShader = new ShaderProgram(ShaderSources.CLOUD_VERT, ShaderSources.CLOUD_FRAG);
     }
 
     private void cacheUniforms() {
         shader.use();
         shader.uniform1i("blockTexture", 0);
+        if (sunMap != null) shader.uniform1i("shadowMap", 1);
+        float edgeStrength = 0.16f;
+        try {
+            float value = Float.parseFloat(System.getProperty("openvoxel.blockEdgeStrength", "0.16"));
+            if (Float.isFinite(value)) edgeStrength = Math.max(0f, Math.min(0.4f, value));
+        } catch (NumberFormatException ignored) {}
+        shader.uniform1f("uBlockEdgeStrength", edgeStrength);
         cutoutShader.use();
         cutoutShader.uniform1i("blockTexture", 0);
+        transShader.use();
+        transShader.uniform1i("blockTexture", 0);
+        if (sunMap != null) {
+            transShader.uniform1i("shadowMap", 1);
+            depthCutoutShader.use();
+            depthCutoutShader.uniform1i("blockTexture", 0);
+        }
         net.openvoxel.engine.gfx.Gfx.get().useProgram(null);
     }
 
@@ -345,27 +504,52 @@ public class Renderer {
         long t0 = System.nanoTime();
         int cameraChunkX = (int) Math.floor(camera.getPosition().x) >> 4;
         int cameraChunkZ = (int) Math.floor(camera.getPosition().z) >> 4;
-        int renderRadius = camera.getRenderDistance();
+        int requestedRadius = camera.getRenderDistance();
+        if(terrainBudget.limit==0){
+            Gfx gfx=Gfx.get();
+            terrainBudget.configure(gfx instanceof OpenGLGfx?((OpenGLGfx)gfx).terrainArenaCapacity():0);
+        }
+        if(terrainBudget.requested!=requestedRadius)budgetBlocked.clear();
+        terrainBudget.request(requestedRadius);
+        long budgetNow=System.nanoTime();
+        if(terrainBudget.limited()&&terrainBudget.used<terrainBudget.limit*55/100
+                &&budgetNow-lastRadiusGrowth>5_000_000_000L){
+            terrainBudget.radius=Math.min(requestedRadius,terrainBudget.radius+2);
+            lastRadiusGrowth=budgetNow;budgetBlocked.clear();
+        }
+        int renderRadius=terrainBudget.radius;
         this.camChunkX = cameraChunkX;
         this.camChunkZ = cameraChunkZ;
         this.renderRadiusCached = renderRadius;
+        // Retire the previous window before uploading its replacement.
+        evictOutside(cameraChunkX,cameraChunkZ,renderRadius);
 
         net.openvoxel.engine.gfx.Gfx.get().clear(true, true);
 
-        drawSkybox();
         shader.use();
 
         Matrix4f projection = camera.getProjectionMatrix();
         Matrix4f view = camera.getViewMatrix();
+        if (camera.isThirdPerson()) view.origin(viewEye);
+        else viewEye.zero();
+        double eyeX = camera.getPosition().x + viewEye.x;
+        double eyeY = camera.getPosition().y + Camera.EYE_OFFSET + viewEye.y;
+        double eyeZ = camera.getPosition().z + viewEye.z;
+        viewedLiquid = LiquidView.at(world, eyeX, eyeY, eyeZ);
+        viewedLiquidDepth = LiquidView.depth(world, viewedLiquid, eyeX, eyeY, eyeZ);
 
-        matBuffer.clear(); projection.get(matBuffer);
-        shader.uniformMatrix4("projection", matBuffer);
-
-        matBuffer.clear(); view.get(matBuffer);
-        shader.uniformMatrix4("view", matBuffer);
-
+        projection.mul(view, tmpProjView);
         FrustumIntersection frustum = tmpFrustum;
-        frustum.set(projection.mul(view, tmpProjView));
+        frustum.set(tmpProjView);
+        if(meshMemoryPressure.getAndSet(false)){
+            ChunkMesher.trimArrayPool();
+            terrainBudget.limit=Math.max(16L<<20,terrainBudget.limit*3/4);
+            reduceTerrainRadius(cameraChunkX,cameraChunkZ,pack(cameraChunkX,cameraChunkZ),0);
+            renderRadius=terrainBudget.radius;renderRadiusCached=renderRadius;
+        }
+        prefetchX=camera.getPosition().x;prefetchY=camera.getPosition().y;prefetchZ=camera.getPosition().z;
+        matBuffer.clear(); tmpProjView.get(matBuffer);
+        shader.uniformMatrix4("projectionView", matBuffer);
 
         float day = dayAmount(SkyState.timeOfDay01());
         float overcast = SkyState.cloudCover();
@@ -376,11 +560,13 @@ public class Renderer {
         // glUniform* writes to the CURRENTLY BOUND program, so the cutout
         // shader's uniforms must be set while it is bound.
         cutoutShader.use();
-        matBuffer.clear(); projection.get(matBuffer);
-        cutoutShader.uniformMatrix4("projection", matBuffer);
-        matBuffer.clear(); view.get(matBuffer);
-        cutoutShader.uniformMatrix4("view", matBuffer);
+        matBuffer.clear(); tmpProjView.get(matBuffer);
+        cutoutShader.uniformMatrix4("projectionView", matBuffer);
         cutoutShader.uniform1f("uDayFactor", effDay);
+        transShader.use();
+        matBuffer.clear(); tmpProjView.get(matBuffer);
+        transShader.uniformMatrix4("projectionView", matBuffer);
+        transShader.uniform1f("uDayFactor", effDay);
         shader.use();
         RenderStats.ms[RenderStats.SKY] = (System.nanoTime() - t0) / 1_000_000f;
 
@@ -395,6 +581,7 @@ public class Renderer {
         int invalidated = 0;
         int uploads = 0;
         while (uploads < MAX_UPLOADS_PER_FRAME) {
+            if(Gfx.get() instanceof OpenGLGfx&&((OpenGLGfx)Gfx.get()).terrainUploadBackpressured())break;
             if (uploads > 0
                     && (System.nanoTime() - tDrain0) / 1_000_000f >= DRAIN_BUDGET_MS) {
                 break;
@@ -403,113 +590,76 @@ public class Renderer {
             if (pm == null) pm = pendingUpdates.poll();
             if (pm == null) break;
             uploads++;
+            if (pm.epoch != meshEpoch || pm.source != world.getChunkIfLoaded(pm.cx, pm.cz)
+                    || TerrainMeshBudget.distance(pm.key,cameraChunkX,cameraChunkZ)>terrainBudget.radius) {
+                discardPending(pm);
+                if (pm.epoch == meshEpoch) {
+                    meshStates.remove(pm.key);
+                    dirtyAgainGen.remove(pm.key);
+                    dirtyAgainEdit.remove(pm.key);
+                }
+                continue;
+            }
             ChunkMesh mesh = null;
             boolean arraysReleased = false, permitReleased = false;
             try {
 
             long tUp0 = System.nanoTime();
-            net.openvoxel.engine.gfx.OpenGLGfx.uploadDeferred = false;
-
-            ChunkMesh oldMesh = meshCache.remove(pm.key);
-            gridRemove(pm.key);
-            long tDel0 = System.nanoTime();
-            if (oldMesh != null) oldMesh.delete();
-            float delMs = (System.nanoTime() - tDel0) / 1_000_000f;
-            if (delMs > RenderStats.drainDelMaxMs) RenderStats.drainDelMaxMs = delMs;
-            long cpu0 = RenderStats.threadCpuNow();
-            float addWholePre = RenderStats.drainAddWholeMs;
-
-            float createPre = RenderStats.drainCreateMs;
-            float copyPre = RenderStats.drainCopyMs;
-            float upWholePre = RenderStats.drainUploadWholeMs;
-            float allocPre = RenderStats.drainAllocMs;
-            float attribPre = RenderStats.drainAttribMs;
-            float subPre = RenderStats.drainSubMs;
-        float flushPre = RenderStats.drainFlushMs;
-        long bytesPre = RenderStats.drainBytes;
-        float legAPre = RenderStats.drainLegAllocMs;
-        float legSPre = RenderStats.drainLegSubMs;
-            long tCtor0 = System.nanoTime();
-            mesh = new ChunkMesh();
-            float ctorMs = (System.nanoTime() - tCtor0) / 1_000_000f;
-            RenderStats.drainCtorMs += ctorMs;
-            if (ctorMs > RenderStats.drainCtorMaxMs) RenderStats.drainCtorMaxMs = ctorMs;
-        for (ChunkMesher.Piece p : pm.result.opaque) {
-            mesh.addOpaque(p.texture, p.verts);
-        }
-        for (ChunkMesher.Piece p : pm.result.translucent) {
-            mesh.addTranslucent(p.texture, p.verts);
-        }
-        for (ChunkMesher.Piece p : pm.result.cutout) {
-            mesh.addCutout(p.texture, p.verts);
-        }
-            long tAddsEnd = System.nanoTime();
-
-            float midMs = (tAddsEnd - tDel0) / 1_000_000f - delMs;
-            RenderStats.drainMidMs += midMs;
-            if (midMs > RenderStats.drainMidMaxMs) RenderStats.drainMidMaxMs = midMs;
-
-            float iterResid = midMs - ctorMs - (RenderStats.drainAddWholeMs - addWholePre);
-            if (iterResid > RenderStats.drainIterResidMaxMs) RenderStats.drainIterResidMaxMs = iterResid;
-
-            float midCpuMs = (RenderStats.threadCpuNow() - cpu0) / 1_000_000f;
-            RenderStats.drainMidCpuMs += midCpuMs;
-            if (midCpuMs > RenderStats.drainMidCpuMaxMs) RenderStats.drainMidCpuMaxMs = midCpuMs;
-            if (net.openvoxel.engine.gfx.OpenGLGfx.uploadDeferred) {
-
-                mesh.delete();
-                pendingUpdates.add(pm);
-                break;
+            ChunkMesh oldMesh = meshCache.get(pm.key);
+            if(oldMesh==null&&!wantedMesh(pm.cx,pm.cz,pm.result.minY,pm.result.maxY)){
+                discardPending(pm);arraysReleased=true;permitReleased=true;
+                meshStates.remove(pm.key);dirtyAgainGen.remove(pm.key);dirtyAgainEdit.remove(pm.key);
+                continue;
             }
+            long cost=TerrainMeshBudget.cost(pm.result);
+            long oldCost=oldMesh==null?0:oldMesh.residentBytes;
+            if(!terrainBudget.fits(oldCost,cost)){
+                // Old directions remain cached until actual memory pressure.
+                // Prefer evicting far off-screen geometry to shortening view.
+                if(TerrainMeshBudget.directional(terrainBudget.requested))evictOffscreen(pm.key);
+            }
+            if(!terrainBudget.fits(oldCost,cost)){
+                reduceTerrainRadius(cameraChunkX,cameraChunkZ,pm.key,cost-oldCost);
+                renderRadius=terrainBudget.radius;
+                renderRadiusCached=renderRadius;
+                oldMesh=meshCache.get(pm.key);
+                oldCost=oldMesh==null?0:oldMesh.residentBytes;
+                if(TerrainMeshBudget.distance(pm.key,cameraChunkX,cameraChunkZ)>renderRadius
+                        ||!terrainBudget.fits(oldCost,cost)){
+                    if(TerrainMeshBudget.distance(pm.key,cameraChunkX,cameraChunkZ)<=renderRadius)
+                        budgetBlocked.add(pm.key);
+                    discardPending(pm);arraysReleased=true;permitReleased=true;
+                    meshStates.remove(pm.key);dirtyAgainGen.remove(pm.key);dirtyAgainEdit.remove(pm.key);
+                    continue;
+                }
+            }
+            mesh = new ChunkMesh();
+            mesh.residentBytes=cost;
+            for (ChunkMesher.Piece piece : pm.result.opaque) mesh.addOpaque(piece.texture, piece.verts);
+            for (ChunkMesher.Piece piece : pm.result.cutout) mesh.addCutout(piece.texture, piece.verts);
+            for (ChunkMesher.Piece piece : pm.result.translucent) mesh.addTranslucent(piece.texture, piece.verts);
             mesh.setBounds(pm.result.minY, pm.result.maxY);
-        mesh.setSolid(pm.result.solid);
+            mesh.setSolid(pm.result.solid);
+            mesh.chunkX = pm.cx; mesh.chunkZ = pm.cz;
+            mesh.occluders = pm.result.occluders;
+            mesh.blockVersionAtBuild = pm.result.blockVersionAtBuild;
 
+            // Publish the new mesh before retiring the old one. A failed
+            // upload cannot make a previously rendered chunk disappear.
+            meshCache.put(pm.key, mesh);
+            terrainBudget.used+=cost-oldCost;
+            gridPut(pm.key, mesh);
+            if (oldMesh != null) oldMesh.delete();
             ChunkMesher.releaseMeshArrays(pm.result);
             arraysReleased = true;
-            if (pm.genPermit) genMeshPermits.release();
+            releasePermit(pm.genPermit);
             permitReleased = true;
             float upMs = (System.nanoTime() - tUp0) / 1_000_000f;
-            float tailMs = upMs - midMs - delMs;
-            RenderStats.drainTailMs += tailMs;
-            if (tailMs > RenderStats.drainTailMaxMs) RenderStats.drainTailMaxMs = tailMs;
             RenderStats.drainUpMs += upMs;
-            if (upMs > RenderStats.drainUpMaxMs) RenderStats.drainUpMaxMs = upMs;
+            RenderStats.drainUpMaxMs = Math.max(RenderStats.drainUpMaxMs, upMs);
             RenderStats.drainUploads++;
-            meshCache.put(pm.key, mesh);
-        gridPut(pm.key, mesh);
-            mesh.blockVersionAtBuild = pm.result.blockVersionAtBuild;
             meshStates.remove(pm.key);
             consumeDirtyAgain(pm.key, pm.cx, pm.cz);
-
-            if (delMs + upMs > 5f && tDrain0 - lastSlowLogNanos > 1_000_000_000L) {
-                lastSlowLogNanos = tDrain0;
-                long gcNow = 0;
-                for (java.lang.management.GarbageCollectorMXBean b
-                        : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
-                    long c = b.getCollectionCount();
-                    if (c >= 0) gcNow += c;
-                }
-                System.err.println(String.format(
-                        "[renderer] slow drain iter %.1fms: delete=%.1f upload=%.1f"
-                        + " [create=%.1f copy=%.1f upW=%.1f alloc=%.1f"
-            + " attrib=%.1f sub=%.1f flush=%.1f mid=%.1f tail=%.1f midcpu=%.1f"
-            + " ctor=%.1f glue=%.1f bytes=%d legA=%.1f legS=%.1f]"
-                        + " gcDelta=%d chunk=%d,%d",
-                        delMs + upMs, delMs, upMs,
-                        RenderStats.drainCreateMs - createPre,
-                        RenderStats.drainCopyMs - copyPre,
-                        RenderStats.drainUploadWholeMs - upWholePre,
-                        RenderStats.drainAllocMs - allocPre,
-                        RenderStats.drainAttribMs - attribPre,
-                        RenderStats.drainSubMs - subPre,
-            RenderStats.drainFlushMs - flushPre,
-            midMs, tailMs, midCpuMs, ctorMs, iterResid,
-            RenderStats.drainBytes - bytesPre,
-            RenderStats.drainLegAllocMs - legAPre,
-            RenderStats.drainLegSubMs - legSPre,
-                        gcNow - lastGcCountSeen, pm.cx, pm.cz));
-                lastGcCountSeen = gcNow;
-            }
 
             for (int i = 0; i < 4; i++) {
                 Chunk nb = world.getChunkIfLoaded(pm.cx + NB[i][0], pm.cz + NB[i][1]);
@@ -524,9 +674,21 @@ public class Renderer {
                 }
             }
 
-            int[] selfRec = new int[8];
+            // A diagonal arrival/change may affect real edges at chunk
+            // corners. Track that at mesh publication, never per frame.
+            for (int i=0;i<4;i++) {
+                int[] d=ChunkMesher.DIAGONALS[i];
+                Chunk nb=world.getChunkIfLoaded(pm.cx+d[0],pm.cz+d[1]);
+                if (ChunkMesher.edgeNeighborVersion(nb)!=pm.result.diagonalBlockVersions[i]) {
+                    invalidateChunk(pm.cx,pm.cz);
+                    invalidated++;
+                    break;
+                }
+            }
+            int[] selfRec = new int[12];
             System.arraycopy(pm.result.neighborLightVersions, 0, selfRec, 0, 4);
             System.arraycopy(pm.result.neighborBlockVersions, 0, selfRec, 4, 4);
+            System.arraycopy(pm.result.diagonalBlockVersions, 0, selfRec, 8, 4);
             uploadedLightVersions.put(pm.key, selfRec);
             Chunk self = world.getChunkIfLoaded(pm.cx, pm.cz);
             int selfVersion = (self != null) ? self.skylightVersion() : -1;
@@ -540,6 +702,14 @@ public class Renderer {
                     invalidated++;
                 }
             }
+            for (int i=0;i<4;i++) {
+                int[] d=ChunkMesher.DIAGONALS[i];
+                int[] rec=uploadedLightVersions.get(pack(pm.cx+d[0],pm.cz+d[1]));
+                if (rec!=null && rec.length>=12 && rec[8+3-i]!=ChunkMesher.edgeNeighborVersion(self)) {
+                    invalidateChunk(pm.cx+d[0],pm.cz+d[1]);
+                    invalidated++;
+                }
+            }
             } catch (Throwable t) {
 
                 System.err.println("[renderer] drain iteration FAILED for chunk "
@@ -549,28 +719,42 @@ public class Renderer {
 
                     if (mesh != null && meshCache.get(pm.key) != mesh) mesh.delete();
                 } catch (Throwable ignored) { }
-                if (pm.genPermit && !permitReleased) {
-                    try { genMeshPermits.release(); } catch (Throwable ignored) { }
-                }
+                if (!permitReleased) releasePermit(pm.genPermit);
                 if (!arraysReleased) {
                     try { ChunkMesher.releaseMeshArrays(pm.result); } catch (Throwable ignored) { }
                 }
                 meshStates.remove(pm.key);
-                if (deferredInvalidationSet.add(pm.key)) deferredInvalidations.add(pm.key);
+                if(t instanceof OpenGLGfx.MeshMemoryException){
+                    terrainBudget.limit=Math.max(16L<<20,Math.min(terrainBudget.limit*3/4,terrainBudget.used*85/100));
+                    reduceTerrainRadius(cameraChunkX,cameraChunkZ,pm.key,0);
+                    renderRadius=terrainBudget.radius;renderRadiusCached=renderRadius;
+                    budgetBlocked.add(pm.key);
+                    System.err.println("[renderer] GPU allocation pressure; lowered terrain budget to "+(terrainBudget.limit>>20)+" MiB");
+                }else if(t instanceof OutOfMemoryError){
+                    meshMemoryPressure.set(true);
+                    meshPauseUntilNs=System.nanoTime()+2_000_000_000L;
+                    budgetBlocked.add(pm.key);ChunkMesher.trimArrayPool();
+                }else if(deferredInvalidationSet.add(pm.key))deferredInvalidations.add(pm.key);
             }
         }
-        while (true) {
+        int deferredBudget = Math.min(64, deferredInvalidationSet.size());
+        while (deferredBudget-- > 0 && genMeshPermits.availablePermits() > 0
+                && System.nanoTime() - tDrain0 < 2_000_000L) {
             Long key = deferredInvalidations.poll();
             if (key == null) break;
             long k = key;
             int dcx = (int) (k >>> 32);
             int dcz = (int) k;
             Chunk dchunk = world.getChunkIfLoaded(dcx, dcz);
-            if (dchunk == null) { deferredInvalidationSet.remove(k); continue; }
+            if (dchunk == null || TerrainMeshBudget.distance(k,cameraChunkX,cameraChunkZ)>terrainBudget.radius
+                    || budgetBlocked.contains(k)) { deferredInvalidationSet.remove(k); continue; }
+            if(meshCache.get(k)==null&&!wantedMesh(dcx,dcz,dchunk.minBlockY(),dchunk.maxBlockY())){
+                deferredInvalidationSet.remove(k);continue;
+            }
             if (!neighborsReady(dcx, dcz)) {
 
                 deferredInvalidations.add(key);
-                break;
+                continue;
             }
             if (!meshStates.add(k)) {
                 dirtyAgainGen.add(k);
@@ -584,26 +768,23 @@ public class Renderer {
             }
             deferredInvalidationSet.remove(k);
         }
-        // One flush for every store write this drain, instead of one per
-        // mesh: each glFlushMappedBufferRange syncs with the in-flight
-        // frame (20-44ms measured per write).
-        net.openvoxel.engine.gfx.OpenGLGfx.flushPersistPending();
         tDrain1 = System.nanoTime();
         RenderStats.ms[RenderStats.DRAIN] = (tDrain1 - tDrain0) / 1_000_000f;
         RenderStats.genInvalidated = invalidated;
         }
 
-        int pendingNow = pendingUpdates.size() + pendingEditUpdates.size();
+        int pendingNow = MAX_PENDING_MESHES-genMeshPermits.availablePermits()
+                +MAX_EDIT_MESHES-editMeshPermits.availablePermits();
+        renderRadius=terrainBudget.radius;renderRadiusCached=renderRadius;
+        RenderStats.meshResidentBytes=terrainBudget.used;
+        RenderStats.meshBudgetBytes=terrainBudget.limit;
+        RenderStats.meshRadius=renderRadius;
+        RenderStats.meshRequestedRadius=requestedRadius;
         RenderStats.genQueue = pendingNow;
         int buildsThisFrame = 0;
-        long tDrawAccum = 0;
 
-        boolean profileDrawSplit = net.openvoxel.engine.ui.DebugOverlay.isVisible();
         org.joml.Vector3d camPos = camera.getPosition();
         double camX = camPos.x, camY = camPos.y, camZ = camPos.z;
-        visibleOpaque.clear();
-        visibleTrans.clear();
-        visibleCutout.clear();
         // Chunk offsets now live in the vertex (chunkXZ); the uniform carries
         // only the camera's chunk index + eye-relative Y, set once per frame.
         shader.uniform3f("uChunkOffset", cameraChunkX,
@@ -617,107 +798,101 @@ public class Renderer {
         cutoutShader.uniform4f("uCamFrac",
             (float) (camX - cameraChunkX * (double) Chunk.SIZE),
             (float) (camZ - cameraChunkZ * (double) Chunk.SIZE), 0f, 0f);
+        transShader.use();
+        transShader.uniform3f("uChunkOffset", cameraChunkX, (float) -(camY + Camera.EYE_OFFSET), cameraChunkZ);
+        transShader.uniform4f("uCamFrac", (float)(camX - cameraChunkX * (double)Chunk.SIZE),
+                (float)(camZ - cameraChunkZ * (double)Chunk.SIZE), 0f, 0f);
         shader.use();
 
-        // Pass 1 - visibility, in grid-sequential order.
-        // The distance-sorted walk scattered every probe across the 1MB
-        // grid arrays (a cache miss per chunk, ~185ns/iteration).
-        // Iterating cz innermost makes the grid index step by 1, so the
-        // whole pass streams.
-        int candCount = 0;
-        // No permit free => nothing can be submitted this frame, so don't
-        // even probe the world for build candidates (~6k chunk-table
-        // lookups per frame during the load).
-        boolean canBuild = genMeshPermits.availablePermits() > 0;
+        // At long view distances, cache a conservative, motion-expanded
+        // visible set instead of rebuilding indirect commands on every
+        // fraction of a block/yaw change. The real GPU frustum is unchanged.
         long tP1a = System.nanoTime();
-        // Flood fill from the camera chunk. A fully-opaque chunk is an
-        // occluder: it is drawn, but we do not expand past it, so everything
-        // hidden behind it is never tested or drawn. Non-occluders expand to
-        // all four neighbours (the frustum is convex, but a chunk outside it
-        // can still be the only path to one inside it).
-        int R = renderRadius;
-        int W = 2 * R + 1;
-        int cells = W * W;
-        if (fillVisit.length < cells) {
-            fillVisit = new int[cells];
-            fillQx = new int[cells];
-            fillQz = new int[cells];
-        }
-        int stamp = ++fillStamp;
-        int head = 0, tail = 0;
-        fillQx[tail] = 0; fillQz[tail] = 0; tail++;
-        fillVisit[R * W + R] = stamp;
-        while (head < tail) {
-            int dx = fillQx[head], dz = fillQz[head]; head++;
-            int cx = cameraChunkX + dx;
-            int cz = cameraChunkZ + dz;
-            long key = pack(cx, cz);
-            int gi = gridIndex(cx, cz);
-            ChunkMesh gm = meshGrid[gi];
-            boolean occluder = false;
-            if (gm != null && meshGridKey[gi] == key) {
-                collectIfVisible(gm, cx, cz, camX, camY, camZ, frustum,
-                    gridMinY[gi], gridMaxY[gi]);
-                occluder = gm.isSolid();
-            } else if (canBuild) {
-                // Not meshed. Only a loaded chunk is a build candidate.
-                Chunk c = world.getChunkIfLoaded(cx, cz);
-                if (c != null) {
-                    candChunk[candCount] = c;
-                    candCx[candCount] = cx;
-                    candCz[candCount] = cz;
-                    candSort[candCount] = ((long) (dx * dx + dz * dz) << 32) | candCount;
-                    candCount++;
+        boolean useGuard = GUARD_ENABLED && renderRadius >= 8;
+        boolean motionReuse = useGuard && guardActive && visibilityGuard.canReuse(
+                projection,view,eyeX,eyeY,eyeZ,cameraChunkX,cameraChunkZ,renderRadius);
+        boolean exactReuse = !useGuard && !guardActive && visibleX == camX && visibleY == camY
+                && visibleZ == camZ && visibleProjectionView.equals(tmpProjView);
+        if (visibleRevision != meshRevision || visibleRadius != renderRadius || !(motionReuse || exactReuse)) {
+            guardActive = useGuard;
+            if (guardActive) visibilityGuard.set(projection,view,tmpProjView,eyeX,eyeY,eyeZ,
+                    viewEye.x,viewEye.y,viewEye.z,cameraChunkX,cameraChunkZ,renderRadius);
+            visibilityCandidates.clear();
+            visibleOpaque.clear();visibleCutout.clear();visibleTrans.clear();
+            scanVisible(cameraChunkX, cameraChunkZ, renderRadius, camX, camY, camZ, frustum);
+            // One nearest-first sort rather than three separate sorts. The
+            // reverse iteration for translucent geometry below keeps ordering.
+            visibilityCandidates.sort((a,b)->Float.compare(a.sortDistSq,b.sortDistSq));
+            boolean occlusion = OCCLUSION_ENABLED && renderRadius >= 8;
+            if (occlusion) terrainOcclusion.begin(tmpProjView, viewEye.x,viewEye.y,viewEye.z,
+                    guardActive ? VisibilityGuard.MOVE : 0f);
+            float ry=(float)-(camY+Camera.EYE_OFFSET);
+            for(int i=0;i<visibilityCandidates.size();i++){
+                ChunkMesh m=visibilityCandidates.get(i);
+                float x=(float)(m.chunkX*16.0-camX),z=(float)(m.chunkZ*16.0-camZ);
+                // Always draw close chunks. Only actual retained opaque
+                // faces write the occlusion grid, never hidden chunks.
+                if(occlusion && m.sortDistSq>32f*32f && terrainOcclusion.hidden(
+                        x-.03f,ry+m.minY()-.03f,z-.03f,x+16.03f,ry+m.maxY()+.03f,z+16.03f)){
+                    RenderStats.chunksOccluded++;
+                    continue;
                 }
-            }
-            if (occluder) continue;
-            for (int n = 0; n < 4; n++) {
-                int nx = dx + FILL_DX[n], nz = dz + FILL_DZ[n];
-                if (nx < -R || nx > R || nz < -R || nz > R) continue;
-                int vi = (nx + R) * W + (nz + R);
-                if (fillVisit[vi] == stamp) continue;
-                fillVisit[vi] = stamp;
-                fillQx[tail] = nx; fillQz[tail] = nz; tail++;
-            }
-        }
-        RenderStats.scanCandidates = candCount;
-        long tP1b = System.nanoTime();
-        RenderStats.scanPass1Ms = (tP1b - tP1a) / 1_000_000f;
-
-        // Pass 2 - builds, nearest first, over ONLY the candidates pass 1
-        // collected. Walking the full distance-sorted offset table here
-        // cost a second 16.6k-iteration pass on every frame of the world
-        // load (which is where the profile samples are taken).
-        // If every mesh permit is already in flight, nothing can be
-        // submitted this frame - skip the sort and the whole candidate
-        // walk (it was 1.6-2.4ms/frame while the load was running,
-        // submitting zero builds).
-        if (candCount > 0) {
-            Arrays.sort(candSort, 0, candCount);
-            for (int i = 0; i < candCount && buildsThisFrame < MAX_BUILDS_PER_FRAME; i++) {
-                if (genMeshPermits.availablePermits() <= 0) break;
-                int ci = (int) (candSort[i] & 0xFFFFFFFFL);
-                int cx = candCx[ci], cz = candCz[ci];
-                long key = pack(cx, cz);
-                if (!meshStates.contains(key)
-                    && neighborsReady(cx, cz)
-                    && meshStates.add(key)) {
-                    if (submitMeshBuild(cx, cz, candChunk[ci], false)) {
-                        buildsThisFrame++;
-                    } else {
-                        meshStates.remove(key);
+                RenderStats.chunksDrawn++;
+                if(!m.opaqueBatches().isEmpty())visibleOpaque.add(m);
+                if(m.hasCutout())visibleCutout.add(m);
+                if(m.hasTranslucent())visibleTrans.add(m);
+                if(occlusion && m.sortDistSq<=192f*192f && terrainOcclusion.budget()){
+                    for(long face:m.occluders){
+                        if(!terrainOcclusion.budget())break;
+                        terrainOcclusion.raster(face,x,ry,z);
                     }
                 }
             }
+            if(occlusion)RenderStats.occlusionCoverage=terrainOcclusion.filledTiles();
+            java.util.Collections.reverse(visibleTrans);
+            long planRevision = ++drawPlanRevision;
+            opaquePlan.rebuild(visibleOpaque, 0, planRevision);
+            cutoutPlan.rebuild(visibleCutout, 1, planRevision);
+            transPlan.rebuild(visibleTrans, 2, planRevision);
+            visibleX = camX; visibleY = camY; visibleZ = camZ;
+            visibleRadius = renderRadius;
+            visibleRevision = meshRevision;
+            visibleProjectionView.set(tmpProjView);
+            visibleTested = RenderStats.chunksTested;
+            visibleDrawn = RenderStats.chunksDrawn;
+            visibleOccluded = RenderStats.chunksOccluded;
+            visibleCoverage = RenderStats.occlusionCoverage;
+            RenderStats.visibilityRebuilt = true;
+        } else {
+            RenderStats.chunksTested = visibleTested;
+            RenderStats.chunksDrawn = visibleDrawn;
+            RenderStats.chunksOccluded = visibleOccluded;
+            RenderStats.occlusionCoverage = visibleCoverage;
         }
+        long tP1b = System.nanoTime();
+        RenderStats.scanPass1Ms = (tP1b - tP1a) / 1_000_000f;
+        buildsThisFrame = scheduleBuilds(cameraChunkX, cameraChunkZ, renderRadius, tP1b);
         RenderStats.scanBuildMs = (System.nanoTime() - tP1b) / 1_000_000f;
-        long tScan1 = System.nanoTime();
-        RenderStats.ms[RenderStats.SCAN] = (tScan1 - tDrain1 - tDrawAccum) / 1_000_000f;
-    long tDraw0 = System.nanoTime();
-    drawOpaquePass();
-    RenderStats.ms[RenderStats.DRAW] = (System.nanoTime() - tDraw0) / 1_000_000f;
+        RenderStats.ms[RenderStats.SCAN] = (System.nanoTime() - tDrain1) / 1_000_000f;
+        long tDraw0 = System.nanoTime();
+        float sunY = (float)Math.sin(2.0 * Math.PI * SkyState.timeOfDay01());
+        float sunZ = (float)Math.cos(2.0 * Math.PI * SkyState.timeOfDay01());
+        updateSunShadows(cameraChunkX, cameraChunkZ, camX, camY, camZ, renderRadius, sunY, sunZ, overcast);
+        atmosphere(cutoutShader, day, overcast, sunY, sunZ, camX, camZ, renderRadius);
+        atmosphere(transShader, day, overcast, sunY, sunZ, camX, camZ, renderRadius);
+        atmosphere(shader, day, overcast, sunY, sunZ, camX, camZ, renderRadius);
+        drawOpaquePass();
+        RenderStats.ms[RenderStats.DRAW] = (System.nanoTime() - tDraw0) / 1_000_000f;
         RenderStats.genBuilt = buildsThisFrame;
-        staleMeshWatchdog();
+        if (RenderStats.detailedProfiling()) staleMeshWatchdog();
+
+        // Sky has z=w and no depth writes, so drawing it after opaque depth
+        // lets the GPU reject all terrain-covered pixels before expensive sky
+        // shading. It must still precede all blended world passes.
+        long skyStart = System.nanoTime();
+        drawSkybox();
+        RenderStats.ms[RenderStats.SKY] += (System.nanoTime() - skyStart) / 1_000_000f;
+
 
         if (camera.isThirdPerson()) {
             org.joml.Vector3d wp = camera.getPosition();
@@ -729,27 +904,34 @@ public class Renderer {
         }
         if (extraRenderHook != null) extraRenderHook.accept(projection, view);
 
-    long tTrans0 = System.nanoTime();
-        drawTranslucentPass();
-    RenderStats.ms[RenderStats.TRANS] = (System.nanoTime() - tTrans0) / 1_000_000f;
+        // From under water the clouds are behind the liquid ceiling.
+        // Composite them before the surface because it writes depth.
         long tClouds0 = System.nanoTime();
-
-        drawClouds(projection, view, effDay, overcast);
-        RenderStats.ms[RenderStats.CLOUDS] = (System.nanoTime() - tClouds0) / 1_000_000f;
+        if (viewedLiquid == BlockRegistry.WATER) drawClouds(projection, view, effDay, overcast);
+        float cloudMs = (System.nanoTime() - tClouds0) / 1_000_000f;
+        long tTrans0 = System.nanoTime();
+        drawTranslucentPass();
+        RenderStats.ms[RenderStats.TRANS] = (System.nanoTime() - tTrans0) / 1_000_000f;
+        tClouds0 = System.nanoTime();
+        if (viewedLiquid != BlockRegistry.WATER) drawClouds(projection, view, effDay, overcast);
+        RenderStats.ms[RenderStats.CLOUDS] = cloudMs + (System.nanoTime() - tClouds0) / 1_000_000f;
         long tPart0 = System.nanoTime();
 
         net.openvoxel.engine.particles.ParticleEngine.render(camera, projection, view);
         RenderStats.ms[RenderStats.PARTICLES] = (System.nanoTime() - tPart0) / 1_000_000f;
         long tMisc0 = System.nanoTime();
 
-        if ((frameCounter++ & 31) == 0) {
-            removeMesh(cameraChunkX, cameraChunkZ, renderRadius + 2);
-        }
-        if (isCameraInLiquid()) {
-            net.openvoxel.engine.world.block.Block liquid = cameraLiquid();
+        evictOutside(cameraChunkX,cameraChunkZ,renderRadius);
+        if (viewedLiquid != null) {
             net.openvoxel.engine.world.block.LiquidProperties props =
-                net.openvoxel.engine.world.block.LiquidProperties.of(liquid.getId());
-            float strength = props.tintStrength * underwaterDepthFactor();
+                net.openvoxel.engine.world.block.LiquidProperties.of(viewedLiquid.getId());
+            // Distance-dependent water fog now provides the bulk of the tint.
+            // Keep a subtle close-range color wash; lava and legacy fog-off
+            // rendering continue to use the original liquid overlay.
+            float depth = Math.max(0.20f, Math.min(1f, viewedLiquidDepth / 3f));
+            float strength = props.tintStrength * depth;
+            if (viewedLiquid == BlockRegistry.WATER && Settings.get().atmosphericFog)
+                strength *= 0.48f;
             drawUnderwaterOverlay(strength, props.tintR, props.tintG, props.tintB);
         }
 
@@ -787,16 +969,146 @@ public class Renderer {
         net.openvoxel.engine.ui.GLUIRenderer.restore3DRendering();
     }
 
+    private static float blend(float a, float b, float t) { return a + (b - a) * t; }
+
+    private void atmosphere(ShaderProgram program, float day, float cloud, float sy, float sz,
+                            double camX, double camZ, int radius) {
+        Settings settings = Settings.get();
+        program.use();
+        program.uniform4f("uAtmosphere", day, cloud, settings.directionalLighting ? 1f : 0f,
+                viewedLiquid == BlockRegistry.WATER ? 1f : 0f);
+        program.uniform3f("uViewEye", viewEye.x, viewEye.y, viewEye.z);
+        float sunlight = Math.max(0f, Math.min(1f, sy * 4f)) * (1f - cloud * 0.85f);
+        program.uniform4f("uSun", 0f, sy, sz, sunlight);
+        float end = Math.min(990f, Math.max(32f, radius * 16f));
+        program.uniform4f("uFogRange", end * 0.43f, end, settings.atmosphericFog ? 1f : 0f, 0f);
+        // Same palette and day amount as the sky shader, including overcast.
+        program.uniform3f("uSkyTop", blend(blend(.02f,.45f,day),.32f,cloud),
+                blend(blend(.04f,.70f,day),.35f,cloud), blend(blend(.10f,1f,day),.40f,cloud));
+        program.uniform3f("uSkyHorizon", blend(blend(.06f,.85f,day),.50f,cloud),
+                blend(blend(.08f,.92f,day),.53f,cloud), blend(blend(.16f,1f,day),.57f,cloud));
+        // Exact spatial period of the two waves, even far from world origin.
+        float waterTime = (float)((System.nanoTime() % 125_663_706_144L) * 1e-9);
+        program.uniform4f("uWater", (float)(camX % 1024.0), (float)(camZ % 1024.0),
+                waterTime, settings.waterEffects ? 1f : 0f);
+        if (sunMap != null && program != cutoutShader) {
+            program.uniform1f("uShadowNearest", Gfx.get() instanceof net.openvoxel.engine.gfx.VulkanGfx
+                    && !((net.openvoxel.engine.gfx.VulkanGfx) Gfx.get()).sunShadowLinearFiltering() ? 1f : 0f);
+            program.uniform4f("uShadow", shadowReady ? 1f : 0f,
+                    1f / Math.max(1, sunMap.resolution()),
+                    shadowReady ? StableShadowProjection.texelSize(cachedShadowRadius, sunMap.resolution()) : 0f,
+                    shadowReady ? 1f / StableShadowProjection.depthRange(cachedShadowRadius) : 0f);
+            if (shadowReady) {
+                matBuffer.clear(); lightVP.get(matBuffer);
+                program.uniformMatrix4("uLightVP", matBuffer);
+            }
+        }
+    }
+
+    private void updateSunShadows(int cx, int cz, double camX, double camY, double camZ,
+                                  int renderRadius, float sy, float sz, float cloud) {
+        shadowReady = false;
+        if (sunMap == null) return;
+        Settings settings = Settings.get();
+        int quality = settings.directionalLighting ? settings.sunShadows : 0;
+        if (quality <= 0) {
+            shadowFailedQuality = 0;
+            if (sunMap.resolution() != 0) {
+                sunMap.dispose();
+                shadowOpaque.dispose(); shadowCutout.dispose();
+                shadowMeshRevision = -1;
+                shadowLastNs = 0;
+            }
+            return;
+        }
+        if (sy < 0.08f || cloud > 0.97f) return;
+        int resolution = quality == 1 ? 1024 : quality == 2 ? 1536 : 2048;
+        float radius = Math.min(Math.max(1,renderRadius) * 16f, quality == 1 ? 48f : quality == 2 ? 72f : 96f);
+        if (quality == shadowFailedQuality) return;
+        if (!sunMap.ensure(resolution)) {
+            shadowFailedQuality = quality;
+            System.err.println("[renderer] Sun shadow framebuffer unavailable, disabling quality " + quality);
+            return;
+        }
+        long now = System.nanoTime();
+        double dx = camX - shadowX, dy = camY - shadowY, dz = camZ - shadowZ;
+        // Quantize the sun independently of movement so a camera-only
+        // refresh cannot slightly rotate an otherwise stationary shadow grid.
+        int sunStep = StableShadowProjection.sunStep(sy, sz);
+        float snappedY = StableShadowProjection.sunY(sunStep);
+        float snappedZ = StableShadowProjection.sunZ(sunStep);
+        float moveThreshold = Math.max(1f, 16f * StableShadowProjection.texelSize(radius, resolution));
+        boolean changed = shadowMeshRevision != meshRevision
+                || dx*dx + dy*dy + dz*dz > moveThreshold*moveThreshold
+                || sunStep != shadowSunStep;
+        boolean refresh = shadowLastNs == 0 || quality != shadowQuality || cachedShadowRadius != radius
+                || (changed && now - shadowLastNs >= 83_333_333L);
+        if (refresh) {
+            // World-anchored camera-relative projection; cache the map and adjust
+            // receiver coordinates as the camera moves between updates.
+            shadowX = camX; shadowY = camY; shadowZ = camZ;
+            shadowSunStep = sunStep;
+            shadowQuality = quality; cachedShadowRadius = radius;
+            StableShadowProjection.set(cachedLightVP, radius, resolution, snappedY, snappedZ,
+                    camX, camY + Camera.EYE_OFFSET, camZ);
+            lightFrustum.set(cachedLightVP);
+            shadowCasters.clear();
+            // Include OFF-camera chunks so trees/cliffs behind the viewer can cast shadows.
+            int chunks = Math.min(renderRadius + 1, (int)Math.ceil(radius / 16f) + 2);
+            float eyeY = (float)(camY + Camera.EYE_OFFSET);
+            for (int x = cx-chunks; x <= cx+chunks; x++) {
+                float minX = (float)(x*16.0-camX);
+                for (int z = cz-chunks; z <= cz+chunks; z++) {
+                    ChunkMesh mesh = gridGet(x,z,pack(x,z));
+                    if (mesh == null || !mesh.hasGeometry()) continue;
+                    float minZ = (float)(z*16.0-camZ);
+                    if (lightFrustum.testAab(minX,mesh.minY()-eyeY,minZ,
+                            minX+16f,mesh.maxY()-eyeY,minZ+16f)) shadowCasters.add(mesh);
+                }
+            }
+            long rev = ++shadowPlanRevision;
+            shadowOpaque.rebuild(shadowCasters, 0, rev);
+            shadowCutout.rebuild(shadowCasters, 1, rev);
+            sunMap.begin();
+            try {
+                shadowUniforms(depthShader, cx, cz, camX, camY, camZ);
+                shadowOpaque.drawDepth(depthShader, false);
+                Gfx.get().setCullFace(false);
+                shadowUniforms(depthCutoutShader, cx, cz, camX, camY, camZ);
+                shadowCutout.drawDepth(depthCutoutShader, true);
+            } finally {
+                sunMap.finish();
+            }
+            shadowMeshRevision = meshRevision;
+            shadowLastNs = now;
+        }
+        lightVP.set(cachedLightVP).translate((float)(camX-shadowX), (float)(camY-shadowY), (float)(camZ-shadowZ));
+        sunMap.bind();
+        // Return the active unit to 0, including on frames with no visible chunks.
+        BlockTextureArray.ARRAY.bind();
+        shadowReady = true;
+    }
+
+    private float cachedShadowRadius;
+    private void shadowUniforms(ShaderProgram program, int cx, int cz, double x, double y, double z) {
+        program.use();
+        matBuffer.clear(); cachedLightVP.get(matBuffer);
+        program.uniformMatrix4("projectionView", matBuffer);
+        program.uniform3f("uChunkOffset", cx, (float)-(y+Camera.EYE_OFFSET), cz);
+        program.uniform4f("uCamFrac", (float)(x-cx*16.0), (float)(z-cz*16.0), 0f,0f);
+    }
+
     private void drawTranslucentPass() {
         net.openvoxel.engine.gfx.Gfx.get().setBlend(true);
         net.openvoxel.engine.gfx.Gfx.get().setPolygonOffset(-1f, true);
-        net.openvoxel.engine.gfx.Gfx.get().setCullFace(true);
+        // Exposed liquid faces are emitted just once, facing out of the
+        // volume. Render their backfaces from inside water; the shader
+        // rejects non-water backfaces so glass/lava retain normal culling.
+        net.openvoxel.engine.gfx.Gfx.get().setCullFace(viewedLiquid != BlockRegistry.WATER);
         // Back-to-front: translucent surfaces must blend far-to-near.
-        visibleTrans.sort((a, b) -> Float.compare(b.sortDistSq, a.sortDistSq));
-
-        cutoutShader.use();
+        transShader.use();
         long t0 = System.nanoTime();
-        drawBatched(visibleTrans, 2, cutoutShader);
+        transPlan.draw(2, transShader);
         net.openvoxel.engine.gfx.Gfx.get().setPolygonOffset(-1f, false);
         net.openvoxel.engine.gfx.Gfx.get().setCullFace(false);
         net.openvoxel.engine.gfx.Gfx.get().setBlend(false);
@@ -810,22 +1122,112 @@ public class Renderer {
         net.openvoxel.engine.gfx.Gfx.get().setCullFace(true);
         // Front-to-back: nearest chunk first so early-z rejects the fragments
         // of everything hidden behind it. The list is in grid order otherwise.
-        visibleOpaque.sort((a, b) -> Float.compare(a.sortDistSq, b.sortDistSq));
         // The main opaque shader has no discard, so the GPU can run early-z.
-        drawBatched(visibleOpaque, 0, shader);
+        opaquePlan.draw(0, shader);
         // Cutout (alpha-tested) foliage: own shader with discard, own pass.
         if (!visibleCutout.isEmpty()) {
             // Leaves emit only ONE face per shared leaf-to-leaf plane (faces
             // 0/3/5), relying on that single quad being visible from both
             // sides. Culling would hide it from the opposite side.
             net.openvoxel.engine.gfx.Gfx.get().setCullFace(false);
-            visibleCutout.sort((a, b) -> Float.compare(a.sortDistSq, b.sortDistSq));
             cutoutShader.use();
-            drawBatched(visibleCutout, 1, cutoutShader);
+            cutoutPlan.draw(1, cutoutShader);
             shader.use();
             net.openvoxel.engine.gfx.Gfx.get().setCullFace(true);
         }
         net.openvoxel.engine.gfx.Gfx.get().setCullFace(false);
+    }
+
+    private void scanVisible(int cx, int cz, int radius, double camX, double camY,
+                             double camZ, FrustumIntersection frustum) {
+        int minX = cx - radius, maxX = cx + radius;
+        int minZ = cz - radius, maxZ = cz + radius;
+        float relY = (float) -(camY + Camera.EYE_OFFSET);
+        for (int rx = minX >> REGION_SHIFT; rx <= maxX >> REGION_SHIFT; rx++) {
+            int x0 = Math.max(minX, rx << REGION_SHIFT);
+            int x1 = Math.min(maxX, (rx << REGION_SHIFT) + REGION_SIZE - 1);
+            float a = (float)(x0 * (double)Chunk.SIZE - camX);
+            float b = (float)((x1 + 1.0) * Chunk.SIZE - camX);
+            for (int rz = minZ >> REGION_SHIFT; rz <= maxZ >> REGION_SHIFT; rz++) {
+                int ri = regionIndex(rx, rz);
+                if (!regionPresent[ri]) continue;
+                int z0 = Math.max(minZ, rz << REGION_SHIFT);
+                int z1 = Math.min(maxZ, (rz << REGION_SHIFT) + REGION_SIZE - 1);
+                float c = (float)(z0 * (double)Chunk.SIZE - camZ);
+                float d = (float)((z1 + 1.0) * Chunk.SIZE - camZ);
+                RenderStats.regionsTested++;
+                // Small epsilon makes the two-level test conservative at
+                // floating-point frustum boundaries.
+                if (!visibleAab(frustum,a - 0.02f, relY + regionMinY[ri] - 0.02f,
+                        c - 0.02f, b + 0.02f, relY + regionMaxY[ri] + 0.02f, d + 0.02f)) continue;
+                RenderStats.regionsDrawn++;
+                for (int x = x0; x <= x1; x++) for (int z = z0; z <= z1; z++) {
+                    int gi = gridIndex(x, z);
+                    ChunkMesh m = meshGrid[gi];
+                    if (m == null || meshGridKey[gi] != pack(x, z) || !m.hasGeometry()) continue;
+                    collectIfVisible(m, x, z, camX, camY, camZ, frustum, gridMinY[gi], gridMaxY[gi]);
+                }
+            }
+        }
+    }
+
+    // Prepare nearest-first offsets once per distance. A bounded cursor
+    // replaces the old world lookup + full candidate sort on every frame.
+    static int[] distanceOffsets(int radius) {
+        int w = radius * 2 + 1;
+        long[] sort = new long[w * w];
+        int i = 0;
+        for (int dx = -radius; dx <= radius; dx++) for (int dz = -radius; dz <= radius; dz++) {
+            int encoded = ((dx & 0xffff) << 16) | (dz & 0xffff);
+            sort[i++] = ((long)(dx * dx + dz * dz) << 32) | (encoded & 0xffffffffL);
+        }
+        Arrays.sort(sort);
+        int[] result = new int[sort.length];
+        for (i = 0; i < sort.length; i++) result[i] = (int)sort[i];
+        return result;
+    }
+
+    private int scheduleBuilds(int cx, int cz, int radius, long now) {
+        if (buildRadius != radius || buildCamX != cx || buildCamZ != cz) {
+            if (buildRadius != radius) buildOffsets = distanceOffsets(radius);
+            buildRadius = radius;
+            buildCamX = cx; buildCamZ = cz;
+            buildCursor = 0;
+            nextBuildSearchNs = 0;
+        }
+        if(TerrainMeshBudget.directional(terrainBudget.requested)){
+            Matrix4f v=camera.getViewMatrix();
+            // A sizable camera turn should restart the nearest-first cursor;
+            // tiny motion must not keep resetting the far streaming search.
+            if(!buildViewValid || rotationDelta(v,lastBuildView)>.18f){
+                lastBuildView.set(v);buildViewValid=true;buildCursor=0;nextBuildSearchNs=0;
+            }
+        }
+        if (genMeshPermits.availablePermits() <= 0 || now < nextBuildSearchNs || now<meshPauseUntilNs) return 0;
+        int builds = 0, probes = 0;
+        while (buildCursor < buildOffsets.length && probes < 512 && builds < MAX_BUILDS_PER_FRAME
+                && genMeshPermits.availablePermits() > 0) {
+            int offset = buildOffsets[buildCursor++];
+            int x = cx + (short)(offset >>> 16), z = cz + (short)offset;
+            long key = pack(x, z);
+            probes++;
+            if (gridGet(x,z,key)!=null||meshStates.contains(key)||budgetBlocked.contains(key))continue;
+            Chunk chunk = world.getChunkIfLoaded(x, z);
+            if(chunk==null||!chunk.isFilled())continue;
+            if(TerrainMeshBudget.directional(terrainBudget.requested)
+                    &&TerrainMeshBudget.distance(key,cx,cz)>TerrainMeshBudget.NEAR_RESIDENCY
+                    &&!wantedMesh(x,z,chunk.minBlockY(),chunk.maxBlockY()))continue;
+            if(!neighborsReady(x,z)||!meshStates.add(key))continue;
+            RenderStats.scanCandidates++;
+            if (submitMeshBuild(x, z, chunk, false)) builds++;
+            else meshStates.remove(key);
+        }
+        RenderStats.buildProbes = probes;
+        if (buildCursor == buildOffsets.length) {
+            buildCursor = 0;
+            nextBuildSearchNs = now + 50_000_000L;
+        } else if (builds == 0) nextBuildSearchNs = now + 1_000_000L;
+        return builds;
     }
 
     /** Frustum-tests one chunk and, if visible, queues it for the draw passes. */
@@ -841,74 +1243,26 @@ public class Renderer {
 
         float yLo = relY + minY;
         float yHi = relY + maxY;
-        if (!frustum.testAab(relX, yLo, relZ,
+        if (!visibleAab(frustum,relX, yLo, relZ,
                 relX + Chunk.SIZE, yHi, relZ + Chunk.SIZE)) {
             return;
         }
-        RenderStats.chunksDrawn++;
-        mesh.sortDistSq = relX * relX + relZ * relZ;
-        mesh.setProgram(shader.handle());
-        if (!mesh.opaqueBatches().isEmpty()) visibleOpaque.add(mesh);
-        if (mesh.hasCutout()) visibleCutout.add(mesh);
-        if (mesh.hasTranslucent()) visibleTrans.add(mesh);
+        float mx=relX+Chunk.SIZE*.5f,mz=relZ+Chunk.SIZE*.5f;
+        mesh.sortDistSq = mx*mx+mz*mz;
+        visibilityCandidates.add(mesh);
     }
 
-    /** Draws the queued chunks grouped by texture, collapsing each group into
-     *  one indirect multi-draw where the backend supports it. */
-private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgram prog) {
-        if (meshes.isEmpty()) return;
-        groupTex.clear();
-        for (int i = 0; i < groupMesh.size(); i++) groupMesh.get(i).clear();
-        for (int mi = 0; mi < meshes.size(); mi++) {
-            java.util.List<ChunkMesh.Batch> bs = kind == 2
-                ? meshes.get(mi).transBatches()
-                : (kind == 1 ? meshes.get(mi).cutoutBatches() : meshes.get(mi).opaqueBatches());
-            for (int bi = 0; bi < bs.size(); bi++) {
-                ChunkMesh.Batch b = bs.get(bi);
-                if (b.vertexCount <= 0) continue;
-                RenderStats.frameVerts += b.vertexCount;
-                if (kind == 2) RenderStats.frameVertsTrans += b.vertexCount;
-                else if (kind == 1) RenderStats.frameVertsCutout += b.vertexCount;
-                else RenderStats.frameVertsOpaque += b.vertexCount;
-                if (kind == 2) RenderStats.transDraws++; else RenderStats.drawCalls++;
-                int gi = groupIndexOf(b.texture);
-                groupMesh.get(gi).add(b.mesh);
-            }
-        }
-        net.openvoxel.engine.gfx.Gfx gfx = net.openvoxel.engine.gfx.Gfx.get();
-        boolean md = gfx.supportsMultiDraw();
-        for (int gi = 0; gi < groupTex.size(); gi++) {
-                ChunkMesh.bindForDraw(groupTex.get(gi), prog.handle());
-            java.util.List<net.openvoxel.engine.gfx.GfxMesh> list = groupMesh.get(gi);
-            if (!md) {
-                for (int i = 0; i < list.size(); i++) gfx.drawMesh(list.get(i), false);
-                continue;
-            }
-            gfx.beginMultiDraw(ChunkMesh.PACKED);
-            for (int i = 0; i < list.size(); i++) {
-                if (!gfx.addMultiDraw(list.get(i))) {
-                    gfx.endMultiDraw();
-                    gfx.drawMesh(list.get(i), false);
-                    gfx.beginMultiDraw(ChunkMesh.PACKED);
-                }
-            }
-            gfx.endMultiDraw();
-            if (!list.isEmpty()) RenderStats.multiDrawCalls++;
-        }
-    }
-
-    private int groupIndexOf(Texture tex) {
-        for (int i = 0; i < groupTex.size(); i++) {
-            if (groupTex.get(i) == tex) return i;
-        }
-        groupTex.add(tex);
-        while (groupMesh.size() < groupTex.size())
-            groupMesh.add(new java.util.ArrayList<>(64));
-        return groupTex.size() - 1;
+    private boolean visibleAab(FrustumIntersection frustum,float x0,float y0,float z0,float x1,float y1,float z1){
+        return guardActive ? visibilityGuard.test(x0,y0,z0,x1,y1,z1) :
+                frustum.testAab(x0,y0,z0,x1,y1,z1);
     }
 
     public void invalidateChunk(int cx, int cz, boolean priority) {
+        if (closing) return;
         long key = pack(cx, cz);
+        if(TerrainMeshBudget.distance(key,camChunkX,camChunkZ)>renderRadiusCached)return;
+        if(priority)budgetBlocked.remove(key);
+        else if(budgetBlocked.contains(key))return;
         if (!meshStates.add(key)) {
 
             (priority ? dirtyAgainEdit : dirtyAgainGen).add(key);
@@ -942,23 +1296,72 @@ private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgr
         }
     }
 
+    private final Object publishLock = new Object();
     private boolean submitMeshBuild(int cx, int cz, Chunk chunk, boolean priority) {
-        if (!priority && !genMeshPermits.tryAcquire()) return false;
-        (priority ? editPool : mesherPool).submit(() -> {
-            try {
-                ChunkMesher.Result result = mesher.mesh(cx, cz, chunk);
-                ConcurrentLinkedQueue<PendingMesh> q = priority ? pendingEditUpdates : pendingUpdates;
-                q.add(new PendingMesh(pack(cx, cz), cx, cz, result, !priority));
-            } catch (Throwable t) {
-                long key = pack(cx, cz);
-                meshStates.remove(key);
-                if (!priority) genMeshPermits.release();
-                consumeDirtyAgain(key, cx, cz);
-                System.err.println("[renderer] mesh failed for " + cx + "," + cz + ":");
-                t.printStackTrace();
-            }
-        });
-        return true;
+        if (closing || System.nanoTime()<meshPauseUntilNs || !(priority?editMeshPermits:genMeshPermits).tryAcquire()) return false;
+        long epoch = meshEpoch;
+        try {
+            (priority ? editPool : mesherPool).submit(() -> {
+                try {
+                    long key=pack(cx,cz);
+                    if(closing||epoch!=meshEpoch||TerrainMeshBudget.distance(key,camChunkX,camChunkZ)>renderRadiusCached
+                            ||world.getChunkIfLoaded(cx,cz)!=chunk){
+                        synchronized(publishLock){
+                            releasePermit(!priority);
+                            if(epoch==meshEpoch){meshStates.remove(key);dirtyAgainGen.remove(key);dirtyAgainEdit.remove(key);}
+                        }
+                        return;
+                    }
+                    ChunkMesher.Result result = mesher.mesh(cx, cz, chunk);
+                    PendingMesh pending = new PendingMesh(pack(cx, cz), cx, cz, result, !priority, chunk, epoch);
+                    synchronized (publishLock) {
+                        if (closing || epoch != meshEpoch) discardPending(pending);
+                        else (priority ? pendingEditUpdates : pendingUpdates).add(pending);
+                    }
+                } catch (Throwable t) {
+                    synchronized (publishLock) {
+                        releasePermit(!priority);
+                        if (epoch == meshEpoch && !closing) {
+                            long key = pack(cx, cz);
+                            meshStates.remove(key);
+                            if(t instanceof OutOfMemoryError){
+                                meshPauseUntilNs=System.nanoTime()+2_000_000_000L;
+                                meshMemoryPressure.set(true);
+                                budgetBlocked.add(key);
+                            }else if(deferredInvalidationSet.add(key))deferredInvalidations.add(key);
+                        }
+                    }
+                    if(t instanceof OutOfMemoryError)ChunkMesher.trimArrayPool();
+                    System.err.println("[renderer] mesh failed for " + cx + "," + cz + ":");
+                    t.printStackTrace();
+                }
+            });
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException ex) {
+            releasePermit(!priority);
+            return false;
+        }
+    }
+
+    private void discardPending(PendingMesh pm) {
+        ChunkMesher.releaseMeshArrays(pm.result);
+        releasePermit(pm.genPermit);
+    }
+    private void releasePermit(boolean gen){(gen?genMeshPermits:editMeshPermits).release();}
+
+    /** Newly streamed chunks are discovered by the bounded nearest-first
+     * scheduler. Only existing/in-flight meshes need immediate invalidation. */
+    public void onChunkData(int cx,int cz){
+        long key=pack(cx,cz);
+        budgetBlocked.remove(key);
+        if(meshCache.get(key)!=null||meshStates.contains(key))invalidateChunk(cx,cz,false);
+        // Existing meshes on the stream frontier can have missing diagonal
+        // or cardinal neighbors. Recheck only those already published.
+        for(int dx=-1;dx<=1;dx++)for(int dz=-1;dz<=1;dz++){
+            if(dx==0&&dz==0)continue;
+            long k=pack(cx+dx,cz+dz);
+            if(meshCache.get(k)!=null)invalidateChunk(cx+dx,cz+dz,false);
+        }
     }
 
     public void invalidateChunk(int cx, int cz) {
@@ -991,18 +1394,39 @@ private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgr
     }
 
     public void clearAllMeshes() {
+        synchronized (publishLock) {
+            meshEpoch++;
+            PendingMesh pm;
+            while ((pm = pendingUpdates.poll()) != null) discardPending(pm);
+            while ((pm = pendingEditUpdates.poll()) != null) discardPending(pm);
+            meshStates.clear();
+            dirtyAgainGen.clear();
+            dirtyAgainEdit.clear();
+            deferredInvalidations.clear();
+            deferredInvalidationSet.clear();
+        }
         meshCache.removeIf((key, m) -> { m.delete(); return true; });
-        java.util.Arrays.fill(meshGrid, null);
-        java.util.Arrays.fill(meshGridKey, GRID_EMPTY_KEY);
-        meshStates.clear();
-        dirtyAgainGen.clear();
-        dirtyAgainEdit.clear();
+        terrainBudget.reset();budgetBlocked.clear();buildViewValid=false;
+        meshPauseUntilNs=0;meshMemoryPressure.set(false);
+        Arrays.fill(meshGrid, null);
+        Arrays.fill(meshGridKey, GRID_EMPTY_KEY);
+        Arrays.fill(regionPresent, false);
         uploadedLightVersions.clear();
-        pendingUpdates.clear();
-        pendingEditUpdates.clear();
+        meshRevision++;
+        buildCursor = 0;
+        nextBuildSearchNs = 0;
+        visibilityCandidates.clear();
+        visibilityGuard.reset();guardActive=false;visibleRevision=-1;
+        visibleOpaque.clear();
+        visibleCutout.clear();
+        visibleTrans.clear();
+        opaquePlan.dispose(); cutoutPlan.dispose(); transPlan.dispose();
+        shadowOpaque.dispose(); shadowCutout.dispose(); shadowCasters.clear();
+        shadowLastNs = 0; shadowMeshRevision = -1; shadowReady = false;
     }
 
     public void cleanup() {
+        closing = true;
         outline.dispose();
         WorldQuads.dispose();
         playerRenderer.dispose();
@@ -1018,12 +1442,17 @@ private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgr
 
         shader.delete();
         if (cutoutShader != null) cutoutShader.delete();
+        if (transShader != null) transShader.delete();
+        if (depthShader != null) depthShader.delete();
+        if (depthCutoutShader != null) depthCutoutShader.delete();
+        if (sunMap != null) sunMap.dispose();
 
         for (Block block : BlockRegistry.all()) {
             block.forEachTexture(Texture::cleanup);
         }
 
         clearAllMeshes();
+        ChunkMesh.disposeStaging();
         MemoryUtil.memFree(matBuffer);
         mesherPool.shutdownNow();
         editPool.shutdownNow();
@@ -1323,50 +1752,64 @@ private void drawBatched(java.util.List<ChunkMesh> meshes, int kind, ShaderProgr
         return true;
     }
 
+    private static float rotationDelta(Matrix4f a,Matrix4f b){
+        float x=a.m00()-b.m00(),y=a.m02()-b.m02(),z=a.m11()-b.m11(),w=a.m12()-b.m12();
+        return (float)Math.sqrt(x*x+y*y+z*z+w*w);
+    }
+    private boolean wantedMesh(int cx,int cz,float minY,float maxY){
+        if(!TerrainMeshBudget.directional(terrainBudget.requested)
+                ||TerrainMeshBudget.distance(pack(cx,cz),camChunkX,camChunkZ)<=TerrainMeshBudget.NEAR_RESIDENCY)return true;
+        return TerrainMeshBudget.prefetch(tmpFrustum,cx,cz,prefetchX,prefetchY,prefetchZ,minY,maxY);
+    }
+    private void evictOffscreen(long incoming){
+        meshCache.removeIf((key,mesh)->{
+            if(key==incoming||wantedMesh(mesh.chunkX,mesh.chunkZ,mesh.minY(),mesh.maxY()))return false;
+            evictMesh(key,mesh);
+            return true;
+        });
+    }
+    private void evictMesh(long key,ChunkMesh mesh){
+        mesh.delete();
+        terrainBudget.used=Math.max(0,terrainBudget.used-mesh.residentBytes);
+        gridRemove(key);
+        uploadedLightVersions.remove(key);
+    }
+    private void reduceTerrainRadius(int cx,int cz,long incoming,long delta){
+        long[] rings=new long[Math.max(1,terrainBudget.radius+3)];
+        meshCache.removeIf((key,mesh)->{
+            int d=TerrainMeshBudget.distance(key,cx,cz);
+            if(d<rings.length)rings[d]+=mesh.residentBytes;
+            return false;
+        });
+        int d=TerrainMeshBudget.distance(incoming,cx,cz);
+        if(d<rings.length)rings[d]+=delta;
+        int before=terrainBudget.radius;
+        int fit=terrainBudget.shrink(rings);
+        lastRadiusGrowth=System.nanoTime();
+        removeMesh(cx,cz,fit);
+        buildRadius=-1;buildCursor=0;nextBuildSearchNs=0;
+        evictRadius=-1;
+        if(fit<before)System.out.println("[renderer] terrain memory budget: radius "+before+" -> "+fit
+                +" ("+(terrainBudget.used>>20)+"/"+(terrainBudget.limit>>20)+" MiB resident)");
+    }
+    private void evictOutside(int cx,int cz,int radius){
+        boolean moved=evictX!=cx||evictZ!=cz;
+        if(moved||evictRadius!=radius){
+            if(moved)budgetBlocked.clear();
+            removeMesh(cx,cz,terrainBudget.limited()?radius:radius+2);
+            evictX=cx;evictZ=cz;evictRadius=radius;
+        }
+    }
     private void removeMesh(int centerCx, int centerCz, int radius) {
         meshCache.removeIf((key, mesh) -> {
             int cx = (int) (key >> 32);
             int cz = (int) (key & 0xFFFFFFFFL);
             boolean far = Math.abs(cx - centerCx) > radius || Math.abs(cz - centerCz) > radius;
             if (far) {
-                mesh.delete();
-            gridRemove(key);
-                meshStates.remove(key);
-                dirtyAgainGen.remove(key);
-                dirtyAgainEdit.remove(key);
-                uploadedLightVersions.remove(key);
+                evictMesh(key,mesh);
             }
             return far;
         });
-    }
-
-    private boolean isCameraInLiquid() {
-        return cameraLiquid() != null;
-    }
-
-    private net.openvoxel.engine.world.block.Block cameraLiquid() {
-        int gx = (int)Math.floor(camera.getPosition().x);
-        int gy = (int)Math.floor(camera.getPosition().y + 1);
-        int gz = (int)Math.floor(camera.getPosition().z);
-        AbstractBlock b = world.getBlock(gx, gy, gz);
-        return (b != null && b.getBlock().isLiquid()) ? b.getBlock() : null;
-    }
-
-    private float underwaterDepthFactor() {
-        int gx = (int)Math.floor(camera.getPosition().x);
-        int gy = (int)Math.floor(camera.getPosition().y);
-        int gz = (int)Math.floor(camera.getPosition().z);
-
-        int search = 6;
-        int y = gy;
-        while (y < gy + search) {
-            AbstractBlock b = world.getBlock(gx, y, gz);
-            if (b == null || !b.getBlock().isLiquid()) break;
-            y++;
-        }
-        int topNonWaterY = y;
-        float depth = (topNonWaterY - gy);
-        return Math.max(0f, Math.min(1f, depth / 3f));
     }
 
     private void drawUnderwaterOverlay(float strength, float r, float g, float b) {

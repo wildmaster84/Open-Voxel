@@ -15,7 +15,7 @@ public final class ChunkCodec {
     private static final java.util.concurrent.ConcurrentLinkedQueue<long[]> DEC_POOL =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
     private static final int ENC_POOL_MAX = 8;
-    private static final int DEC_POOL_MAX = 64;
+    private static final int DEC_POOL_MAX = 8;
 
     private static long[] takeStates() {
         long[] a = ENC_POOL.poll();
@@ -145,65 +145,72 @@ public final class ChunkCodec {
     }
 
     public static long[] decode(byte[] payload) {
-        if (payload == null || payload.length < 1)
-            throw new IllegalArgumentException("empty chunk payload");
+        return decode(payload, payload == null ? 0 : payload.length);
+    }
+
+    /** Decode only the valid prefix of a reusable inflate buffer, not its capacity. */
+    public static long[] decode(byte[] payload, int length) {
+        if (payload == null || length < 1 || length > payload.length)
+            throw new IllegalArgumentException("empty/invalid chunk payload");
         int fmt = payload[0] & 0xff;
+        if (fmt == FMT_RAW && length != 1 + N * 8)
+            throw new IllegalArgumentException("invalid raw chunk length: " + length);
+        if (fmt != FMT_RAW && fmt != FMT_PALETTE)
+            throw new IllegalArgumentException("unknown chunk format: " + fmt);
         long[] pooled = DEC_POOL.poll();
         long[] states = pooled != null ? pooled : new long[N];
-
-        if (fmt == FMT_RAW) {
-            if (payload.length < 1 + N * 8)
-                throw new IllegalArgumentException("short raw chunk: " + payload.length);
-            int o = 1;
-            for (int i = 0; i < N; i++) {
-                states[i] = ((long) (payload[o] & 0xff) << 56) | ((long) (payload[o + 1] & 0xff) << 48)
-                        | ((long) (payload[o + 2] & 0xff) << 40) | ((long) (payload[o + 3] & 0xff) << 32)
-                        | ((long) (payload[o + 4] & 0xff) << 24) | ((long) (payload[o + 5] & 0xff) << 16)
-                        | ((long) (payload[o + 6] & 0xff) << 8) | (long) (payload[o + 7] & 0xff);
-                o += 8;
-            }
-            return states;
-        }
-
-        if (fmt == FMT_PALETTE) {
-            int o = 1;
-            int paletteSize = ((payload[o] & 0xff) << 8) | (payload[o + 1] & 0xff);
-            o += 2;
-            if (paletteSize == 0) throw new IllegalArgumentException("empty palette");
-            long[] palette = new long[paletteSize];
-            for (int i = 0; i < paletteSize; i++) {
-                palette[i] = ((long) (payload[o] & 0xff) << 56) | ((long) (payload[o + 1] & 0xff) << 48)
-                        | ((long) (payload[o + 2] & 0xff) << 40) | ((long) (payload[o + 3] & 0xff) << 32)
-                        | ((long) (payload[o + 4] & 0xff) << 24) | ((long) (payload[o + 5] & 0xff) << 16)
-                        | ((long) (payload[o + 6] & 0xff) << 8) | (long) (payload[o + 7] & 0xff);
-                o += 8;
-            }
-            int bpe = payload[o++] & 0xff;
-            if (bpe < 1 || bpe > 32) throw new IllegalArgumentException("bad bpe: " + bpe);
-            int packedLen = ((payload[o] & 0xff) << 24) | ((payload[o + 1] & 0xff) << 16)
-                    | ((payload[o + 2] & 0xff) << 8) | (payload[o + 3] & 0xff);
-            o += 4;
-            if (payload.length < o + packedLen)
-                throw new IllegalArgumentException("short packed chunk: " + payload.length);
-
-            int entriesPerLong = 64 / bpe;
-            int i = 0;
-            int end = o + packedLen;
-            while (o < end && i < N) {
-                long cur = 0;
-                for (int s = 56; s >= 0; s -= 8) cur |= (long) (payload[o++] & 0xff) << s;
-                for (int slot = 0; slot < entriesPerLong && i < N; slot++) {
-                    int idx = (int) (cur & ((1L << bpe) - 1));
-                    cur >>>= bpe;
-                    if (idx >= paletteSize)
-                        throw new IllegalArgumentException("palette index out of range: " + idx + "/" + paletteSize);
-                    states[i++] = palette[idx];
+        boolean success = false;
+        try {
+            if (fmt == FMT_RAW) {
+                int o = 1;
+                for (int i = 0; i < N; i++) {
+                    states[i] = readLong(payload, o);
+                    o += 8;
+                }
+            } else {
+                if (length < 8) throw new IllegalArgumentException("short palette header");
+                int paletteSize = ((payload[1] & 0xff) << 8) | (payload[2] & 0xff);
+                if (paletteSize == 0 || 8L + 8L * paletteSize > length)
+                    throw new IllegalArgumentException("invalid palette size: " + paletteSize);
+                int o = 3;
+                long[] palette = new long[paletteSize];
+                for (int i = 0; i < paletteSize; i++) {
+                    palette[i] = readLong(payload, o); o += 8;
+                }
+                int bpe = payload[o++] & 0xff;
+                if (bpe < 1 || bpe > 32 || paletteSize > (1L << bpe))
+                    throw new IllegalArgumentException("bad bpe: " + bpe);
+                int packedLen = ((payload[o] & 0xff) << 24) | ((payload[o + 1] & 0xff) << 16)
+                        | ((payload[o + 2] & 0xff) << 8) | (payload[o + 3] & 0xff);
+                o += 4;
+                int entriesPerLong = 64 / bpe;
+                int expected = ((N + entriesPerLong - 1) / entriesPerLong) * 8;
+                if (packedLen != expected || packedLen != length - o)
+                    throw new IllegalArgumentException("invalid packed chunk length: " + packedLen);
+                long mask = (1L << bpe) - 1;
+                int i = 0;
+                while (i < N) {
+                    long cur = readLong(payload, o); o += 8;
+                    for (int slot = 0; slot < entriesPerLong && i < N; slot++) {
+                        long idx = cur & mask;
+                        cur >>>= bpe;
+                        if (idx >= paletteSize)
+                            throw new IllegalArgumentException("palette index out of range: " + idx);
+                        states[i++] = palette[(int)idx];
+                    }
                 }
             }
-            if (i < N) throw new IllegalArgumentException("packed chunk underrun: " + i + "/" + N);
+            success = true;
             return states;
+        } finally {
+            if (!success) releaseStates(states);
         }
+    }
 
-        throw new IllegalArgumentException("unknown chunk format: " + fmt);
+    private static long readLong(byte[] b, int o) {
+        return ((long)(b[o] & 255) << 56) | ((long)(b[o+1] & 255) << 48)
+                | ((long)(b[o+2] & 255) << 40) | ((long)(b[o+3] & 255) << 32)
+                | ((long)(b[o+4] & 255) << 24) | ((long)(b[o+5] & 255) << 16)
+                | ((long)(b[o+6] & 255) << 8) | (long)(b[o+7] & 255);
     }
 }

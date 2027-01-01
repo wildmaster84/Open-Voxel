@@ -34,11 +34,20 @@ public class RemoteWorld extends World {
 
     public void applyChunkData(int cx, int cz, long[] states) {
         Chunk chunk = getChunk(cx, cz);
-        chunk.setAllStates(states);
-        chunk.markFilled();
-        net.openvoxel.engine.net.ChunkCodec.releaseStates(states);
+        try {
+            chunk.setAllStates(states);
+            chunk.markFilled();
+        } finally {net.openvoxel.engine.net.ChunkCodec.releaseStates(states);}
     }
 	
+    /** Game-thread publication of already compacted blocks. Preserve any
+     * existing chunk object (including a placeholder used by physics). */
+    public void applyPreparedChunk(Chunk prepared) {
+        long key = chunkKey(prepared.getChunkX(), prepared.getChunkZ());
+        Chunk existing = getChunks().putIfAbsent(key, prepared);
+        if (existing != null) existing.installPreparedBlocks(prepared);
+    }
+
     public boolean applyBlockUpdate(int x, int y, int z, long state) {
         if (y < 0 || y >= Chunk.HEIGHT) return false;
         int cx = Math.floorDiv(x, Chunk.SIZE), cz = Math.floorDiv(z, Chunk.SIZE);
@@ -82,20 +91,60 @@ public class RemoteWorld extends World {
         return false;
     }
 
+    public boolean acceptsChunk(int cx,int cz){
+        net.openvoxel.engine.VoxelEngine eng=net.openvoxel.engine.VoxelEngine.getEngine();
+        if(eng==null||eng.getMemoryViewDistanceCap()==Integer.MAX_VALUE||eng.getCamera()==null)return true;
+        Camera cam=eng.getCamera();
+        int x=(int)Math.floor(cam.getPosition().x)>>4,z=(int)Math.floor(cam.getPosition().z)>>4;
+        int r=cam.getRenderDistance()+1;
+        return Math.abs((long)cx-x)<=r&&Math.abs((long)cz-z)<=r;
+    }
+    static int safeHeapRadius(int current,int loaded,long estimate,long max){
+        if(current<=2||loaded<100||estimate<=max*45/100)return current;
+        long average=Math.max(1,estimate/loaded);
+        int fit=(int)((Math.sqrt((max*.45)/average)-1)/2)-1;
+        return Math.max(2,Math.min(current-2,fit));
+    }
+    private long lastMemorySample;
+    private void checkHeap(Camera camera){
+        long now=System.nanoTime();
+        if(now-lastMemorySample<1_000_000_000L)return;
+        lastMemorySample=now;
+        Runtime rt=Runtime.getRuntime();
+        long used=rt.totalMemory()-rt.freeMemory(),max=rt.maxMemory();
+        // Do not react to normal GC fluctuations alone. A genuinely large
+        // retained world AND near-exhausted total heap are required.
+        if(used<max*85/100||getChunks().size()<100)return;
+        long estimate=0;
+        java.util.List<Chunk> snapshot=getChunks().snapshot();
+        for(Chunk c:snapshot)estimate+=c.blockPayloadBytes()+c.lightPayloadBytes()+1536;
+        int cap=safeHeapRadius(camera.getRenderDistance(),snapshot.size(),estimate,max);
+        if(cap<camera.getRenderDistance()){
+            net.openvoxel.engine.VoxelEngine eng=net.openvoxel.engine.VoxelEngine.getEngine();
+            if(eng!=null&&eng.getWorld()==this){
+                System.err.println("[client] retained world heap pressure: reducing active radius to "+cap
+                        +" (setting unchanged); Java heap "+(used>>20)+"/"+(max>>20)+" MiB");
+                eng.setMemoryViewDistanceCap(cap);
+            }
+        }
+    }
+
     @Override
     public void tick(Camera camera) {
-        if (++tickCount < 100) return;
-        tickCount = 0;
-        int ccx = (int) Math.floor(camera.getPosition().x) >> 4;
-        int ccz = (int) Math.floor(camera.getPosition().z) >> 4;
-        int limit = camera.getRenderDistance() + 1;
+        checkHeap(camera);
+        int ccx=(int)Math.floor(camera.getPosition().x)>>4;
+        int ccz=(int)Math.floor(camera.getPosition().z)>>4;
+        int limit=camera.getRenderDistance()+1;
+        // Unload promptly on crossing a chunk boundary or changing distance.
+        if(ccx==lastCx&&ccz==lastCz&&limit==lastLimit&&++tickCount<100)return;
+        tickCount=0;lastCx=ccx;lastCz=ccz;lastLimit=limit;
         for (Chunk c : getChunks().snapshot()) {
             if (Math.abs(c.getChunkX() - ccx) > limit || Math.abs(c.getChunkZ() - ccz) > limit)
                 getChunks().remove(net.openvoxel.engine.world.ChunkKey.key(c.getChunkX(), c.getChunkZ()));
         }
     }
 
-    private int tickCount = 0;
+    private int tickCount=0,lastCx=Integer.MIN_VALUE,lastCz,lastLimit=-1;
 
     @Override
     public void save() {}
