@@ -1,0 +1,3 @@
+[submodule "OpenVoxel-Server"]
+	path = OpenVoxel-Server
+	url = https://github.com
