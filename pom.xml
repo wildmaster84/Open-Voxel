@@ -26,7 +26,7 @@
              can never sneak into a build again (it did once: new client +
              old bundled GameServer = handshake failure). Standalone server
              builds/deploys from its own pom are unaffected. -->
-        <module>../OpenVoxel-Server</module>
+        <module>OpenVoxel-Server</module>
         <module>client</module>
 	<module>builder</module>
     </modules>
