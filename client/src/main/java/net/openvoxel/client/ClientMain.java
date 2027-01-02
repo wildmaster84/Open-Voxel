@@ -209,9 +209,7 @@ public class ClientMain {
                                 : Math.min((now - lastRenderNs[0]) / 1_000_000_000f, 0.25f);
                         lastRenderNs[0] = now;
                         c.getRemotePlayers().render(dt, proj, view);
-                        c.getFallingBlocks().render(dt, proj, view);
-                        c.getItemDrops().render(dt, proj, view);
-                        c.getDebugEntities().render(dt, proj, view);
+                    c.renderEntityManagers(dt, proj, view);
                     }
                 });
 
@@ -366,7 +364,7 @@ public class ClientMain {
         InventoryBinder.uninstall();
         Material.clearSyncedRegistry();
         if (c != null) c.disconnect();
-        if (c != null) { c.getRemotePlayers().clear(); c.getFallingBlocks().clear(); c.getItemDrops().clear(); c.getDebugEntities().clear(); }
+            if (c != null) { c.getRemotePlayers().clear(); c.clearEntityManagers(); }
         VoxelEngine engine = VoxelEngine.getEngine();
         if (engine != null && engine.getRenderer() != null) {
             engine.getRenderer().setExtraRenderHook(null);

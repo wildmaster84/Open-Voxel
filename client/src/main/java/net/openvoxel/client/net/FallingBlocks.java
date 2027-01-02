@@ -1,6 +1,7 @@
 package net.openvoxel.client.net;
 
 import net.openvoxel.engine.entity.FallingBlockEntity;
+import net.openvoxel.engine.entity.EntityType;
 import net.openvoxel.engine.rendering.Texture;
 import net.openvoxel.engine.rendering.WorldQuads;
 import net.openvoxel.engine.world.block.BlockState;
@@ -16,28 +17,28 @@ import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.Block;
 
-public final class FallingBlocks {
+public final class FallingBlocks extends ClientEntityManager<FallingBlockEntity> {
     private final Map<Integer, Tracked> entities = new ConcurrentHashMap<>();
+
+    public FallingBlocks() { super(EntityType.FALLING_BLOCK, FallingBlockEntity.class); }
 
     private static final class Tracked {
         final FallingBlockEntity entity;
         Tracked(FallingBlockEntity e) { this.entity = e; }
     }
 
-    public void onSpawn(int entityId, double x, double y, double z,
-                        double vx, double vy, double vz, long blockState) {
-        FallingBlockEntity e = new FallingBlockEntity(blockState);
-        e.entityId = entityId;
-        e.position.set(x, y, z);
-        e.velocity.set(vx, vy, vz);
-        entities.put(entityId, new Tracked(e));
+    @Override protected void onSpawn(FallingBlockEntity e) {
+        if (e == null) return;
+        entities.put(e.entityId, new Tracked(e));
     }
 
+    @Override
     public void onVelocity(int entityId, double vx, double vy, double vz) {
         Tracked t = entities.get(entityId);
         if (t != null) t.entity.velocity.set(vx, vy, vz);
     }
 
+    @Override
     public void onRemove(int entityId) {
         entities.remove(entityId);
     }
@@ -47,8 +48,10 @@ public final class FallingBlocks {
         return t != null ? t.entity : null;
     }
 
+    @Override
     public void clear() { entities.clear(); }
 
+    @Override
     public void render(float dt, Matrix4f projection, Matrix4f view) {
         if (entities.isEmpty()) return;
 

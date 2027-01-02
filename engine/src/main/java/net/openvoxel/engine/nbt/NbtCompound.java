@@ -7,6 +7,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+import org.joml.Vector3d;
+
 public final class NbtCompound {
     static final int T_END = 0, T_BYTE = 1, T_INT = 3, T_LONG = 4, T_FLOAT = 5,
             T_DOUBLE = 6, T_BYTE_ARRAY = 7, T_STRING = 8, T_LIST = 9, T_COMPOUND = 10;
@@ -14,7 +16,9 @@ public final class NbtCompound {
     private final LinkedHashMap<String, Object> map = new LinkedHashMap<>();
 
     public NbtCompound putByte(String k, int v)     { map.put(k, (byte) v); return this; }
+    public NbtCompound putBoolean(String k, boolean v){ map.put(k, (byte) (v ? 1 : 0)); return this; }
     public NbtCompound putInt(String k, int v)      { map.put(k, v); return this; }
+    public NbtCompound putVector3d(String k, Vector3d v) { return putCompound(k, new NbtCompound().putDouble("x", v.x).putDouble("y", v.y).putDouble("z", v.z)); }
     public NbtCompound putLong(String k, long v)    { map.put(k, v); return this; }
     public NbtCompound putFloat(String k, float v)  { map.put(k, v); return this; }
     public NbtCompound putDouble(String k, double v){ map.put(k, v); return this; }
@@ -34,6 +38,8 @@ public final class NbtCompound {
     public boolean isEmpty()                { return map.isEmpty(); }
     public Set<String> keySet()             { return map.keySet(); }
     public int getInt(String k, int def)    { Object v = map.get(k); return v instanceof Number ? ((Number) v).intValue() : def; }
+    public Vector3d getVector3d(String k, Vector3d def) { NbtCompound c = getCompound(k); if (c == null) return def; return new Vector3d(c.getDouble("x", 0), c.getDouble("y", 0), c.getDouble("z", 0)); }
+    public boolean getBoolean(String k, boolean def) { Object v = map.get(k); if (v instanceof Boolean) return (Boolean) v; return v instanceof Number ? ((Number) v).intValue() != 0 : def; }
     public long getLong(String k, long def) { Object v = map.get(k); return v instanceof Number ? ((Number) v).longValue() : def; }
     public float getFloat(String k, float def) { Object v = map.get(k); return v instanceof Number ? ((Number) v).floatValue() : def; }
     public double getDouble(String k, double def) { Object v = map.get(k); return v instanceof Number ? ((Number) v).doubleValue() : def; }

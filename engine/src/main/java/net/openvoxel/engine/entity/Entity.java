@@ -2,6 +2,7 @@ package net.openvoxel.engine.entity;
 
 import org.joml.Vector3d;
 import net.openvoxel.engine.item.Inventory;
+import net.openvoxel.engine.nbt.NbtCompound;
 import net.openvoxel.engine.physics.AABB;
 import net.openvoxel.engine.physics.Collision;
 import net.openvoxel.engine.world.Chunk;
@@ -293,4 +294,50 @@ public abstract class Entity {
     }
 
     public abstract void tick();
+
+    public NbtCompound toNbt() {
+        NbtCompound n = new NbtCompound();
+        n.putInt("type", type.id);
+        n.putInt("id", entityId);
+        n.putVector3d("pos", position);
+        n.putVector3d("vel", velocity);
+        n.putFloat("yaw", yaw);
+        n.putFloat("pitch", pitch);
+        n.putFloat("health", health);
+        n.putFloat("maxHealth", maxHealth);
+        n.putBoolean("dead", dead);
+        n.putBoolean("landed", landed);
+        writeExtraNbt(n);
+        return n;
+    }
+
+    protected void writeExtraNbt(NbtCompound n) {}
+
+    public void readNbt(NbtCompound n) {
+        if (n == null) return;
+        entityId = n.getInt("id", entityId);
+        Vector3d p = n.getVector3d("pos", null);
+        if (p != null) position.set(p);
+        Vector3d v = n.getVector3d("vel", null);
+        if (v != null) velocity.set(v);
+        yaw = n.getFloat("yaw", yaw);
+        pitch = n.getFloat("pitch", pitch);
+        health = n.getFloat("health", health);
+        maxHealth = n.getFloat("maxHealth", maxHealth);
+        dead = n.getBoolean("dead", dead);
+        landed = n.getBoolean("landed", landed);
+        readExtraNbt(n);
+    }
+
+    protected void readExtraNbt(NbtCompound n) {}
+
+    public static Entity fromNbt(NbtCompound n) {
+        if (n == null) return null;
+        EntityType t = EntityType.fromId(n.getInt("type", -1));
+        if (t == null) return null;
+        Entity e = t.create(n);
+        if (e == null) return null;
+        e.readNbt(n);
+        return e;
+    }
 }

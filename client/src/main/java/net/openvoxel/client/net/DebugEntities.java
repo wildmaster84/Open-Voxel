@@ -3,6 +3,7 @@ package net.openvoxel.client.net;
 import net.openvoxel.engine.VoxelEngine;
 import net.openvoxel.engine.character.PlayerRenderer;
 import net.openvoxel.engine.entity.DebugEntity;
+import net.openvoxel.engine.entity.EntityType;
 import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.world.World;
 import org.joml.Matrix4f;
@@ -19,11 +20,14 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * Each one is a player-model entity that stands still; it is added to the
  * world so the local player's physics collides with its hitbox.
  */
-public final class DebugEntities {
+public final class DebugEntities extends ClientEntityManager<DebugEntity> {
+
+    public DebugEntities() { super(EntityType.DEBUG, DebugEntity.class); }
 
     private static final class Tracked {
-        final DebugEntity entity = new DebugEntity();
+        final DebugEntity entity;
         final PlayerRenderer renderer = new PlayerRenderer();
+        Tracked(DebugEntity e) { this.entity = e; }
     }
 
     private final Map<Integer, Tracked> entities = new ConcurrentHashMap<>();
@@ -42,15 +46,13 @@ public final class DebugEntities {
         world = null;
     }
 
-    public void onSpawn(int entityId, double x, double y, double z, float yaw) {
-        Tracked t = new Tracked();
-        t.entity.entityId = entityId;
-        t.entity.position.set(x, y, z);
-        t.entity.yaw = yaw;
-        entities.put(entityId, t);
-        if (world != null) world.addEntity(t.entity);
+    @Override protected void onSpawn(DebugEntity e) {
+        if (e == null) return;
+        entities.put(e.entityId, new Tracked(e));
+        if (world != null) world.addEntity(e);
     }
 
+    @Override
     public void onRemove(int entityId) {
         Tracked t = entities.remove(entityId);
         if (t == null) return;
@@ -63,6 +65,7 @@ public final class DebugEntities {
         return t != null ? t.entity : null;
     }
 
+    @Override
     public void clear() {
         for (Tracked t : entities.values()) {
             if (world != null) world.removeEntity(t.entity.entityId);
@@ -71,6 +74,7 @@ public final class DebugEntities {
         entities.clear();
     }
 
+    @Override
     public void render(float dt, Matrix4f projection, Matrix4f view) {
         for (PlayerRenderer r; (r = disposeQueue.poll()) != null;) r.dispose();
         if (entities.isEmpty()) return;

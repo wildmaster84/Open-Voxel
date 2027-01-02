@@ -1,6 +1,7 @@
 package net.openvoxel.engine.entity;
 
 import net.openvoxel.engine.item.ItemStack;
+import net.openvoxel.engine.nbt.NbtCompound;
 import net.openvoxel.engine.character.PlayerModel;
 
 public class PlayerEntity extends Entity {
@@ -39,6 +40,30 @@ public class PlayerEntity extends Entity {
     public void setOffHand(ItemStack stack)  { offHand = stack; }
 
     @Override public double rideOffsetY() { return 1.6; }
+
+    @Override
+    protected void writeExtraNbt(NbtCompound n) {
+        n.putString("username", username);
+        n.putString("uuid", uuid);
+        n.putInt("gameMode", gameMode);
+        n.putInt("hotbarSelection", hotbarSelection);
+        n.putCompound("inventory", inventory().toNbt());
+        if (mainHand() != null) n.putCompound("mainHand", mainHand().toNbt());
+        if (offHand != null) n.putCompound("offHand", offHand.toNbt());
+    }
+
+    @Override
+    protected void readExtraNbt(NbtCompound n) {
+        String name = n.getString("username");
+        if (name != null) username = name;
+        String id = n.getString("uuid");
+        if (id != null) uuid = id;
+        gameMode = n.getInt("gameMode", gameMode);
+        setHotbarSelection(n.getInt("hotbarSelection", 0));
+        inventory().fromNbt(n.getCompound("inventory"));
+        setMainHand(ItemStack.fromNbt(n.getCompound("mainHand")));
+        setOffHand(ItemStack.fromNbt(n.getCompound("offHand")));
+    }
 
     @Override
     public void tick() {

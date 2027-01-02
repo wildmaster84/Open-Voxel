@@ -1,6 +1,7 @@
 package net.openvoxel.engine.entity;
 
 import net.openvoxel.engine.VoxelEngine;
+import net.openvoxel.engine.nbt.NbtCompound;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.BlockState;
 import net.openvoxel.engine.world.block.BlockRegistry;
@@ -69,6 +70,15 @@ public class FallingBlockEntity extends Entity {
 
     public static double getGravity() { return GRAVITY; }
     public static double getMaxFallSpeed() { return MAX_FALL_SPEED; }
+
+    @Override
+    protected void writeExtraNbt(NbtCompound n) {
+        n.putLong("blockState", blockState);
+    }
+
+    public static FallingBlockEntity fromNbt(NbtCompound n) {
+        return new FallingBlockEntity(n.getLong("blockState", 0));
+    }
 
 
     @Override

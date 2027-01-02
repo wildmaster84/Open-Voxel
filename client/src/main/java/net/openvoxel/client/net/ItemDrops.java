@@ -2,6 +2,7 @@ package net.openvoxel.client.net;
 
 import net.openvoxel.engine.entity.FallingBlockEntity;
 import net.openvoxel.engine.entity.Entity;
+import net.openvoxel.engine.entity.EntityType;
 import net.openvoxel.engine.entity.ItemEntity;
 import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.rendering.Texture;
@@ -22,8 +23,10 @@ import net.openvoxel.engine.rendering.Camera;
 import net.openvoxel.engine.world.World;
 import net.openvoxel.engine.world.block.Block;
 
-public final class ItemDrops {
+public final class ItemDrops extends ClientEntityManager<ItemEntity> {
     private final Map<Integer, Tracked> drops = new ConcurrentHashMap<>();
+
+    public ItemDrops() { super(EntityType.ITEM, ItemEntity.class); }
 
     private static final float CUBE_HALF = 0.125f;
     private static final float QUAD_HALF = 0.15f;
@@ -34,16 +37,12 @@ public final class ItemDrops {
         Tracked(ItemEntity e) { this.entity = e; }
     }
 
-    public void onSpawn(int entityId, double x, double y, double z,
-                        double vx, double vy, double vz, ItemStack stack) {
-        if (stack == null) return; // unknown material on the wire; nothing to show
-        ItemEntity e = new ItemEntity(stack);
-        e.entityId = entityId;
-        e.position.set(x, y, z);
-        e.velocity.set(vx, vy, vz);
-        drops.put(entityId, new Tracked(e));
+    @Override protected void onSpawn(ItemEntity e) {
+        if (e == null || e.stack() == null) return;
+        drops.put(e.entityId, new Tracked(e));
     }
 
+    @Override
     public void onVelocity(int entityId, double vx, double vy, double vz) {
         Tracked t = drops.get(entityId);
         if (t != null) {
@@ -52,12 +51,15 @@ public final class ItemDrops {
         }
     }
 
+    @Override
     public void onRemove(int entityId) {
         drops.remove(entityId);
     }
 
+    @Override
     public void clear() { drops.clear(); }
 
+    @Override
     public void render(float dt, Matrix4f projection, Matrix4f view) {
         if (drops.isEmpty()) return;
 

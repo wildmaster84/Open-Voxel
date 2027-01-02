@@ -1,6 +1,7 @@
 package net.openvoxel.engine.entity;
 
 import net.openvoxel.engine.item.ItemStack;
+import net.openvoxel.engine.nbt.NbtCompound;
 
 public class ItemEntity extends Entity {
     public static final int DEFAULT_PICKUP_DELAY = 10;
@@ -23,6 +24,24 @@ public class ItemEntity extends Entity {
 
     public ItemStack stack()              { return stack; }
     public void setStack(ItemStack stack) { this.stack = stack; }
+
+    @Override
+    protected void writeExtraNbt(NbtCompound n) {
+        n.putCompound("item", stack.toNbt());
+        n.putInt("age", age);
+        n.putInt("pickupDelay", pickupDelay);
+    }
+
+    @Override
+    protected void readExtraNbt(NbtCompound n) {
+        age = n.getInt("age", age);
+        pickupDelay = n.getInt("pickupDelay", pickupDelay);
+    }
+
+    public static ItemEntity fromNbt(NbtCompound n) {
+        ItemStack s = ItemStack.fromNbt(n.getCompound("item"));
+        return s == null ? null : new ItemEntity(s);
+    }
 
     public int tryMerge(ItemEntity other) {
         if (!stack.isStackableWith(other.stack)) return other.stack.count();

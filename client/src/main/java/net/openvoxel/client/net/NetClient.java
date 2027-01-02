@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import net.openvoxel.engine.entity.PlayerEntity;
+import net.openvoxel.engine.entity.Entity;
 import net.openvoxel.engine.item.ItemStack;
 import net.openvoxel.engine.item.Material;
 import net.openvoxel.engine.net.packet.*;
@@ -44,6 +45,8 @@ public class NetClient {
     private final FallingBlocks fallingBlocks = new FallingBlocks();
     private final ItemDrops itemDrops = new ItemDrops();
     private final DebugEntities debugEntities = new DebugEntities();
+    private final java.util.Map<net.openvoxel.engine.entity.EntityType, ClientEntityManager<?>> entityManagers = new java.util.LinkedHashMap<>();
+    private final java.util.Map<Integer, ClientPacketHandler> packetHandlers = new java.util.HashMap<>();
     private final ClientInventory clientInventory = new ClientInventory();
     private Socket socket;
     private DataOutputStream out;
@@ -81,6 +84,22 @@ public class NetClient {
     public NetClient(RemoteWorld world, Listener listener) {
         this.world = world;
         this.listener = listener;
+        registerEntityManager(fallingBlocks);
+        registerEntityManager(itemDrops);
+        registerEntityManager(debugEntities);
+        registerPacketHandlers();
+    }
+
+    private void registerEntityManager(ClientEntityManager<?> m) {
+        entityManagers.put(m.type(), m);
+    }
+
+    public void renderEntityManagers(float dt, org.joml.Matrix4f projection, org.joml.Matrix4f view) {
+        for (ClientEntityManager<?> m : entityManagers.values()) m.render(dt, projection, view);
+    }
+
+    public void clearEntityManagers() {
+        for (ClientEntityManager<?> m : entityManagers.values()) m.clear();
     }
 
     public RemotePlayers getRemotePlayers() { return remotePlayers; }
@@ -150,6 +169,287 @@ public class NetClient {
         }
     }
 
+    private void register(ClientPacketHandler h) {
+        packetHandlers.put(h.id(), h);
+    }
+
+    private void enqueueWorldFrame(byte[] frame) throws IOException {
+        ChunkStream stream = chunkStream;
+        if (stream == null) throw new IOException("world stream unavailable");
+        stream.enqueue(frame);
+    }
+
+    private void registerPacketHandlers() {
+        register(new ClientPacketHandler(Protocol.CHUNK) {
+            @Override public void handle(byte[] frame) throws IOException { enqueueWorldFrame(frame); }
+        });
+        register(new ClientPacketHandler(Protocol.BLOCK_UPDATE) {
+            @Override public void handle(byte[] frame) throws IOException { enqueueWorldFrame(frame); }
+        });
+        register(new ClientPacketHandler.Typed<KickPacket>(Protocol.KICK, KickPacket.class) {
+            @Override protected void onPacket(KickPacket p) {
+                running = false;
+                listener.onKicked(p.reason);
+            }
+        });
+        register(new ClientPacketHandler.Typed<PongPacket>(Protocol.PONG, PongPacket.class) {
+            @Override protected void onPacket(PongPacket p) {
+                pingMs = (System.nanoTime() - p.timestamp) / 1_000_000f;
+            }
+        });
+        register(new ClientPacketHandler.Typed<GameModePacket>(Protocol.GAME_MODE, GameModePacket.class) {
+            @Override protected void onPacket(GameModePacket p) {
+                PlayerEntity lp = VoxelEngine.getEngine().getLocalPlayer();
+                if (lp != null) lp.gameMode = p.mode;
+            }
+        });
+        register(new ClientPacketHandler.Typed<WeatherPacket>(Protocol.WEATHER, WeatherPacket.class) {
+            @Override protected void onPacket(WeatherPacket p) {
+                net.openvoxel.engine.particles.Weather.set(p.weather);
+            }
+        });
+        register(new ClientPacketHandler.Typed<TimePacket>(Protocol.TIME, TimePacket.class) {
+            @Override protected void onPacket(TimePacket p) {
+                net.openvoxel.engine.rendering.SkyState.sync(p.worldTicks);
+            }
+        });
+        register(new ClientPacketHandler.Typed<CloudsPacket>(Protocol.CLOUDS, CloudsPacket.class) {
+            @Override protected void onPacket(CloudsPacket p) {
+                net.openvoxel.engine.rendering.SkyState.setClouds(p.cover);
+            }
+        });
+        register(new ClientPacketHandler.Typed<PlayerJoinPacket>(Protocol.PLAYER_JOIN, PlayerJoinPacket.class) {
+            @Override protected void onPacket(PlayerJoinPacket p) {
+                String uuid = p.uuid, username = p.username;
+                RemotePlayers.Player pl = remotePlayers.add(uuid, username);
+                if (p.entityId != 0) remotePlayers.bindEntityId(uuid, p.entityId);
+                SessionInfo s = ClientMain.getSession();
+                if (s != null && s.isLoggedIn() && !pl.appearanceLoaded) {
+                    AppearanceLoader.loadForAsync(s.authServer, uuid);
+                }
+                System.out.println("[net] player joined: " + username);
+            }
+        });
+        register(new ClientPacketHandler.Typed<PlayerLeavePacket>(Protocol.PLAYER_LEAVE, PlayerLeavePacket.class) {
+            @Override protected void onPacket(PlayerLeavePacket p) {
+                remotePlayers.remove(p.uuid);
+                System.out.println("[net] player left: " + p.uuid);
+            }
+        });
+        register(new ClientPacketHandler.Typed<PlayerStatePacket>(Protocol.PLAYER_STATE, PlayerStatePacket.class) {
+            @Override protected void onPacket(PlayerStatePacket p) {
+                remotePlayers.updateStateById(p.entityId, p.x, p.y, p.z,
+                        (float) p.yawDegrees(), (float) p.pitchDegrees(), p.flags);
+            }
+        });
+        register(new ClientPacketHandler.Typed<PlayerSwingPacket>(Protocol.PLAYER_SWING, PlayerSwingPacket.class) {
+            @Override protected void onPacket(PlayerSwingPacket p) {
+                remotePlayers.startSwingById(p.entityId);
+            }
+        });
+        register(new ClientPacketHandler.Typed<ChatPacket>(Protocol.CHAT, ChatPacket.class) {
+            @Override protected void onPacket(ChatPacket p) {
+                ChatHud.addLine(p.sender.isEmpty()
+                        ? p.message : "<" + p.sender + "> " + p.message);
+            }
+        });
+        register(new ClientPacketHandler.Typed<EntitySpawnPacket>(Protocol.ENTITY_SPAWN, EntitySpawnPacket.class) {
+            @Override protected void onPacket(EntitySpawnPacket p) {
+                Entity e = Entity.fromNbt(p.entity);
+                if (e == null) return;
+                ClientEntityManager<?> mgr = entityManagers.get(e.type);
+                if (mgr != null) mgr.spawn(e);
+            }
+        });
+        register(new ClientPacketHandler.Typed<EntityVelocityPacket>(Protocol.ENTITY_VELOCITY, EntityVelocityPacket.class) {
+            @Override protected void onPacket(EntityVelocityPacket p) {
+                for (ClientEntityManager<?> m : entityManagers.values())
+                    m.onVelocity(p.entityId, p.vx, p.vy, p.vz);
+            }
+        });
+        register(new ClientPacketHandler.Typed<EntityRidePacket>(Protocol.ENTITY_RIDE, EntityRidePacket.class) {
+            @Override protected void onPacket(EntityRidePacket p) {
+                listener.onRide(p.vehicleId);
+            }
+        });
+        register(new ClientPacketHandler.Typed<EntityRemovePacket>(Protocol.ENTITY_REMOVE, EntityRemovePacket.class) {
+            @Override protected void onPacket(EntityRemovePacket p) {
+                int entityId = p.entityId;
+                for (ClientEntityManager<?> m : entityManagers.values()) m.onRemove(entityId);
+                ClientMain.runOnMainThread(() -> {
+                    PlayerEntity me = VoxelEngine.getEngine().getLocalPlayer();
+                    if (me != null && me.getVehicle() != null
+                            && me.getVehicle().entityId == entityId) {
+                        me.stopRiding();
+                    }
+                });
+            }
+        });
+        register(new ClientPacketHandler.Typed<EntityHandsPacket>(Protocol.ENTITY_HANDS, EntityHandsPacket.class) {
+            @Override protected void onPacket(EntityHandsPacket p) {
+                int entityId = p.entityId;
+                ItemStack mainHand = p.mainHand;
+                ItemStack offHand = p.offHand;
+                ClientMain.runOnMainThread(() -> {
+                    RemotePlayers.Player pl = remotePlayers.getByEntityId(entityId);
+                    if (pl == null) return;
+                    SessionInfo s = ClientMain.getSession();
+                    if (s != null && s.uuid != null && s.uuid.equals(pl.uuid)) return;
+                    pl.entity.setMainHand(mainHand);
+                    pl.entity.setOffHand(offHand);
+                });
+            }
+        });
+        register(new ClientPacketHandler.Typed<HealthPacket>(Protocol.HEALTH, HealthPacket.class) {
+            @Override protected void onPacket(HealthPacket p) {
+                listener.onHealth(p.health, p.dead);
+            }
+        });
+        register(new ClientPacketHandler.Typed<SpawnPacket>(Protocol.SPAWN, SpawnPacket.class) {
+            @Override protected void onPacket(SpawnPacket p) {
+                listener.onServerSpawn(p.x, p.y, p.z, p.isRespawn());
+            }
+        });
+        register(new ClientPacketHandler.Typed<UiOpenPacket>(Protocol.UI_OPEN, UiOpenPacket.class) {
+            @Override protected void onPacket(UiOpenPacket p) {
+                int uiId = p.uiId;
+                String title = cap(p.title, Protocol.UI_MAX_TITLE);
+                int wPct = p.widthPct, hPct = p.heightPct;
+                List<ServerUiScreen.Element> els = new ArrayList<>();
+                for (UiOpenPacket.Element e : p.elements) {
+                    if (e.type >= ServerUiScreen.TYPE_LABEL
+                            && e.type <= ServerUiScreen.TYPE_NETWORK_BACKDROP) {
+                        ServerUiScreen.Element se = new ServerUiScreen.Element(
+                                e.type,
+                                cap(e.id, Protocol.UI_MAX_ID),
+                                cap(e.text, Protocol.UI_MAX_TEXT),
+                                cap(e.value, Protocol.UI_MAX_TEXT),
+                                cap(e.extra, Protocol.UI_MAX_TEXT),
+                                e.x, e.y, e.w, e.h,
+                                cap(e.windowId, Protocol.UI_MAX_ID),
+                                e.color);
+                        se.bgColor = cap(e.bgColor, 16);
+                        se.hoverColor = cap(e.hoverColor, 16);
+                        se.textScale = Math.max(50, Math.min(250, e.textScale));
+                        se.align = Math.max(0, Math.min(2, e.align));
+                        se.weight = Math.max(0, Math.min(100, e.weight));
+                        se.pad = Math.max(0, Math.min(64, e.pad));
+                        se.crossAlign = Math.max(0, Math.min(3, e.crossAlign));
+                        els.add(se);
+                    }
+                }
+                final int fUiId = uiId;
+                final String fTitle = title;
+                ClientMain.runOnMainThread(() ->
+                        ServerUiScreen.open(
+                                VoxelEngine.getEngine().getCamera(),
+                                NetClient.this, fUiId, fTitle, wPct, hPct, els));
+            }
+        });
+        register(new ClientPacketHandler.Typed<UiAssetPacket>(Protocol.UI_ASSET, UiAssetPacket.class) {
+            @Override protected void onPacket(UiAssetPacket p) {
+                if (p.png.length > 0) {
+                    UiTextures.put(cap(p.assetId, Protocol.UI_MAX_ID), p.png);
+                }
+            }
+        });
+        register(new ClientPacketHandler.Typed<UiClosePacket>(Protocol.UI_CLOSE, UiClosePacket.class) {
+            @Override protected void onPacket(UiClosePacket p) {
+                int uiId = p.uiId;
+                ClientMain.runOnMainThread(() ->
+                        ServerUiScreen.closeFromServer(uiId));
+            }
+        });
+        register(new ClientPacketHandler.Typed<UiUpdatePacket>(Protocol.UI_UPDATE, UiUpdatePacket.class) {
+            @Override protected void onPacket(UiUpdatePacket p) {
+                int uiId = p.uiId;
+                String elementId = cap(p.elementId, Protocol.UI_MAX_ID);
+                String text = p.text == null ? null : cap(p.text, Protocol.UI_MAX_TEXT);
+                String value = p.value == null ? null : cap(p.value, Protocol.UI_MAX_TEXT);
+                ClientMain.runOnMainThread(() ->
+                        ServerUiScreen.updateFromServer(uiId, elementId, text, value));
+            }
+        });
+        register(new ClientPacketHandler.Typed<AssetPacket>(Protocol.ASSET, AssetPacket.class) {
+            @Override protected void onPacket(AssetPacket p) throws IOException {
+                String path = p.path;
+                byte[] bytes = p.bytes;
+                java.io.File root = Texture.assetCacheRoot();
+                if (root != null && isSafeAssetPath(path)) {
+                    java.io.File out = new java.io.File(root,
+                            path.replace('/', java.io.File.separatorChar));
+                    out.getParentFile().mkdirs();
+                    java.nio.file.Files.write(out.toPath(), bytes);
+                }
+            }
+        });
+        register(new ClientPacketHandler.Typed<ItemRegistryPacket>(Protocol.ITEM_REGISTRY, ItemRegistryPacket.class) {
+            @Override protected void onPacket(ItemRegistryPacket p) {
+                Material.applySyncedRegistry(p.defs);
+                System.out.println("[items] server registry applied: "
+                        + p.defs.size() + " custom materials");
+            }
+        });
+        register(new ClientPacketHandler.Typed<net.openvoxel.engine.net.packet.BlockRegistryPacket>(
+                Protocol.BLOCK_REGISTRY, net.openvoxel.engine.net.packet.BlockRegistryPacket.class) {
+            @Override protected void onPacket(net.openvoxel.engine.net.packet.BlockRegistryPacket p) {
+                net.openvoxel.engine.world.block.BlockRegistry.applySynced(p.defs);
+                System.out.println("[blocks] server registry applied: "
+                        + p.defs.size() + " custom blocks");
+            }
+        });
+        register(new ClientPacketHandler.Typed<RecipeSyncPacket>(Protocol.RECIPE_SYNC, RecipeSyncPacket.class) {
+            @Override protected void onPacket(RecipeSyncPacket p) {
+                net.openvoxel.client.ClientRecipes.applySync(p.recipes);
+                System.out.println("[crafting] recipe book applied: "
+                        + p.recipes.size() + " recipes");
+            }
+        });
+        register(new ClientPacketHandler.Typed<CraftResultPacket>(Protocol.CRAFT_RESULT, CraftResultPacket.class) {
+            @Override protected void onPacket(CraftResultPacket p) {
+                ClientMain.runOnMainThread(() ->
+                        net.openvoxel.client.ClientRecipes.fireCraftResult(
+                                p.recipeId, p.ok, p.message));
+            }
+        });
+        register(new ClientPacketHandler.Typed<InventorySyncPacket>(Protocol.INVENTORY_SYNC, InventorySyncPacket.class) {
+            @Override protected void onPacket(InventorySyncPacket p) {
+                int windowId = p.windowId;
+                boolean full = p.full;
+                int[] slots = p.slots;
+                ItemStack[] stacks = p.stacks;
+                int hotbarSelection = p.hotbarSelection;
+                ClientMain.runOnMainThread(() ->
+                        clientInventory.applySync(windowId, full, slots, stacks,
+                                hotbarSelection));
+            }
+        });
+        register(new ClientPacketHandler.Typed<ContainerOpenPacket>(Protocol.CONTAINER_OPEN, ContainerOpenPacket.class) {
+            @Override protected void onPacket(ContainerOpenPacket p) {
+                int windowId = p.windowId;
+                String title = cap(p.title, Protocol.UI_MAX_TITLE);
+                int size = p.size;
+                System.out.println("[net] container opened: \"" + title
+                        + "\" (window " + windowId + ", " + size + " slots)");
+                ClientMain.runOnMainThread(() ->
+                        clientInventory.openContainer(windowId, title, size));
+            }
+        });
+        register(new ClientPacketHandler.Typed<ContainerClosePacket>(Protocol.CONTAINER_CLOSE, ContainerClosePacket.class) {
+            @Override protected void onPacket(ContainerClosePacket p) {
+                int windowId = p.windowId;
+                ClientMain.runOnMainThread(() ->
+                        clientInventory.closeContainer(windowId));
+            }
+        });
+        register(new ClientPacketHandler.Typed<ParticlePacket>(Protocol.PARTICLE, ParticlePacket.class) {
+            @Override protected void onPacket(ParticlePacket p) {
+                net.openvoxel.engine.particles.ParticleEngine.spawnDirect(
+                        p.style, p.x, p.y, p.z, p.count, p.color,
+                        p.vx, p.vy, p.vz, p.sizeScale);
+            }
+        });
+    }
     private void readLoop(DataInputStream in) {
         try {
             while (running) {
@@ -162,289 +462,8 @@ public class NetClient {
                     System.out.println("[pkt] id=0x" + Integer.toHexString(frame[0] & 0xff)
                             + " len=" + frame.length);
                 }
-                switch (frame[0] & 0xff) {
-                    case Protocol.CHUNK:
-                    case Protocol.BLOCK_UPDATE: {
-                        // Do not inflate, expand palettes or wait on game-thread
-                        // publication on the TCP reader. Only the bounded wire
-                        // backlog may apply backpressure at extreme saturation.
-                        ChunkStream stream = chunkStream;
-                        if (stream == null) throw new IOException("world stream unavailable");
-                        stream.enqueue(frame);
-                        break;
-                    }
-                    case Protocol.KICK: {
-                        String reason = ((KickPacket) Packets.decode(frame)).reason;
-                        running = false;
-                        listener.onKicked(reason);
-                        return;
-                    }
-                    case Protocol.PONG: {
-                        long ts = ((PongPacket) Packets.decode(frame)).timestamp;
-                        pingMs = (System.nanoTime() - ts) / 1_000_000f;
-                        break;
-                    }
-                    case Protocol.GAME_MODE: {
-                        net.openvoxel.engine.entity.PlayerEntity lp =
-                                net.openvoxel.engine.VoxelEngine.getEngine().getLocalPlayer();
-                        if (lp != null) lp.gameMode = ((GameModePacket) Packets.decode(frame)).mode;
-                        break;
-                    }
-                    case Protocol.WEATHER: {
-                        net.openvoxel.engine.particles.Weather.set(
-                                ((WeatherPacket) Packets.decode(frame)).weather);
-                        break;
-                    }
-                    case Protocol.TIME: {
-                        net.openvoxel.engine.rendering.SkyState.sync(
-                                ((TimePacket) Packets.decode(frame)).worldTicks);
-                        break;
-                    }
-                    case Protocol.CLOUDS: {
-                        net.openvoxel.engine.rendering.SkyState.setClouds(
-                                ((CloudsPacket) Packets.decode(frame)).cover);
-                        break;
-                    }
-                    case Protocol.PLAYER_JOIN: {
-                        PlayerJoinPacket jp = (PlayerJoinPacket) Packets.decode(frame);
-                        String uuid = jp.uuid, username = jp.username;
-                        RemotePlayers.Player p = remotePlayers.add(uuid, username);
-                        if (jp.entityId != 0) remotePlayers.bindEntityId(uuid, jp.entityId);
-                        SessionInfo s = ClientMain.getSession();
-                        if (s != null && s.isLoggedIn() && !p.appearanceLoaded) {
-                            AppearanceLoader.loadForAsync(s.authServer, uuid);
-                        }
-                        System.out.println("[net] player joined: " + username);
-                        break;
-                    }
-                    case Protocol.PLAYER_LEAVE: {
-                        String uuid = ((PlayerLeavePacket) Packets.decode(frame)).uuid;
-                        remotePlayers.remove(uuid);
-                        System.out.println("[net] player left: " + uuid);
-                        break;
-                    }
-                    case Protocol.PLAYER_STATE: {
-                        PlayerStatePacket p = (PlayerStatePacket) Packets.decode(frame);
-                        remotePlayers.updateStateById(p.entityId, p.x, p.y, p.z,
-                                (float) p.yawDegrees(), (float) p.pitchDegrees(), p.flags);
-                        break;
-                    }
-                    case Protocol.PLAYER_SWING: {
-                        remotePlayers.startSwingById(
-                                ((PlayerSwingPacket) Packets.decode(frame)).entityId);
-                        break;
-                    }
-                    case Protocol.CHAT: {
-                        ChatPacket p = (ChatPacket) Packets.decode(frame);
-                        ChatHud.addLine(p.sender.isEmpty()
-                                ? p.message : "<" + p.sender + "> " + p.message);
-                        break;
-                    }
-                    case Protocol.ENTITY_SPAWN: {
-                        EntitySpawnPacket p = (EntitySpawnPacket) Packets.decode(frame);
-                        if (p.payload instanceof FallingBlockSpawn) {
-                            fallingBlocks.onSpawn(p.entityId, p.x, p.y, p.z, p.vx, p.vy, p.vz,
-                                    ((FallingBlockSpawn) p.payload).blockState);
-                        } else if (p.payload instanceof ItemSpawn) {
-                            itemDrops.onSpawn(p.entityId, p.x, p.y, p.z, p.vx, p.vy, p.vz,
-                                    ((ItemSpawn) p.payload).stack);
-                        } else if (p.payload instanceof DebugSpawn) {
-                            debugEntities.onSpawn(p.entityId, p.x, p.y, p.z,
-                                    ((DebugSpawn) p.payload).yaw);
-                        }
-                        break;
-                    }
-                    case Protocol.ENTITY_VELOCITY: {
-                        EntityVelocityPacket p = (EntityVelocityPacket) Packets.decode(frame);
-                        fallingBlocks.onVelocity(p.entityId, p.vx, p.vy, p.vz);
-                        itemDrops.onVelocity(p.entityId, p.vx, p.vy, p.vz);
-                        break;
-                    }
-                    case Protocol.ENTITY_RIDE: {
-                        listener.onRide(((EntityRidePacket) Packets.decode(frame)).vehicleId);
-                        break;
-                    }
-                    case Protocol.ENTITY_REMOVE: {
-                        int entityId = ((EntityRemovePacket) Packets.decode(frame)).entityId;
-                        fallingBlocks.onRemove(entityId);
-                        itemDrops.onRemove(entityId);
-                        debugEntities.onRemove(entityId);
-                        ClientMain.runOnMainThread(() -> {
-                            PlayerEntity me =
-                                    VoxelEngine.getEngine().getLocalPlayer();
-                            if (me != null && me.getVehicle() != null
-                                    && me.getVehicle().entityId == entityId) {
-                                me.stopRiding();
-                            }
-                        });
-                        break;
-                    }
-                    case Protocol.ENTITY_HANDS: {
-                        EntityHandsPacket hp = (EntityHandsPacket) Packets.decode(frame);
-                        int entityId = hp.entityId;
-                        ItemStack mainHand = hp.mainHand;
-                        ItemStack offHand = hp.offHand;
-                        ClientMain.runOnMainThread(() -> {
-                            RemotePlayers.Player p = remotePlayers.getByEntityId(entityId);
-                            if (p == null) return;
-                            SessionInfo s = ClientMain.getSession();
-                            if (s != null && s.uuid != null && s.uuid.equals(p.uuid)) return;
-                            p.entity.setMainHand(mainHand);
-                            p.entity.setOffHand(offHand);
-                        });
-                        break;
-                    }
-                    case Protocol.HEALTH: {
-                        HealthPacket p = (HealthPacket) Packets.decode(frame);
-                        listener.onHealth(p.health, p.dead);
-                        break;
-                    }
-                    case Protocol.SPAWN: {
-                        SpawnPacket p = (SpawnPacket) Packets.decode(frame);
-                        listener.onServerSpawn(p.x, p.y, p.z, p.isRespawn());
-                        break;
-                    }
-                    case Protocol.UI_OPEN: {
-                        UiOpenPacket p = (UiOpenPacket) Packets.decode(frame);
-                        int uiId = p.uiId;
-                        String title = cap(p.title, Protocol.UI_MAX_TITLE);
-                        int wPct = p.widthPct, hPct = p.heightPct;
-                        List<ServerUiScreen.Element> els = new ArrayList<>();
-                        for (UiOpenPacket.Element e : p.elements) {
-                            if (e.type >= ServerUiScreen.TYPE_LABEL
-                                    && e.type <= ServerUiScreen.TYPE_NETWORK_BACKDROP) {
-                                ServerUiScreen.Element se = new ServerUiScreen.Element(
-                                        e.type,
-                                        cap(e.id, Protocol.UI_MAX_ID),
-                                        cap(e.text, Protocol.UI_MAX_TEXT),
-                                        cap(e.value, Protocol.UI_MAX_TEXT),
-                                        cap(e.extra, Protocol.UI_MAX_TEXT),
-                                        e.x, e.y, e.w, e.h,
-                                        cap(e.windowId, Protocol.UI_MAX_ID),
-                                        e.color);
-                                se.bgColor = cap(e.bgColor, 16);
-                                se.hoverColor = cap(e.hoverColor, 16);
-                                se.textScale = Math.max(50, Math.min(250, e.textScale));
-                                se.align = Math.max(0, Math.min(2, e.align));
-                                se.weight = Math.max(0, Math.min(100, e.weight));
-                                se.pad = Math.max(0, Math.min(64, e.pad));
-                                se.crossAlign = Math.max(0, Math.min(3, e.crossAlign));
-                                els.add(se);
-                            }
-                        }
-                        final int fUiId = uiId;
-                        final String fTitle = title;
-                        ClientMain.runOnMainThread(() ->
-                                ServerUiScreen.open(
-                                        VoxelEngine.getEngine().getCamera(),
-                                        this, fUiId, fTitle, wPct, hPct, els));
-                        break;
-                    }
-                    case Protocol.UI_ASSET: {
-                        UiAssetPacket p = (UiAssetPacket) Packets.decode(frame);
-                        if (p.png.length > 0) {
-                            UiTextures.put(cap(p.assetId, Protocol.UI_MAX_ID), p.png);
-                        }
-                        break;
-                    }
-                    case Protocol.UI_CLOSE: {
-                        int uiId = ((UiClosePacket) Packets.decode(frame)).uiId;
-                        ClientMain.runOnMainThread(() ->
-                                ServerUiScreen.closeFromServer(uiId));
-                        break;
-                    }
-                    case Protocol.UI_UPDATE: {
-                        UiUpdatePacket p = (UiUpdatePacket) Packets.decode(frame);
-                        int uiId = p.uiId;
-                        String elementId = cap(p.elementId, Protocol.UI_MAX_ID);
-                        String text = p.text == null ? null : cap(p.text, Protocol.UI_MAX_TEXT);
-                        String value = p.value == null ? null : cap(p.value, Protocol.UI_MAX_TEXT);
-                        ClientMain.runOnMainThread(() ->
-                                ServerUiScreen.updateFromServer(
-                                        uiId, elementId, text, value));
-                        break;
-                    }
-                    case Protocol.ASSET: {
-                        AssetPacket p = (AssetPacket) Packets.decode(frame);
-                        String path = p.path;
-                        byte[] bytes = p.bytes;
-                        java.io.File root = Texture.assetCacheRoot();
-                        if (root != null && isSafeAssetPath(path)) {
-                            java.io.File out = new java.io.File(root,
-                                    path.replace('/', java.io.File.separatorChar));
-                            out.getParentFile().mkdirs();
-                            java.nio.file.Files.write(out.toPath(), bytes);
-                        }
-                        break;
-                    }
-                    case Protocol.ITEM_REGISTRY: {
-                        ItemRegistryPacket p = (ItemRegistryPacket) Packets.decode(frame);
-                        Material.applySyncedRegistry(p.defs);
-                        System.out.println("[items] server registry applied: "
-                                + p.defs.size() + " custom materials");
-                        break;
-                    }
-                    case Protocol.BLOCK_REGISTRY: {
-                        net.openvoxel.engine.net.packet.BlockRegistryPacket p =
-                                (net.openvoxel.engine.net.packet.BlockRegistryPacket)
-                                        Packets.decode(frame);
-                        net.openvoxel.engine.world.block.BlockRegistry.applySynced(p.defs);
-                        System.out.println("[blocks] server registry applied: "
-                                + p.defs.size() + " custom blocks");
-                        break;
-                    }
-                    case Protocol.RECIPE_SYNC: {
-                        RecipeSyncPacket p = (RecipeSyncPacket) Packets.decode(frame);
-                        net.openvoxel.client.ClientRecipes.applySync(p.recipes);
-                        System.out.println("[crafting] recipe book applied: "
-                                + p.recipes.size() + " recipes");
-                        break;
-                    }
-                    case Protocol.CRAFT_RESULT: {
-                        CraftResultPacket p = (CraftResultPacket) Packets.decode(frame);
-                        ClientMain.runOnMainThread(() ->
-                                net.openvoxel.client.ClientRecipes.fireCraftResult(
-                                        p.recipeId, p.ok, p.message));
-                        break;
-                    }
-                    case Protocol.INVENTORY_SYNC: {
-                        InventorySyncPacket p = (InventorySyncPacket) Packets.decode(frame);
-                        int windowId = p.windowId;
-                        boolean full = p.full;
-                        int[] slots = p.slots;
-                        ItemStack[] stacks = p.stacks;
-                        int hotbarSelection = p.hotbarSelection;
-                        ClientMain.runOnMainThread(() ->
-                                clientInventory.applySync(windowId, full, slots, stacks,
-                                        hotbarSelection));
-                        break;
-                    }
-                    case Protocol.CONTAINER_OPEN: {
-                        ContainerOpenPacket p = (ContainerOpenPacket) Packets.decode(frame);
-                        int windowId = p.windowId;
-                        String title = cap(p.title, Protocol.UI_MAX_TITLE);
-                        int size = p.size;
-                        System.out.println("[net] container opened: \"" + title
-                                + "\" (window " + windowId + ", " + size + " slots)");
-                        ClientMain.runOnMainThread(() ->
-                                clientInventory.openContainer(windowId, title, size));
-                        break;
-                    }
-                    case Protocol.CONTAINER_CLOSE: {
-                        int windowId = ((ContainerClosePacket) Packets.decode(frame)).windowId;
-                        ClientMain.runOnMainThread(() ->
-                                clientInventory.closeContainer(windowId));
-                        break;
-                    }
-                    case Protocol.PARTICLE: {
-                        ParticlePacket p = (ParticlePacket) Packets.decode(frame);
-                        net.openvoxel.engine.particles.ParticleEngine.spawnDirect(
-                                p.style, p.x, p.y, p.z, p.count, p.color,
-                                p.vx, p.vy, p.vz, p.sizeScale);
-                        break;
-                    }
-                    default: break;
-                }
+                ClientPacketHandler handler = packetHandlers.get(frame[0] & 0xff);
+                if (handler != null) handler.handle(frame);
             }
         } catch (IOException e) {
             System.out.println("[net] connection lost: " + e.getMessage());
